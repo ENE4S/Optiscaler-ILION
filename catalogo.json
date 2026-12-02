@@ -1,6 +1,6 @@
 {
  "formato": 1,
- "fecha": "2026-11-20",
+ "fecha": "2026-12-02",
  "mods": [
   {
    "id": "xmx",
@@ -184,27 +184,6 @@
    "fuente": "github.com/lonewolf0622/HelixSR"
   },
   {
-   "id": "nr-daniel",
-   "nombre": "Runtime NR de danielblnc",
-   "autor": "danielblnc (vía AMDNR)",
-   "categoria": "externo",
-   "estado": "estable",
-   "receta": "Runtime NR de danielblnc",
-   "version": "Alpha0.3.5.6",
-   "sha256": "d2bb17027b2e13e11e2198dd0bf70d4dc11fa9a6cba6bdd9fe5b44d9cf351f7e",
-   "paquete": "v0.6.0-Runtime.zip",
-   "descripcion": "Runtime 0.6.0 de Neural Rendering para el puente AMD de ILION (idéntico al del paquete de ILION). 176 MB. IMPORTANTE: necesita el archivo oficial de DLSS Neural Rendering de NVIDIA, que debes tener descargado previamente (Setup no lo descarga).",
-   "para": [
-    "rdna4",
-    "rdna3",
-    "rdna2"
-   ],
-   "api": "DX12",
-   "dependencias": "nvngx_dlssnr.dll solo si el registro de ILION la pide (aviso).",
-   "conflictos": "Ninguno: convive con el runtime de lmxxf.",
-   "fuente": "github.com/3zwr1/AMD-NR---OptiScaler"
-  },
-  {
    "id": "sm86",
    "nombre": "DLSS for SM86",
    "autor": "sdli1995",
@@ -223,33 +202,6 @@
    "dependencias": "Driver NVIDIA R580 o superior.",
    "conflictos": "MFG Unlock (mavismmg).",
    "fuente": "github.com/sdli1995/dlssg_for_sm86"
-  },
-  {
-   "id": "lmxxf",
-   "nombre": "Runtime NR de lmxxf (compilación de ILION)",
-   "autor": "lmxxf · ILION",
-   "categoria": "integrado",
-   "estado": "estable",
-   "descripcion": "ILION usa su propia compilación del runtime NR (LmxxfNrRuntime, de lmxxf, MIT). Se descarga con ILION en RDNA 3/4 (760 MB) desde la publicación ilion-componentes-1. Necesita el archivo oficial de DLSS NR de NVIDIA, que debes tener descargado previamente.",
-   "para": [
-    "rdna4",
-    "rdna3"
-   ],
-   "api": "DX12",
-   "fuente": "github.com/ENE4S/Optiscaler-ILION (ilion-componentes-1)"
-  },
-  {
-   "id": "amdnr",
-   "nombre": "Puente AMD de Neural Rendering",
-   "autor": "3zwr1 · ILION",
-   "categoria": "integrado",
-   "estado": "estable",
-   "descripcion": "Dentro de la DLL de ILION; solo necesita uno de los runtimes NR.",
-   "para": [
-    "amd"
-   ],
-   "api": "DX12",
-   "fuente": "motor ILION"
   },
   {
    "id": "d4r",
@@ -323,9 +275,10 @@
    "autor": "NVIDIA",
    "categoria": "dependencia",
    "estado": "aviso",
-   "descripcion": "Solo si el registro de ILION la pide. NVIDIA no la publica suelta; Setup no la descarga.",
+   "descripcion": "Necesaria para el Neural Rendering de ILION (Mochizuki): sus redes salen de ella en tu PC. NVIDIA no la publica suelta; Setup la busca en tus juegos o te la pide.",
    "para": [
-    "*"
+    "rdna4",
+    "rdna3"
    ],
    "api": "DX12",
    "fuente": "juegos con DLSS Neural Rendering"

@@ -1,6 +1,6 @@
 {
  "formato": 2,
- "fecha": "2026-11-27",
+ "fecha": "2026-12-02",
  "mods": [
   {
    "id": "xmx",
@@ -184,25 +184,25 @@
    "fuente": "github.com/lonewolf0622/HelixSR"
   },
   {
-   "id": "nr-daniel",
-   "nombre": "Runtime NR de danielblnc",
-   "autor": "danielblnc (vía AMDNR)",
+   "id": "nr-mochizuki",
+   "nombre": "Neural Rendering (Mochizuki)",
+   "autor": "mochizuki0323 · ILION",
    "categoria": "externo",
-   "estado": "estable",
-   "receta": "Runtime NR de danielblnc",
-   "version": "Alpha0.3.5.6",
-   "sha256": "d2bb17027b2e13e11e2198dd0bf70d4dc11fa9a6cba6bdd9fe5b44d9cf351f7e",
-   "paquete": "v0.6.0-Runtime.zip",
-   "descripcion": "Runtime 0.6.0 de Neural Rendering para el puente AMD de ILION (idéntico al del paquete de ILION). 176 MB. IMPORTANTE: necesita el archivo oficial de DLSS Neural Rendering de NVIDIA, que debes tener descargado previamente (Setup no lo descarga).",
+   "estado": "experimental",
+   "receta": "Neural Rendering (Mochizuki)",
+   "version": "ilion-componentes-2",
+   "sha256": "108a6673d2d6e307690e07c266d99adef49385d082747a099d14d5ae784ad842",
+   "paquete": "ILION-NR-Mochizuki-0.1.0-hotfix.zip",
+   "descripcion": "Neural Rendering de ILION en Radeon RX 7000 y RX 9000 (DLSSNR-AMD de Mochizuki). IMPORTANTE: necesita el archivo oficial de NVIDIA nvngx_dlssnr.dll, versión 310.9.16, que debes tener previamente (viene con los juegos que traen DLSS Neural Rendering). Setup no lo descarga ni lo incluye: lo busca en tus juegos o te lo pide. Viene apagado y a escala ×0.75: se activa en ILION › Mejoras › Neural Rendering o con F6.",
    "para": [
     "rdna4",
-    "rdna3",
-    "rdna2"
+    "rdna3"
    ],
    "api": "DX12",
-   "dependencias": "nvngx_dlssnr.dll solo si el registro de ILION la pide (aviso).",
-   "conflictos": "Ninguno: convive con el runtime de lmxxf.",
-   "fuente": "github.com/3zwr1/AMD-NR---OptiScaler"
+   "dependencias": "ILION 1.5.2 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.",
+   "conflictos": "Ninguno: es el único Neural Rendering de ILION.",
+   "fuente": "gitlab.com/mochizuki0323/DLSSNR-AMD (0.1.0-hotfix, MIT) vía github.com/ENE4S/Optiscaler-ILION (ilion-componentes-2)",
+   "setupMinimo": "0.4.5"
   },
   {
    "id": "sm86",
@@ -223,33 +223,6 @@
    "dependencias": "Driver NVIDIA R580 o superior.",
    "conflictos": "MFG Unlock (mavismmg).",
    "fuente": "github.com/sdli1995/dlssg_for_sm86"
-  },
-  {
-   "id": "lmxxf",
-   "nombre": "Runtime NR de lmxxf (compilación de ILION)",
-   "autor": "lmxxf · ILION",
-   "categoria": "integrado",
-   "estado": "estable",
-   "descripcion": "ILION usa su propia compilación del runtime NR (LmxxfNrRuntime, de lmxxf, MIT). Se descarga con ILION en RDNA 3/4 (760 MB) desde la publicación ilion-componentes-1. Necesita el archivo oficial de DLSS NR de NVIDIA, que debes tener descargado previamente.",
-   "para": [
-    "rdna4",
-    "rdna3"
-   ],
-   "api": "DX12",
-   "fuente": "github.com/ENE4S/Optiscaler-ILION (ilion-componentes-1)"
-  },
-  {
-   "id": "amdnr",
-   "nombre": "Puente AMD de Neural Rendering",
-   "autor": "3zwr1 · ILION",
-   "categoria": "integrado",
-   "estado": "estable",
-   "descripcion": "Dentro de la DLL de ILION; solo necesita uno de los runtimes NR.",
-   "para": [
-    "amd"
-   ],
-   "api": "DX12",
-   "fuente": "motor ILION"
   },
   {
    "id": "d4r",
@@ -323,9 +296,10 @@
    "autor": "NVIDIA",
    "categoria": "dependencia",
    "estado": "aviso",
-   "descripcion": "Solo si el registro de ILION la pide. NVIDIA no la publica suelta; Setup no la descarga.",
+   "descripcion": "Necesaria para el Neural Rendering de ILION (Mochizuki): sus redes salen de ella en tu PC. NVIDIA no la publica suelta; Setup la busca en tus juegos o te la pide.",
    "para": [
-    "*"
+    "rdna4",
+    "rdna3"
    ],
    "api": "DX12",
    "fuente": "juegos con DLSS Neural Rendering"
@@ -496,6 +470,26 @@
    "Instalam-se com o ILION: FSR 4.1.1 oficial (FidelityFX SDK 2.3.0), Exact, Lossy e Lossy2 (zgauthier2000; Exact e Lossy2 da publicação de 22-11) e 4.1.1B (comunidade do OptiScaler). Escolhem-se no menu do ILION (Escalonamento › Variante).",
    "Устанавливаются с ILION: официальный FSR 4.1.1 (FidelityFX SDK 2.3.0), Exact, Lossy и Lossy2 (zgauthier2000; Exact и Lossy2 из выпуска от 22-11) и 4.1.1B (сообщество OptiScaler). Выбираются в меню ILION (Масштабирование › Вариант).",
    "Installed with ILION: official FSR 4.1.1 (FidelityFX SDK 2.3.0), Exact, Lossy and Lossy2 (zgauthier2000; Exact and Lossy2 from its 22-11 release) and 4.1.1B (OptiScaler community). Chosen in ILION's menu (Upscaling › Variant)."
+  ],
+  "ILION 1.5.2 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.": [
+   "ILION 1.5.2 ou posterior e a nvngx_dlssnr.dll 310.9.16 da NVIDIA (não é baixada: o Setup procura-a nos seus jogos ou pede-a). As redes são construídas uma vez no seu PC.",
+   "ILION 1.5.2 или новее и nvngx_dlssnr.dll 310.9.16 от NVIDIA (не загружается: Setup ищет её в ваших играх или запрашивает). Сети собираются один раз на вашем ПК.",
+   "ILION 1.5.2 or later and NVIDIA's nvngx_dlssnr.dll 310.9.16 (not downloaded: Setup looks for it in your games or asks for it). Its networks are built once on your PC."
+  ],
+  "Ninguno: es el único Neural Rendering de ILION.": [
+   "Nenhum: é o único Neural Rendering do ILION.",
+   "Нет: это единственный Neural Rendering в ILION.",
+   "None: it is ILION's only Neural Rendering."
+  ],
+  "Necesaria para el Neural Rendering de ILION (Mochizuki): sus redes salen de ella en tu PC. NVIDIA no la publica suelta; Setup la busca en tus juegos o te la pide.": [
+   "Necessária para o Neural Rendering do ILION (Mochizuki): as redes saem dela no seu PC. A NVIDIA não a publica avulsa; o Setup procura-a nos seus jogos ou pede-a.",
+   "Нужна для Neural Rendering в ILION (Mochizuki): сети извлекаются из неё на вашем ПК. NVIDIA не публикует её отдельно; Setup ищет её в ваших играх или запрашивает.",
+   "Needed for ILION's Neural Rendering (Mochizuki): its networks are taken from it on your PC. NVIDIA doesn't publish it on its own; Setup looks for it in your games or asks for it."
+  ],
+  "Neural Rendering de ILION en Radeon RX 7000 y RX 9000 (DLSSNR-AMD de Mochizuki). IMPORTANTE: necesita el archivo oficial de NVIDIA nvngx_dlssnr.dll, versión 310.9.16, que debes tener previamente (viene con los juegos que traen DLSS Neural Rendering). Setup no lo descarga ni lo incluye: lo busca en tus juegos o te lo pide. Viene apagado y a escala ×0.75: se activa en ILION › Mejoras › Neural Rendering o con F6.": [
+   "Neural Rendering do ILION em Radeon RX 7000 e RX 9000 (DLSSNR-AMD de Mochizuki). IMPORTANTE: precisa do arquivo oficial da NVIDIA nvngx_dlssnr.dll, versão 310.9.16, que você deve ter antes (vem com os jogos que trazem DLSS Neural Rendering). O Setup não o baixa nem o inclui: procura-o nos seus jogos ou pede-o. Vem desligado e com escala ×0.75: ativa-se em ILION › Melhorias › Neural Rendering ou com F6.",
+   "Neural Rendering ILION на Radeon RX 7000 и RX 9000 (DLSSNR-AMD от Mochizuki). ВАЖНО: нужен официальный файл NVIDIA nvngx_dlssnr.dll версии 310.9.16, который у вас должен быть заранее (есть в играх с DLSS Neural Rendering). Setup его не скачивает и не включает: ищет его в ваших играх или запрашивает. По умолчанию выключен, масштаб ×0.75: включается в ILION › Графика › Neural Rendering или клавишей F6.",
+   "ILION's Neural Rendering on Radeon RX 7000 and RX 9000 (Mochizuki's DLSSNR-AMD). IMPORTANT: it needs NVIDIA's official file nvngx_dlssnr.dll, version 310.9.16, which you must already have (it comes with games that have DLSS Neural Rendering). Setup neither downloads nor includes it: it looks for it in your games or asks for it. It comes off and at ×0.75 scale: turn it on in ILION › Image › Neural Rendering or with F6."
   ]
  }
 }

@@ -1,15 +1,15 @@
 {
  "formato": 1,
- "nombre": "Base congelada de OptiScaler para ILION 1.5.1",
- "fecha": "2026-11-27",
+ "nombre": "Base congelada de OptiScaler para ILION 1.5.2",
+ "fecha": "2026-12-02",
  "motor": {
   "nombre": "OptiScaler ILION",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "destino": "dxgi.dll",
-  "sha256": "1d499f74096a3a8ce1dcc7fa3a25266be75049e3a887ce0dedbf4aa95b95e2e6",
-  "codigo": "rama ilion-1.5.1, commit e0e153a",
+  "sha256": "113fbf806e50cdffb2385fe438b6548dae6c98612f4a9f37925b8fae0fb0f281",
+  "codigo": "rama ilion-1.5.2, commit 5a45963",
   "base": "OptiScaler nightly-20261126 (a1e0e19) + cambios de ILION",
-  "nota": "Fuente oficial: publicación ilion-v1.5.1 de ENE4S/Optiscaler-ILION (grupo «motor»). Un paquete o DLL local sigue siendo opción avanzada."
+  "nota": "Fuente oficial: publicación ilion-v1.5.2 de ENE4S/Optiscaler-ILION (grupo «motor»). Un paquete o DLL local sigue siendo opción avanzada."
  },
  "paquetes": [
   {
@@ -39,13 +39,6 @@
    "url": "https://github.com/ENE4S/Optiscaler-ILION/releases/download/ilion-componentes-1/ILION-variantes-1.zip",
    "sha256": "0b6f615d61bbbcac1d895ae8a4bc61a638eb8dd2a7a2d49d6f60fe52796fd5e0",
    "nota": "Componentes sin otra fuente pública: FSR 4.1.1B de la comunidad de OptiScaler y variantes XeMFG Clásica y WMMA."
-  },
-  {
-   "id": "ilion-lmxxf-nr-runtime-1",
-   "tipo": "archivo-zip",
-   "url": "https://github.com/ENE4S/Optiscaler-ILION/releases/download/ilion-componentes-1/ILION-lmxxf-nr-runtime-1.zip",
-   "sha256": "83da70366eda89d70ab7b8d407dca5333041937c6931c3d4bd70567c7819a400",
-   "nota": "Runtime NR compilado por ILION desde lmxxf/dlss5-on-amd-9070xt-porting (MIT). Solo AMD RDNA 3 / RDNA 4."
   },
   {
    "id": "ilion-extras-1",
@@ -88,6 +81,13 @@
    "url": "https://github.com/zgauthier2000/fsr4-shader-performance-overrides/releases/download/dll-2026-11-22/fsr4.1.2-cyboman-rx7000-2026-11-22.7z",
    "sha256": "bcd719dca0bfb791aec8987bad796eceb65fc887b3d1d45a4969d7b55e6f195d",
    "nota": "FSR 4 Exact y Lossy (antes «lossy2», reentrenada) de zgauthier2000 (GPL-2.0), publicación dll-2026-11-22."
+  },
+  {
+   "id": "ilion-v1.5.2",
+   "tipo": "archivo-zip",
+   "url": "https://github.com/ENE4S/Optiscaler-ILION/releases/download/ilion-v1.5.2/OptiScaler-ILION-1.5.2.zip",
+   "sha256": "5e1b3fc41dc788913044e85dbfcd58471db7c8e5617e1bf4ffbc89e73dd84893",
+   "nota": "Publicación oficial de ILION 1.5.2 (ENE4S/Optiscaler-ILION): dxgi.dll y OptiScaler.ini. Código: rama ilion-1.5.2 (5a45963), GPL-3.0."
   }
  ],
  "archivos": [
@@ -361,19 +361,19 @@
   },
   {
    "destino": "dxgi.dll",
-   "origen": "ilion-v1.5.1",
+   "origen": "ilion-v1.5.2",
    "entrada": "dxgi.dll",
-   "sha256": "1d499f74096a3a8ce1dcc7fa3a25266be75049e3a887ce0dedbf4aa95b95e2e6",
-   "tamano": 32471040,
+   "sha256": "113fbf806e50cdffb2385fe438b6548dae6c98612f4a9f37925b8fae0fb0f281",
+   "tamano": 31800832,
    "firmante": null,
    "grupo": "motor"
   },
   {
    "destino": "OptiScaler.ini",
-   "origen": "ilion-v1.5.1",
+   "origen": "ilion-v1.5.2",
    "entrada": "OptiScaler.ini",
-   "sha256": "5dd746cae395a7478691091d6fff63863844314a7bd355811b0361ed0b798832",
-   "tamano": 66926,
+   "sha256": "f583e10665ea7df31a0f6c707fe52b5a32293a5a5a683ab7c59d4ba68e5e1254",
+   "tamano": 67181,
    "firmante": null,
    "grupo": "motor"
   },
@@ -457,24 +457,6 @@
    "tamano": 39213,
    "firmante": null,
    "grupo": "variantes"
-  },
-  {
-   "destino": "LmxxfNrRuntime.dll",
-   "origen": "ilion-lmxxf-nr-runtime-1",
-   "entrada": "LmxxfNrRuntime.dll",
-   "sha256": "1e6dce7ef7226f722ad7990315e72c794420990a932ae782661a38cabf4c6c4c",
-   "tamano": 1530880,
-   "firmante": null,
-   "grupo": "lmxxf"
-  },
-  {
-   "destino": "LmxxfNrRuntime.pak",
-   "origen": "ilion-lmxxf-nr-runtime-1",
-   "entrada": "LmxxfNrRuntime.pak",
-   "sha256": "9d92106e6e6e5204a2e2c181847ba74bd49c7bf54e88466946fb2fee19cbb542",
-   "tamano": 759906475,
-   "firmante": null,
-   "grupo": "lmxxf"
   }
  ],
  "justificacion": [
@@ -486,10 +468,11 @@
   "OptiScaler.ini oficial de f6f75ddf: solo cuando se instala una DLL suelta sin el paquete de ILION (ILION completa sus claves al guardar).",
   "Las licencias (Licenses\\) van como documentación de Setup; el instalador de OptiScaler no copia .txt ni .md al juego.",
   "D3D12Core.dll (Agility SDK) viene en la compilación oficial pero no en el paquete probado: opcional, solo para [FSR] FsrAgilitySDKUpgrade.",
-  "Variantes: FSR 4.1.1 oficial = FidelityFX SDK v2.3.0 (blob idéntico); Exact/Lossy/Lossy2 = zgauthier2000 dll-2026-10-22 (idénticas); 4.1.1B, XeMFG Clásica/WMMA y runtime de lmxxf en ilion-componentes-1.",
+  "Variantes: FSR 4.1.1 oficial = FidelityFX SDK v2.3.0 (blob idéntico); Exact/Lossy/Lossy2 = zgauthier2000 dll-2026-10-22 (idénticas); 4.1.1B, XeMFG Clásica/WMMA en ilion-componentes-1.",
   "ILION 1.5.0: motor sobre OptiScaler nightly-20261121; probado en juego (Cyberpunk 2077, RX 7900 XTX) sobre esta misma base de 1.4.1.2 (XeSS 2.0.2, XeFG 1.3.1.78, XeLL 1.3.2, FidelityFX DX12 de v2.4.0, Streamline 2.14.1).",
   "ILION 1.5.0: su módulo Vulkan de FSR usa el cargador de FidelityFX SDK 2.4: amd_fidelityfx_loader/upscaler/framegeneration_vk.dll de v2.4.0 signedbin (firmadas por AMD; idénticas byte a byte a las del SDK 7539ae8 con el que se compila ILION 1.5).",
   "ILION 1.5.0.1: solo cambia el motor (telemetría de Ray Reconstruction); misma base y mismo OptiScaler.ini que la 1.5.0.",
-  "ILION 1.5.1: motor sobre OptiScaler nightly-20261126; Streamline 2.14.16 (firmado por NVIDIA) y FSR 4 Exact/Lossy2 de zgauthier2000 dll-2026-11-22, probados en juego (Cyberpunk 2077 DX12 y No Man's Sky Vulkan, RX 7900 XTX)."
+  "ILION 1.5.1: motor sobre OptiScaler nightly-20261126; Streamline 2.14.16 (firmado por NVIDIA) y FSR 4 Exact/Lossy2 de zgauthier2000 dll-2026-11-22, probados en juego (Cyberpunk 2077 DX12 y No Man's Sky Vulkan, RX 7900 XTX).",
+  "ILION 1.5.2: misma base que la 1.5.1; motor con el Neural Rendering de Mochizuki (componente aparte) y sin los runtimes NR de danielblnc y lmxxf, que salen de la base."
  ]
 }

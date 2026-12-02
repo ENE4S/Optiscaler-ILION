@@ -80,7 +80,7 @@ inline feature_version ProviderVersion(uint64_t versionId)
 }
 // Adds a driver provider to a version list from the FFX SDK, keeping it sorted newest first
 void AddDriverToVersionList(std::vector<uint64_t>& ids, std::vector<const char*>& names, uint64_t driverId,
-                            const char* driverName, DriverListing listing);
+                            const char* driverName, DriverListing listing, bool driverWinsTie = false);
 
 // A provider of a driver dll, with its own copy of the name as the driver formats names into buffers that later calls
 // overwrite

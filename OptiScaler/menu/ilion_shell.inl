@@ -1626,7 +1626,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         { 2, { "Anti-Ghosting", "Anti-Ghosting", "Anti-Ghosting", "Anti-Ghosting" }, "Anti-Ghosting", nullptr, -1 },
         { 3, { "Latency & FPS", "Latencia y FPS", "Latência e FPS", "Задержка и FPS" }, "Latency & FPS", &lLatency, 0 },
         { 4, { "Image", "Imagen", "Imagem", "Изображение" }, "Graphics", &lImage, 0 },
-        { 4, { "Neural Rendering", "Neural Rendering", "Neural Rendering", "Neural Rendering" }, "Neural Rendering", nullptr, 4 },
+        { 4, { "Neural Rendering", "Neural Rendering", "Neural Rendering", "Neural Rendering" }, "Neural Rendering", nullptr, 2 },
         // ILION 1.5.0: OpenRR, only in Industrial Full (its tab is hidden elsewhere). One card a column, no scrollbar:
         // left the settings and the state, right the guides and the advanced execution
         { 4, { "Ray Reconstruction", "Ray Reconstruction", "Ray Reconstruction", "Ray Reconstruction" }, "Ray Reconstruction", nullptr, 1 },
@@ -1764,7 +1764,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     const float fpsLimit = config->FramerateLimit.value_or_default();
 
     const bool nrEnabled = config->DlssNrEnabled.value_or_default();
-    const bool nrRunning = DlssNr::AmdBridge::RecentlyActive();
+    const bool nrRunning = DlssNr::Mochi::RecentlyActive();
     // ILION 1.5.0: OpenRR running lights Mejoras too (Industrial Full only)
     const bool rrRunning = OpenRrUiAllowed(config) && IlionOpenRr::Loaded() && IlionOpenRr::RrRunning(IlionOpenRr::Get().telemetry);
 
@@ -1876,9 +1876,8 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                     f.familyUsable[v.family] = true;
 
             // Neural Rendering
-            const auto& nrGpu = DlssNr::AmdBridge::GpuSupportInfo();
             const auto nr = NrSwitchStateNow();
-            f.nrGpuOk = nrGpu.danielOk || nrGpu.lmxxfOk;
+            f.nrGpuOk = !DlssNr::Mochi::Versions().empty() && DlssNr::Mochi::SupportedGpu().ok; // Mochizuki installed, AMD RDNA 3/4
             f.nrReady = nr.ready;
             f.nrRestart = nr.restart;
             f.fgXeFgChosen = config->FGOutput.value_or_default() == FGOutput::XeFG || state.activeFgOutput == FGOutput::XeFG;

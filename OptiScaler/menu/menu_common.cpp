@@ -1,7 +1,5 @@
 ﻿#include "pch.h"
-#include <dlssnr/amd/AmdBridge.h>
-#include <dlssnr/amd/RuntimeCaps.h>
-#include <dlssnr/lmxxf/LmxxfBackend.h>
+#include <dlssnr/mochi/MochiProvider.h> // ILION 1.5.2
 #include "menu_common.h"
 
 #include "input/input_system.h"
@@ -31,7 +29,6 @@
 #include <misc/IlionLatency.h>
 #include <misc/IlionRegulator.h>
 #include <with_dx12/vk_xefg_diagnostics.h>
-#include <misc/IlionDynamicNrReason.h>
 #include <misc/IlionOverlay.h>
 #include <misc/IlionOpenRr.h>
 #include <misc/IlionVisual.h>
@@ -857,7 +854,11 @@ static UpscalerStatus StatusOf(const IlionUpscalers::Entry* entry, IFeature* fea
         // Outside DX12 the saved dll only counts while FFX through the interop is the chosen upscaler.
         // ILION: native DLSS chosen (NVIDIA) isn't the saved FFX dll either
         const bool nativeDlssChosen = ConfiguredUpscaler() == Upscaler::DLSS && !config->DLSSAllowExternalBackend.value_or_default();
-        status.selected = !dlssChosen && !nativeDlssChosen && _wcsicmp(saved.c_str(), key.c_str()) == 0 &&
+        // ILION: on DX12 too only while FSR is the upscaler in use - its dll stays loaded when XeSS or another
+        // runs, and the list ignores a click on an entry that is chosen and loaded (going back to the default FSR 4
+        // after XeSS did nothing)
+        const bool ffxInUse = RunsSwitchedFfx(ConfiguredUpscaler());
+        status.selected = !dlssChosen && !nativeDlssChosen && ffxInUse && _wcsicmp(saved.c_str(), key.c_str()) == 0 &&
                           (State::Instance().api == DX12 || ConfiguredUpscaler() == Upscaler::FFX_on12);
         // ILION 1.5: the AMD driver entry runs through the default dll's version list (upstream's driver provider)
         const bool driverEntry = entry != nullptr && FfxApiProxy::SrVariantIsDriver(entry->key);
@@ -870,7 +871,7 @@ static UpscalerStatus StatusOf(const IlionUpscalers::Entry* entry, IFeature* fea
             return status;
         }
 
-        status.loaded = !path.empty() && FfxApiProxy::IsActiveSrDll(path);
+        status.loaded = ffxInUse && !path.empty() && FfxApiProxy::IsActiveSrDll(path);
 
         if (status.loaded && feature != nullptr && RunsSwitchedFfx(feature->GetUpscalerType()))
         {
@@ -7829,6 +7830,44 @@ static void OverlayBlockTitle(const char* title, float width, bool first)
 // GPU readings on the left, CPU readings on the right, only the ones that are enabled.
 // With alignedWidth they are stacked as rows of that width instead, with cells they follow each other on one
 // line. The same readings every time.
+// ILION 1.5.2: the overlay's last row, "NR" and a lamp: green while Neural Rendering (Mochizuki) runs, grey when it
+// is off (F6 or the menu). Only when Mochizuki is loaded. The lamp follows the panel's state (held 1.5 s, so frame
+// generation's generated frames don't make it blink)
+static void DrawNrOverlayLamp(float rowWidth, bool vertical, bool horizontal)
+{
+    if (!DlssNr::Mochi::Loaded())
+        return;
+    const bool on = DlssNr::Mochi::RecentlyActive();
+    const float size = ImGui::GetTextLineHeight();
+    const float radius = size * 0.32f;
+    const ImVec4 colour = on ? toneMapColor(IlionTheme::LampGreen) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+    const auto lamp = [&]() {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(size, size));
+        const ImVec2 c(p.x + size * 0.5f, p.y + size * 0.5f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (on)
+            dl->AddCircleFilled(c, radius * 1.9f, ImGui::GetColorU32(ImVec4(colour.x, colour.y, colour.z, 0.22f)));
+        dl->AddCircleFilled(c, radius, ImGui::GetColorU32(colour));
+        if (!on)
+            dl->AddCircle(c, radius, ImGui::GetColorU32(ImVec4(colour.x, colour.y, colour.z, 0.9f)), 0, 1.0f);
+    };
+    if (vertical)
+    {
+        ImGui::TextDisabled("NR");
+        ImGui::SameLine(ImGui::GetStyle().WindowPadding.x + rowWidth - size);
+        lamp();
+    }
+    else
+    {
+        if (horizontal)
+            ImGui::SameLine(0.0f, ImGui::GetFontSize());
+        ImGui::TextDisabled("NR");
+        ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.3f);
+        lamp();
+    }
+}
+
 static void DrawHardwareTelemetry(decltype(Config::Instance()) config, float scale, float alignedWidth = 0.0f,
                                   bool cells = false)
 {
@@ -9806,6 +9845,7 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
 
             DrawBenchmarkStatus(now);
             DrawHardwareTelemetry(config, fpsScale, industrialVertical ? rowWidth : 0.0f, industrialHorizontal);
+            DrawNrOverlayLamp(rowWidth, industrialVertical, industrialHorizontal); // ILION 1.5.2
             DrawFsr4ComparisonPanel(fpsScale, industrialVertical ? rowWidth : 0.0f);
         }
 
@@ -20817,348 +20857,13 @@ void MenuCommon::RenderExternalFgTab(RenderMenuContext& ctx)
 }
 
 
-// ILION dev.50: what Neural Rendering is doing, read from the bridge's own state (nothing new is asked of the backends).
-// NR runs on DirectX 12 on an AMD GPU: every OptiScaler input (DLSS, FSR 2/3, FFX, XeSS) reaches it through
-// NVSDK_NGX_D3D12_EvaluateFeature (inputs/NVNGX_DLSS_Dx12.cpp); D3D11 and Vulkan never call it.
-enum class NrUiState
-{
-    Disabled,    // switched off, could run
-    Unsupported, // the API or the GPU can never run it
-    NoBackend,   // runtime files missing or a runtime choice is needed
-    Restart,     // the runtime was changed after one was built
-    Error,       // the runtime stopped, or refused the game's device
-    NoUpscaler,  // on, but no OptiScaler upscaler frame yet
-    Starting,    // on, waiting for the first completed model output
-    Active,      // a model output completed on the GPU in the last 1.5 s
-};
+// ILION 1.5.2: Neural Rendering = Mochizuki (mochizuki0323's DLSSNR-AMD, MIT), ILION's only NR provider. ILION loads
+// its original plugin from ILION\NR\Mochizuki\<version>\, writes its settings (dlssnr-amd.ini, reloaded live by the
+// plugin) and reads its state. The page: left the switch, the provider and its state; right every setting (shell flow 2).
+#pragma execution_character_set(push, "utf-8")
+static const char* NrL(const char* en, const char* es, const char* pt, const char* ru) { return ShellText(en, es, pt, ru); }
 
-struct NrUiStatus
-{
-    NrUiState state = NrUiState::Disabled;
-    const char* text = ""; // English key, translated where it is shown
-};
-
-static NrUiStatus NrStatusNow(API api, IFeature* feature, bool enabled, bool ready, bool restart, bool active)
-{
-    using namespace DlssNr::AmdBridge;
-
-    if (api != DX12)
-        return { NrUiState::Unsupported, "Not available: Neural Rendering needs DirectX 12" };
-    if (!GpuSupportInfo().amd)
-        return { NrUiState::Unsupported, "Not available: Neural Rendering needs an AMD Radeon GPU" };
-    if (restart)
-        return { NrUiState::Restart, "Restart the game to change the runtime." };
-    if (!ready)
-        return { NrUiState::NoBackend, "Backend not available: runtime files missing or runtime choice required" };
-    if (!enabled)
-        return { NrUiState::Disabled, "Disabled (available)" };
-    if (RuntimeStopped() || !NrDeviceRefusal().empty())
-        return { NrUiState::Error, "Error: the NR runtime stopped; see technical information" };
-    if (active)
-        return { NrUiState::Active, "Active and processing" };
-    if (feature == nullptr)
-        return { NrUiState::NoUpscaler, "Waiting for the upscaler: NR runs on an OptiScaler upscaler frame" };
-    return { NrUiState::Starting, "Starting: waiting for the first model output" };
-}
-
-// The monitor's readings, refreshed four times a second so the figures stay still enough to read
-struct NrMonitorReading
-{
-    ULONGLONG at = 0;
-    std::string backend;  // "DANIEL 0.6.0", "LMXXF 1.0.0.0"
-    bool backendLive = false;
-    UINT inW = 0, inH = 0;     // the colour NR receives (render size before the upscaler, output size after)
-    UINT netW = 0, netH = 0;   // the model's working size
-    UINT outW = 0, outH = 0;   // what NR writes (into the same resource it received)
-    float gpuMs = -1.f;        // Stats::nrGpuMs, -1 = no reading
-    bool lmxxf = false;
-};
-
-// lmxxf's runtime carries its version in the file; read once
-static const std::string& LmxxfRuntimeVersion()
-{
-    static std::string version;
-    static bool read = false;
-    if (!read)
-    {
-        read = true;
-        const auto path = Lmxxf::RuntimePath(Util::DllPath().parent_path());
-        std::error_code ec;
-        if (std::filesystem::exists(path, ec))
-        {
-            version = FileVersionText(path.wstring());
-            if (version == "-")
-                version.clear();
-        }
-    }
-    return version;
-}
-
-static void DrawNrMonitor(IFeature* feature, const NrUiStatus& status, bool before)
-{
-    using namespace DlssNr::AmdBridge;
-    using Ilion::Tr;
-
-    static NrMonitorReading reading;
-    const ULONGLONG now = GetTickCount64();
-    const bool live = status.state == NrUiState::Active || status.state == NrUiState::Starting ||
-                      status.state == NrUiState::NoUpscaler || status.state == NrUiState::Error;
-
-    if (now - reading.at >= 250)
-    {
-        reading = {};
-        reading.at = now;
-
-        const auto runtime = ActiveRuntime() != NeuralRuntime::Unchosen ? ActiveRuntime() : ChosenRuntime();
-        reading.lmxxf = runtime == NeuralRuntime::Lmxxf;
-        reading.backendLive = BackendActive() && live;
-        if (runtime == NeuralRuntime::Daniel || (runtime == NeuralRuntime::Unchosen && HasFiles()))
-        {
-            const char* name = RuntimeName();
-            reading.backend = std::string("DANIEL") + (name ? std::string(" ") + name : "");
-        }
-        else if (runtime == NeuralRuntime::Lmxxf || LmxxfReady())
-        {
-            reading.lmxxf = true;
-            const auto& v = LmxxfRuntimeVersion();
-            reading.backend = "LMXXF" + (v.empty() ? "" : " " + v);
-        }
-
-        // No telemetry while NR is off or no backend is built: the stats are asked only while it runs
-        if (BackendActive() && live)
-        {
-            const auto s = Stats();
-            reading.netW = s.width;
-            reading.netH = s.height;
-            reading.gpuMs = s.nrGpuMs;
-
-            if (auto* f = feature)
-            {
-                reading.inW = before ? f->RenderWidth() : f->DisplayWidth();
-                reading.inH = before ? f->RenderHeight() : f->DisplayHeight();
-                reading.outW = reading.inW;
-                reading.outH = reading.inH;
-            }
-        }
-    }
-
-    // ---- The screen: a black terminal tube behind glass, radioactive phosphor: green for what is live and for the
-    // labels, yellow for the main figures, electric cyan for technical details, red only for real errors ----
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    ImFont* mono = IlionTheme::crtFont != nullptr ? IlionTheme::crtFont : ImGui::GetFont();
-    ImFont* big = IlionTheme::crtTitleFont != nullptr ? IlionTheme::crtTitleFont : mono;
-    const float fs = ImGui::GetFontSize();
-    const float pad = std::floor(fs * 0.8f);
-    const float labelPx = std::floor(fs * 0.86f);
-    const float bigPx = std::floor(fs * 2.0f);
-    const float width = std::floor(ImGui::GetContentRegionAvail().x);
-    const float titleH = std::floor(fs * 1.55f);
-    const float costH = std::floor(fs * 3.75f);
-    const float cellH = std::floor(fs * 2.35f);
-    const float stateH = std::floor(fs * 1.4f);
-    const float gap = std::floor(fs * 0.5f);
-    const float height = pad * 2.0f + titleH + gap + costH + gap + cellH * 2.0f + gap + stateH;
-    const ImVec2 min = ImGui::GetCursorScreenPos();
-    const ImVec2 max(min.x + width, min.y + height);
-    ImGui::Dummy(ImVec2(width, height));
-
-    const auto col = [](float r, float g, float b, float a = 1.0f) { return ImGui::GetColorU32(ImVec4(r, g, b, a)); };
-    const auto widthOf = [&](ImFont* f, float px, const char* s) { return f->CalcTextSizeA(px, FLT_MAX, 0.0f, s).x; };
-
-    // Phosphor colours on black
-    const ImVec4 phosphor(0.30f, 1.00f, 0.45f, 1.0f); // title, live indicators
-    const ImVec4 label(0.40f, 0.90f, 0.52f, 1.0f);    // labels: green, a little softer than the title
-    const ImVec4 yellow(1.00f, 0.95f, 0.28f, 1.0f);   // main figures: radioactive yellow
-    const ImVec4 cyan(0.30f, 0.85f, 1.00f, 1.0f);     // technical details: electric cyan
-    const ImVec4 amber(1.00f, 0.72f, 0.12f, 1.0f);    // cost 30 to 40 ms, starting
-    const ImVec4 hot(1.00f, 0.52f, 0.10f, 1.0f);      // cost 40 ms and more: a high cost, not an error
-    const ImVec4 dim(0.24f, 0.50f, 0.32f, 1.0f);      // no data, off
-    const ImVec4 online(1.00f, 0.16f, 0.22f, 1.0f);   // ONLINE: a lit red lamp (dev.51-exp2); errors blink in orange
-    const ImVec4 radioactive(0.86f, 1.00f, 0.10f, 1.0f); // sizes and position: radioactive yellow-green
-
-    // A thin dark rim, then the glass set into it: almost black, darker towards every edge
-    const float rounding = std::floor(fs * 0.5f);
-    draw->AddRectFilled(ImVec2(min.x + 1.0f, min.y + 2.0f), ImVec2(max.x + 1.0f, max.y + 2.0f), col(0, 0, 0, 0.40f), rounding);
-    draw->AddRectFilled(min, max, col(0.10f, 0.12f, 0.11f), rounding);
-    const ImVec2 gMin(min.x + 2.0f, min.y + 2.0f), gMax(max.x - 2.0f, max.y - 2.0f);
-    const float gw = gMax.x - gMin.x, gh = gMax.y - gMin.y;
-    const float glassRound = std::max(0.0f, rounding - 1.0f);
-    draw->AddRectFilled(gMin, gMax, col(0.006f, 0.014f, 0.009f), glassRound);
-
-    draw->PushClipRect(ImVec2(gMin.x + 1.0f, gMin.y + 1.0f), ImVec2(gMax.x - 1.0f, gMax.y - 1.0f), true);
-    const ImU32 clear = col(0, 0, 0, 0), edge = col(0, 0, 0, 0.55f), shadow = col(0, 0, 0, 0.45f);
-    // The phosphor's faint glow behind the writing, strongest in the middle of the tube
-    const ImU32 glowOff = col(0.20f, 1.0f, 0.40f, 0.0f), glowOn = col(0.20f, 1.0f, 0.40f, 0.035f);
-    draw->AddRectFilledMultiColor(ImVec2(gMin.x, gMin.y + gh * 0.10f), ImVec2(gMax.x, gMin.y + gh * 0.55f), glowOff, glowOff,
-                                  glowOn, glowOn);
-    draw->AddRectFilledMultiColor(ImVec2(gMin.x, gMin.y + gh * 0.55f), ImVec2(gMax.x, gMax.y - gh * 0.05f), glowOn, glowOn,
-                                  glowOff, glowOff);
-    // Depth: the tube darkens towards the sides and the bottom, the rim shades the top
-    draw->AddRectFilledMultiColor(gMin, ImVec2(gMin.x + gw * 0.18f, gMax.y), edge, clear, clear, edge);
-    draw->AddRectFilledMultiColor(ImVec2(gMax.x - gw * 0.18f, gMin.y), gMax, clear, edge, edge, clear);
-    draw->AddRectFilledMultiColor(gMin, ImVec2(gMax.x, gMin.y + gh * 0.10f), shadow, shadow, clear, clear);
-    draw->AddRectFilledMultiColor(ImVec2(gMin.x, gMax.y - gh * 0.14f), gMax, clear, clear, edge, edge);
-    // Scan lines, very faint so they never get in the way of the writing
-    for (float y = gMin.y + 2.0f; y < gMax.y; y += 3.0f)
-        draw->AddLine(ImVec2(gMin.x, y), ImVec2(gMax.x, y), col(0, 0, 0, 0.22f));
-    // The glass sits behind the rim: a soft dark band follows its rounded edge
-    draw->AddRect(ImVec2(gMin.x + 1.5f, gMin.y + 1.5f), ImVec2(gMax.x - 1.5f, gMax.y - 1.5f), col(0, 0, 0, 0.35f), glassRound, 0, 3.0f);
-    // Reflections, faint: a curved highlight at the top left, the bulge of the glass, a sheen along the bottom
-    draw->AddBezierQuadratic(ImVec2(gMin.x + gw * 0.04f, gMin.y + gh * 0.26f), ImVec2(gMin.x + gw * 0.06f, gMin.y + gh * 0.05f),
-                             ImVec2(gMin.x + gw * 0.30f, gMin.y + gh * 0.04f), col(0.85f, 1.0f, 0.90f, 0.07f), 1.5f);
-    draw->AddRectFilledMultiColor(ImVec2(gMin.x + gw * 0.05f, gMin.y + gh * 0.03f), ImVec2(gMax.x - gw * 0.05f, gMin.y + gh * 0.24f),
-                                  col(0.85f, 1.0f, 0.90f, 0.025f), col(0.85f, 1.0f, 0.90f, 0.025f), clear, clear);
-    draw->AddLine(ImVec2(gMin.x + gw * 0.15f, gMax.y - 2.5f), ImVec2(gMax.x - gw * 0.15f, gMax.y - 2.5f), col(0.70f, 1.0f, 0.80f, 0.05f));
-
-    // Phosphor writing: a dark edge one pixel down-right, a faint bleed below, then the glyph
-    const auto text = [&](ImFont* f, float px, ImVec2 at, const ImVec4& c, const char* s)
-    {
-        draw->AddText(f, px, ImVec2(at.x + 1.0f, at.y + 1.0f), col(0, 0, 0, 0.70f), s);
-        draw->AddText(f, px, ImVec2(at.x, at.y + 1.0f), col(c.x, c.y, c.z, 0.20f), s);
-        draw->AddText(f, px, at, ImGui::GetColorU32(c), s);
-    };
-    // A readout area drawn on the glass: a faint field with a fine phosphor outline, no filled cell
-    const auto field = [&](ImVec2 a, ImVec2 b)
-    {
-        const float r = std::floor(fs * 0.2f);
-        draw->AddRectFilled(a, b, col(0.25f, 1.0f, 0.45f, 0.035f), r);
-        draw->AddRect(a, b, col(0.30f, 1.0f, 0.45f, 0.16f), r, 0, 1.0f);
-    };
-    const auto division = [&](float y)
-    {
-        draw->AddLine(ImVec2(gMin.x + pad, y), ImVec2(gMax.x - pad, y), col(phosphor.x, phosphor.y, phosphor.z, 0.30f), 1.0f);
-    };
-
-    const float x0 = gMin.x + pad, x1 = gMax.x - pad;
-    float y = gMin.y + pad;
-
-    // Title and the status lamp (drawn, no glyph needed)
-    text(big, std::floor(fs * 1.15f), ImVec2(x0, y + std::floor(fs * 0.05f)), phosphor, Tr("NEURAL MONITOR"));
-    const bool hollow = status.state == NrUiState::Disabled || status.state == NrUiState::Unsupported ||
-                        status.state == NrUiState::NoBackend || status.state == NrUiState::Restart;
-    const char* lampText = status.state == NrUiState::Active ? "ONLINE"
-                           : status.state == NrUiState::Error ? "ERROR"
-                           : status.state == NrUiState::Starting || status.state == NrUiState::NoUpscaler
-                               ? Tr("STARTING")
-                               : "OFFLINE";
-    // An error blinks (twice a second) so it never reads as the steady red ONLINE lamp
-    const bool blinkOn = (GetTickCount64() / 500) % 2 == 0;
-    const ImVec4 lampColour = status.state == NrUiState::Active ? online
-                              : status.state == NrUiState::Error ? (blinkOn ? hot : dim)
-                              : status.state == NrUiState::Starting || status.state == NrUiState::NoUpscaler ? amber
-                                                                                                             : dim;
-    const float lampTextW = widthOf(mono, fs, lampText);
-    const ImVec2 dot(x1 - lampTextW - fs * 0.75f, y + std::floor(fs * 0.68f));
-    if (hollow)
-        draw->AddCircle(dot, fs * 0.27f, ImGui::GetColorU32(lampColour), 0, 1.5f);
-    else
-    {
-        draw->AddCircleFilled(dot, fs * 0.48f, ImGui::GetColorU32(ImVec4(lampColour.x, lampColour.y, lampColour.z, 0.18f)));
-        draw->AddCircleFilled(dot, fs * 0.27f, ImGui::GetColorU32(lampColour));
-    }
-    text(mono, fs, ImVec2(x1 - lampTextW, y + std::floor(fs * 0.15f)), lampColour, lampText);
-    y += titleH;
-    division(y);
-    y += gap;
-
-    // Main readout: the neural cost, the largest figure of the screen, and its bar across the field
-    const ImVec2 cMin(x0, y), cMax(x1, y + costH);
-    field(cMin, cMax);
-    text(mono, labelPx, ImVec2(cMin.x + fs * 0.6f, cMin.y + std::floor(fs * 0.3f)), label, Tr("NEURAL COST"));
-    const float ms = reading.gpuMs;
-    std::string shownCost;
-    ImVec4 costColour = dim;
-    if (ms >= 0.f)
-    {
-        char buffer[32] {};
-        snprintf(buffer, sizeof buffer, "%.1f", ms);
-        shownCost = buffer;
-        if (Ilion::CurrentLang() != Ilion::Lang::EN) // decimal comma in Spanish, Portuguese and Russian
-            std::replace(shownCost.begin(), shownCost.end(), '.', ',');
-        costColour = ms < 20.f ? phosphor : ms < 30.f ? yellow : ms < 40.f ? amber : hot;
-    }
-    else
-    {
-        shownCost = Tr("NO DATA");
-    }
-    const float valueY = cMin.y + std::floor(fs * 1.1f);
-    const float costW = widthOf(big, bigPx, shownCost.c_str());
-    text(big, bigPx, ImVec2(cMin.x + fs * 0.6f, valueY), costColour, shownCost.c_str());
-    if (ms >= 0.f)
-    {
-        const std::string unit = std::string("ms \xC2\xB7 ") + (reading.lmxxf ? "HIP" : "D3D12");
-        text(mono, fs, ImVec2(cMin.x + fs * 0.6f + costW + fs * 0.5f, valueY + bigPx - fs * 1.2f), cyan, unit.c_str());
-        // The cost against 50 ms, with the colour ranges marked on the scale
-        const float barX = std::max(cMin.x + fs * 0.6f + costW + fs * 6.5f, cMin.x + (cMax.x - cMin.x) * 0.48f);
-        const float barW = cMax.x - fs * 0.8f - barX;
-        if (barW > fs * 4.0f)
-        {
-            const float barY = valueY + bigPx * 0.42f, barH = std::floor(fs * 0.45f);
-            draw->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH), col(0, 0, 0, 0.60f), 2.0f);
-            const float filled = barW * std::clamp(ms / 50.f, 0.0f, 1.0f);
-            // Lit bar: its own glow around it, full colour, a bright line along its top
-            draw->AddRectFilled(ImVec2(barX - 1.0f, barY - 1.5f), ImVec2(barX + filled + 1.0f, barY + barH + 1.5f),
-                                ImGui::GetColorU32(ImVec4(costColour.x, costColour.y, costColour.z, 0.25f)), 3.0f);
-            draw->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + filled, barY + barH), ImGui::GetColorU32(costColour), 2.0f);
-            draw->AddLine(ImVec2(barX + 1.0f, barY + 1.0f), ImVec2(barX + filled - 1.0f, barY + 1.0f), col(1.0f, 1.0f, 0.90f, 0.55f), 1.0f);
-            draw->AddRect(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH), col(label.x, label.y, label.z, 0.35f), 2.0f);
-            for (const float mark : { 20.f, 30.f, 40.f })
-            {
-                const float mx = barX + barW * mark / 50.f;
-                draw->AddLine(ImVec2(mx, barY - 2.0f), ImVec2(mx, barY + barH + 2.0f), col(cyan.x, cyan.y, cyan.z, 0.60f), 1.0f);
-            }
-        }
-    }
-    if (ImGui::IsMouseHoveringRect(cMin, cMax))
-        WrappedTooltip("%s", Tr("Processing time of the neural network on the GPU. It is not directly added latency or lost FPS."));
-    y += costH + gap;
-
-    // Two rows of readouts: backend and position, then the three sizes
-    const auto cell = [&](float a, float b, const char* name, const std::string& shownValue, const ImVec4& colour, bool ok)
-    {
-        field(ImVec2(a, y), ImVec2(b, y + cellH - std::floor(fs * 0.3f)));
-        text(mono, labelPx, ImVec2(a + fs * 0.5f, y + std::floor(fs * 0.2f)), label, name);
-        std::string s = ok ? shownValue : std::string(Tr("NO DATA"));
-        while (s.size() > 1 && widthOf(mono, fs, s.c_str()) > b - a - fs * 1.0f)
-            s.pop_back();
-        text(mono, fs, ImVec2(a + fs * 0.5f, y + std::floor(fs * 1.05f)), ok ? colour : dim, s.c_str());
-    };
-    const auto size = [](UINT w, UINT h) { return std::to_string(w) + "\xC3\x97" + std::to_string(h); };
-    const float span = x1 - x0, g2 = std::floor(fs * 0.4f);
-
-    const float half = std::floor((span - g2) * 0.5f);
-    cell(x0, x0 + half, Tr("BACKEND"), reading.backend, reading.backendLive ? phosphor : yellow, !reading.backend.empty());
-    cell(x0 + half + g2, x1, Tr("POSITION"), before ? Tr("BEFORE UPSCALING") : Tr("AFTER UPSCALING"), radioactive, true);
-    y += cellH;
-
-    const float third = std::floor((span - g2 * 2.0f) / 3.0f);
-    cell(x0, x0 + third, Tr("NR INPUT"), size(reading.inW, reading.inH), radioactive, reading.inW > 0);
-    cell(x0 + third + g2, x0 + third * 2.0f + g2, Tr("NETWORK"), size(reading.netW, reading.netH), radioactive, reading.netW > 0);
-    cell(x0 + (third + g2) * 2.0f, x1, Tr("NR OUTPUT"), size(reading.outW, reading.outH), radioactive, reading.outW > 0);
-    y += cellH;
-    division(y - std::floor(fs * 0.1f));
-    y += gap;
-
-    // Processing state, one line at the bottom
-    const char* stateWord = status.state == NrUiState::Active       ? Tr("PROCESSING")
-                            : status.state == NrUiState::Starting   ? Tr("STARTING")
-                            : status.state == NrUiState::NoUpscaler ? Tr("NO DATA")
-                            : status.state == NrUiState::Error      ? "ERROR"
-                            : status.state == NrUiState::Disabled   ? Tr("DISABLED")
-                                                                    : Tr("NOT AVAILABLE");
-    const std::string stateLine = std::string(Tr("STATE")) + "  ";
-    text(mono, labelPx, ImVec2(x0, y + std::floor(fs * 0.1f)), label, stateLine.c_str());
-    text(mono, fs, ImVec2(x0 + widthOf(mono, labelPx, stateLine.c_str()), y),
-         status.state == NrUiState::Active ? phosphor : lampColour, stateWord);
-
-    draw->PopClipRect();
-
-    // Thin phosphor rim of the glass where it meets the edge
-    draw->AddRect(gMin, gMax, col(phosphor.x, phosphor.y, phosphor.z, 0.30f), glassRound, 0, 1.0f);
-}
-
-// ILION dev.58: the NR switch, shared by its panel and the Home of the new interface. It can be turned on while a
-// runtime is ready and no restart is pending; off always
+// The NR switch, shared by its page and the Home of the new interface: on while Mochizuki is loaded; off always
 struct NrSwitchState
 {
     bool ready = false;
@@ -21168,462 +20873,494 @@ struct NrSwitchState
 
 static NrSwitchState NrSwitchStateNow()
 {
-    using namespace DlssNr::AmdBridge;
-    using namespace DlssNr::RuntimeCaps;
-    const auto choice = ChosenRuntime();
-    const bool daniel = HasFiles() && DanielWeightsPresent();
-    const bool lmxxf = LmxxfReady();
     NrSwitchState out;
-    out.ready = choice == NeuralRuntime::Daniel ? daniel : choice == NeuralRuntime::Lmxxf ? lmxxf : (daniel != lmxxf);
-    out.restart = BackendActive() && choice != NeuralRuntime::Unchosen && ActiveRuntime() != choice;
-    out.active = RecentlyActive();
+    out.ready = DlssNr::Mochi::FilesPresent() && DlssNr::Mochi::Loaded();
+    out.restart = !DlssNr::Mochi::Loaded() && !DlssNr::Mochi::Versions().empty() && DlssNr::Mochi::LastError().empty();
+    out.active = DlssNr::Mochi::RecentlyActive();
     return out;
 }
 
 static void SetNeuralRendering(Config& cfg, bool enabled)
 {
-    using namespace DlssNr::AmdBridge;
-    using namespace DlssNr::RuntimeCaps;
     cfg.DlssNrEnabled = enabled;
-    NoteToggle(enabled, "menu");
-    InvalidateHistory();
-}
-
-// ILION dev.64: a compact NR state for the left column of the new interface. Only figures the bridge reports: whether a
-// model ran in the last second, the runtime built, the adaptive profile asked for and the level it runs, the model's
-// working size and the share of frames the model ran on. No NR time: the bridge doesn't measure one
-#pragma execution_character_set(push, "utf-8")
-static void DrawNrSummary(const Config& cfg)
-{
-    using namespace DlssNr::AmdBridge;
-    using namespace DlssNr::RuntimeCaps;
-
-    const bool running = RecentlyActive();
-    const auto runtime = ActiveRuntime();
-    const auto dyn = DynamicNrState();
-    const auto stats = Stats();
-
-    SectionTitle(ShellText("NR state", "Estado NR", "Estado NR", "Состояние NR"));
-
-    if (!ImGui::BeginTable("##NrSummary", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
-        return;
-
-    const auto row = [](const ImVec4& colour, bool lit, const char* name, const std::string& value)
+    if (DlssNr::Mochi::FilesPresent())
     {
-        ImGui::TableNextColumn();
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const float h = ImGui::GetTextLineHeight();
-        IlionTheme::ShellLed(ImGui::GetWindowDrawList(), ImVec2(p.x + h * 0.4f, p.y + h * 0.5f), h * 0.2f, IlionTheme::ShellPilot(colour), lit);
-        ImGui::Dummy(ImVec2(h, h));
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", name);
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(value.c_str());
-    };
-
-    const bool enabled = cfg.DlssNrEnabled.value_or_default();
-    row(running ? IlionTheme::ShellPal::Green : IlionTheme::ShellPal::Yellow, running || enabled,
-        ShellText("Neural Rendering", "Neural Rendering", "Neural Rendering", "Neural Rendering"),
-        running   ? ShellText("model running", "modelo en ejecución", "modelo em execução", "модель работает")
-        : enabled ? ShellText("enabled, no model frames yet", "activado, sin fotogramas del modelo aún", "ativado, ainda sem quadros do modelo",
-                              "включён, кадров модели ещё нет")
-                  : ShellText("off", "apagado", "desligado", "выкл."));
-
-    const char* runtimeName = runtime == NeuralRuntime::Lmxxf ? "lmxxf" : runtime == NeuralRuntime::Daniel ? "Daniel" : nullptr;
-    row(IlionTheme::ShellPal::Green, runtimeName != nullptr, ShellText("Runtime", "Motor", "Motor", "Движок"),
-        runtimeName != nullptr ? std::string(runtimeName) : std::string(ShellText("none built", "ninguno creado", "nenhum criado", "не создан")));
-
-    // Adaptive NR: the profile asked for (by its target) and the level the controller runs
-    const bool adaptive = cfg.AmdDynamicRes.value_or_default();
-    std::string asked = ShellText("off", "apagado", "desligado", "выкл.");
-    if (adaptive)
-        asked = StrFmt("%s %d FPS", ShellText("target", "objetivo", "alvo", "цель"), cfg.AmdDynamicTargetFps.value_or_default());
-    row(IlionTheme::ShellPal::Yellow, adaptive, ShellText("Adaptive NR", "NR adaptativo", "NR adaptativo", "Адаптивный NR"), asked);
-
-    if (adaptive && dyn.running)
-        row(dyn.level == 0 ? IlionTheme::ShellPal::Green : IlionTheme::ShellPal::Orange, true,
-            ShellText("Level running", "Nivel en uso", "Nível em uso", "Текущий уровень"),
-            StrFmt("%d / %d  ·  %d%%  ·  %s %d%s", dyn.level + 1, std::max(1, dyn.levels), (int) std::lround(dyn.scale * 100.0f),
-                   ShellText("interval", "intervalo", "intervalo", "интервал"), dyn.interleave, dyn.fast ? "  ·  Fast" : ""));
-
-    if (stats.width > 0 && stats.height > 0)
-        row(IlionTheme::ShellPal::Green, running, ShellText("Model size", "Tamaño del modelo", "Tamanho do modelo", "Размер модели"),
-            StrFmt("%ux%u", stats.width, stats.height));
-
-    if (stats.recorded > 0)
-        row(IlionTheme::ShellPal::Green, running, ShellText("Frames with model", "Fotogramas con modelo", "Quadros com modelo", "Кадров с моделью"),
-            StrFmt("%.0f%%", 100.0 * (double) stats.modelFrames / (double) stats.recorded));
-
-    ImGui::EndTable();
+        auto s = DlssNr::Mochi::Read();
+        s.enabled = enabled;
+        DlssNr::Mochi::Write(s);
+    }
 }
-#pragma execution_character_set(pop)
+
+namespace OptiInput
+{
+SHORT RealGetAsyncKeyStateSafe(int vk);
+}
+
+static std::string NrToggleKeyName(int vk)
+{
+    if (vk >= VK_F1 && vk <= VK_F24)
+        return "F" + std::to_string(vk - VK_F1 + 1);
+    char name[64] {};
+    const UINT scan = MapVirtualKeyA((UINT) vk, MAPVK_VK_TO_VSC);
+    if (scan && GetKeyNameTextA((LONG) (scan << 16), name, sizeof name) > 0)
+        return name;
+    return StrFmt("0x%02X", vk);
+}
+
+// [DlssNr] ToggleKey (F6 by default, 0 = none): Neural Rendering on and off without opening ILION, while the game's
+// window is in front. Called once a frame; says the new state in a short notice
+static void NrToggleHotkey(Config& cfg)
+{
+    static bool wasDown = false;
+    const int vk = cfg.MochiToggleKey.value_or_default();
+    if (vk <= 0 || vk > 0xFE || !DlssNr::Mochi::Loaded())
+    {
+        wasDown = false;
+        return;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    const bool down = pid == GetCurrentProcessId() && (OptiInput::RealGetAsyncKeyStateSafe(vk) & 0x8000) != 0;
+    if (down && !wasDown)
+    {
+        const bool on = !cfg.DlssNrEnabled.value_or_default();
+        SetNeuralRendering(cfg, on);
+        const std::string text = std::string("Neural Rendering: ") +
+                                 (on ? NrL("on", "activado", "ligado", "вкл.") : NrL("off", "desactivado", "desligado", "выкл.")) +
+                                 " (" + NrToggleKeyName(vk) + ")";
+        ImGui::InsertNotification({ on ? ImGuiToastType::Success : ImGuiToastType::Info, 2500, "%s", text.c_str() });
+    }
+    wasDown = down;
+}
 
 void MenuCommon::RenderNeuralRendering(RenderMenuContext& ctx)
 {
-    using namespace DlssNr::AmdBridge;
-    using namespace DlssNr::RuntimeCaps;
-    using Ilion::Tr;
-    using Ilion::TrL;
+    namespace M = DlssNr::Mochi;
     auto& cfg = *ctx.config;
-    const auto choice = ChosenRuntime();
-    const bool daniel = HasFiles() && DanielWeightsPresent();
-    const bool lmxxf = LmxxfReady();
-    const auto nrSwitch = NrSwitchStateNow();
-    const bool ready = nrSwitch.ready;
-    const bool restart = nrSwitch.restart;
-    const bool active = nrSwitch.active;
-    const NrUiStatus nrStatus = NrStatusNow(ctx.state.api, ctx.currentFeature, cfg.DlssNrEnabled.value_or_default(), ready, restart, active);
     const ImVec4 amber(1.f, 0.65f, 0.06f, 1.f);
+    const ImVec4 warn = IlionTheme::Themed(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), IlionTheme::Role::Warn);
+    const auto nrSwitch = NrSwitchStateNow();
+    const bool usable = nrSwitch.ready;
+    const auto st = M::Poll();
+    const auto rates = M::RatesNow();
+    static M::Settings s;
+    static bool loaded = false, dirty = false;
+    if (usable && !loaded)
+    {
+        s = M::Read();
+        loaded = true;
+    }
+
+    // ---- card 0 (left): the switch, the provider, its version ----
     {
         ScopedCard card;
         SectionTitle("Neural Rendering");
         bool enabled = cfg.DlssNrEnabled.value_or_default();
-        ImGui::BeginDisabled((!ready || restart) && !enabled);
-        if (IlionTheme::Checkbox(TrL("Enable Neural Rendering"), &enabled, &active, &amber))
-            SetNeuralRendering(cfg, enabled);
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered()) WrappedTooltip("%s", Tr("The amber lamp requires a completed model output on the GPU; enabling NR alone does not light it."));
-        // ILION dev.50: from NrStatusNow - an incompatibility or a missing backend is said as such
-        const bool nrProblem = nrStatus.state == NrUiState::Error || nrStatus.state == NrUiState::Unsupported ||
-                               nrStatus.state == NrUiState::NoBackend || nrStatus.state == NrUiState::Restart;
-        ImGui::PushStyleColor(ImGuiCol_Text, nrProblem ? IlionTheme::Themed(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), IlionTheme::Role::Warn)
-                                                       : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("%s", Tr(nrStatus.text));
-        ImGui::PopStyleColor();
-        ImGui::Spacing();
-        ImGui::TextUnformatted(Tr("Runtime"));
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        const char* names[] = { Tr("Choose runtime"), "Daniel", "lmxxf" };
-        const int selected = int(choice);
-        const auto displayed = choice != NeuralRuntime::Unchosen ? choice
-            : ActiveRuntime() != NeuralRuntime::Unchosen ? ActiveRuntime()
-            : daniel != lmxxf ? (daniel ? NeuralRuntime::Daniel : NeuralRuntime::Lmxxf) : NeuralRuntime::Unchosen;
-        const ImVec4 backendRed = ImVec4(1.f, 0.16f, 0.12f, 1.f);
-        const bool open = IlionTheme::BeginCombo("##NrRuntime", names[int(displayed)], 0,
-            displayed == NeuralRuntime::Unchosen ? nullptr : &backendRed);
-        if (open) {
-            for (int n = 0; n < 3; ++n) {
-                if (ImGui::Selectable(names[n], n == selected) && n != selected) {
-                    cfg.DlssNrBackend = std::string(n == 1 ? "daniel" : n == 2 ? "lmxxf" : "");
-                    cfg.DlssNrEnabled = false;
-                    InvalidateHistory();
-                }
-                if (n == selected) ImGui::SetItemDefaultFocus();
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::Spacing();
-        ImGui::TextUnformatted(Tr("Placement"));
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        const bool before = cfg.DlssNrRunBeforeSr.value_or_default();
-        if (IlionTheme::BeginCombo("##NrPlacement", Tr(before ? "Before Upscaling" : "After Upscaling"))) {
-            for (int n = 0; n < 2; ++n) {
-                if (ImGui::Selectable(Tr(n ? "Before Upscaling" : "After Upscaling"), before == bool(n))) {
-                    cfg.DlssNrRunBeforeSr = bool(n);
-                    InvalidateHistory();
-                }
-            }
-            ImGui::EndCombo();
-        }
-        if (before && ctx.currentFeature && ctx.currentFeature->GetUpscalerType() == Upscaler::DLSSD)
-            ImGui::TextWrapped("%s", Tr("Before is unavailable for Ray Reconstruction; select After."));
-    }
-    // ILION dev.51: automatic performance. Adaptive NR is AMDNR's dynamic NR resolution (DynamicNr.h, [DlssNr]
-    // AmdDynamicRes / AmdDynamicTargetFps) with a target picked by intent; the latency regulator is the same as in
-    // Latency & FPS. Keys and a short state stay in sight; the explanations and figures are folded below.
-    {
-        std::optional<ScopedCard> card;
-        card.emplace();
-        SectionTitle("Automatic performance");
-        const bool advanced = AdvancedView();
-        const bool dynamic = cfg.AmdDynamicRes.value_or_default();
-        const int target = cfg.AmdDynamicTargetFps.value_or_default();
-        const int shownTarget = std::clamp(target, 30, 240);
-        const int targets[] = { 0, 40, 50, 60 };
-        const char* labels[] = { "Off", "Quality", "Balanced", "Smooth" };
-        const char* tips[] = {
-            "NR always runs at the NR resolution set below",
-            // ILION dev.56: each profile is a ladder of NR resolution, model interval and Fast network
-            // (misc/IlionAdaptiveNr.h)
-            "Image first: aims at 40 FPS. NR resolution 85% or more; interval 2 only as the last step",
-            "Aims at 50 FPS: interval 2 first, then the NR resolution down to 58%",
-            "FPS first: aims at 60 FPS. Interval 2 then 3, lmxxf's Fast network and the NR resolution down to 50%"
-        };
-        int profile = -1; // -1 = a target of the ini or of the slider below
-        if (!dynamic)
-            profile = 0;
-        else
-            for (int i = 1; i < 4; i++)
-                if (target == targets[i]) profile = i;
-
-        ImGui::TextUnformatted(Tr("Adaptive NR"));
-        ImGui::BeginDisabled(!ready || restart);
-        for (int i = 0; i < 4; i++) {
-            if (i > 0) ImGui::SameLine();
-            const std::string label = std::string(Tr(labels[i])) + "##NrAdaptive" + std::to_string(i);
-            const bool selected = profile == i;
-            if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-            if (IlionTheme::Button(label.c_str()) && !selected) {
-                cfg.AmdDynamicRes = i != 0;
-                if (i != 0) cfg.AmdDynamicTargetFps = targets[i];
-            }
-            if (selected) ImGui::PopStyleColor();
-            UpscalerTip(tips[i]);
-        }
-        if (dynamic && advanced) {
-            int value = shownTarget;
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::SliderInt("##NrAdaptiveTarget", &value, 30, 240, Tr("Target: %d FPS")))
-                cfg.AmdDynamicTargetFps = value;
-        }
-        ImGui::EndDisabled();
-
-        // What the controller is really doing (the backend's state, not the keys): one short line
-        const DynamicNrReadout dyn = DynamicNrState();
-        const auto pct = [](float scale) { return (int) std::lround(scale * 100.f); };
-        const double fpsNow = dyn.averageMs > 0.0 ? 1000.0 / dyn.averageMs : 0.0;
-        if (dynamic) {
-            using IlionDynamicNr::Reason;
-            // ILION dev.51-exp2: a reason is shown once it has held 1 s. The average sits on a threshold for a while
-            // (17.5 / 18.0 ms at 60 FPS in Cyberpunk) and the lines changed text, colour and height every few frames:
-            // the panel shook. The controller acts on its own timers, not on this
-            static Reason shownReason = Reason::Measuring, candidateReason = Reason::Measuring;
-            static ULONGLONG candidateSince = 0;
-            const ULONGLONG nowTick = GetTickCount64();
-            const Reason liveReason = (Reason) dyn.reason;
-            if (liveReason == shownReason)
-                candidateReason = liveReason;
-            else if (liveReason != candidateReason) {
-                candidateReason = liveReason;
-                candidateSince = nowTick;
-            } else if (nowTick - candidateSince >= 1000)
-                shownReason = liveReason;
-            const Reason reason = shownReason;
-            if (!dyn.running) {
-                WrappedText(IlionTheme::TextDim, Tr("Waiting for NR frames"));
-            } else {
-                // What it runs at and what it measures, then why it keeps, lowers or raises the resolution
-                const bool short_ = reason == Reason::Lowering || reason == Reason::AtMinimum || reason == Reason::Held;
-                WrappedText(short_ ? IlionTheme::LampAmber : IlionTheme::LampGreen,
-                            (StrFmt(Tr("NR resolution now %d%%, %.0f FPS, target %d"), pct(dyn.scale), fpsNow,
-                                    dyn.targetFps) +
-                             (dyn.interleave > 1 ? std::string(" · ") + StrFmt(Tr("interval %d"), dyn.interleave)
-                                                 : std::string()) +
-                             (dyn.fast ? std::string(" · ") + Tr("Fast network") : std::string()) +
-                             (dyn.levels > 1 ? std::string(" · ") + StrFmt(Tr("level %d of %d"), dyn.level + 1, dyn.levels)
-                                             : std::string())).c_str());
-                std::string why;
-                ImVec4 whyColour = IlionTheme::TextDim;
-                switch (reason) {
-                case Reason::MetAtMaximum:
-                    why = Tr("Target met at the maximum NR resolution: nothing to change");
-                    break;
-                case Reason::Met:
-                    why = Tr("Target met: keeps this resolution, too little room to go back up");
-                    break;
-                case Reason::Lowering:
-                    why = Tr("Below the target: lowering the network one step");
-                    whyColour = IlionTheme::LampAmber;
-                    break;
-                case Reason::AtMinimum:
-                    // ILION dev.55: the minimum is the profile's; the others go lower
-                    // ILION dev.56: the last level of the profile; Balanced and Smooth go further
-                    if (dyn.targetFps == 40)
-                        why = StrFmt(Tr("At this profile's last level: the game can't reach %d FPS even so. Balanced or Smooth lower it more"),
-                                     dyn.targetFps);
-                    else if (dyn.targetFps == 50)
-                        why = StrFmt(Tr("At this profile's last level: the game can't reach %d FPS even so. Smooth lowers it more"),
-                                     dyn.targetFps);
-                    else
-                        why = StrFmt(Tr("At the cheapest level: the game can't reach %d FPS even so"), dyn.targetFps);
-                    whyColour = IlionTheme::LampAmber;
-                    break;
-                case Reason::WaitingRoom:
-                    why = Tr("Room to spare: going up one step after 5 s");
-                    break;
-                case Reason::UpBlocked:
-                    why = Tr("Room to spare, but the last step up didn't hold: up-steps wait 60 s");
-                    break;
-                case Reason::Held:
-                    why = StrFmt(Tr("Held at %d%%: lmxxf reached its 12 changes this session. Restart the game to adapt again"),
-                                 pct(dyn.scale));
-                    whyColour = IlionTheme::LampAmber;
-                    break;
-                case Reason::StepAboveFails:
-                    why = Tr("Room to spare, but the step above missed this target less than 5 min ago: it stays");
-                    break;
-                default:
-                    why = Tr("Measuring the frame time");
-                    break;
-                }
-                WrappedText(whyColour, why.c_str());
-            }
-        }
-
-        ImGui::Spacing();
-        ImGui::TextUnformatted(Tr("Latency regulator"));
-        DrawLatencyRegulatorControls("N", false);
-
-        // Folded by default: the explanations and the controller's figures. ILION dev.63: in the new interface a card of
-        // its own under the controls, not inside their box
-        std::optional<ScopedCard> techCard;
-        if (IlionTheme::shell && !shellCompact)
+        const bool active = nrSwitch.active;
+        ImGui::BeginDisabled(!usable && !enabled);
+        if (IlionTheme::Checkbox(Ilion::TrL("Enable Neural Rendering"), &enabled, &active, &amber))
         {
-            card.reset();
-            techCard.emplace();
+            SetNeuralRendering(cfg, enabled);
+            s.enabled = enabled;
         }
-        const std::string techLabel = std::string(Tr("Technical information")) + "##NrAutoTech";
-        if (!shellCompact && IlionTheme::CollapsingHeader(techLabel.c_str())) {
-            ImGui::Indent();
-            WrappedText(IlionTheme::TextDim,
-                        StrFmt(Tr("Target %d FPS. The NR resolution below is the maximum: when the game can't hold the "
-                                  "target the network steps down to 50%% at most, and goes back up after 5 s with room "
-                                  "to spare. No test runs: it follows the frame time while you play"),
-                               shownTarget).c_str());
-            WrappedText(IlionTheme::TextDim,
-                        Tr("The frame time is the one of the real frames NR runs on: frames made by frame generation "
-                           "don't count. The NETWORK cell of the neural monitor shows the network size in use"));
-            if (ChosenRuntime() == NeuralRuntime::Lmxxf || ActiveRuntime() == NeuralRuntime::Lmxxf)
-                WrappedText(IlionTheme::TextDim,
-                            Tr("lmxxf: each step rebuilds the network for a moment. When its runtime needs it, the steps "
-                               "stop after 12 changes in a session"));
-            if (dyn.running) {
-                ImGui::Spacing();
-                ImGui::Text(Tr("NR resolution: now %d%%, maximum %d%%, minimum %d%%"), pct(dyn.scale), pct(dyn.ceiling),
-                            pct(dyn.floor));
-                if (dyn.configured > dyn.ceiling + 0.001f)
-                    WrappedText(IlionTheme::TextDim,
-                                StrFmt(Tr("NR resolution set to %d%%: adaptive NR works from 100%% down, so it doesn't use "
-                                          "more than 100%%"), pct(dyn.configured)).c_str());
-                ImGui::Text(Tr("Average frame: %.1f ms, target %.1f ms"), dyn.averageMs, dyn.targetMs);
-                ImGui::Text(Tr("Changes this session: %u"), dyn.changes);
-                if (dyn.upBlocked)
-                    WrappedText(IlionTheme::TextDim, Tr("A step up could not hold: up-steps wait 60 s"));
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered())
+            WrappedTooltip("%s", NrL("The amber lamp lights when the network has processed frames on the GPU.",
+                                     "La luz ámbar se enciende cuando la red ha procesado fotogramas en la GPU.",
+                                     "A luz âmbar acende quando a rede processou quadros na GPU.",
+                                     "Янтарный индикатор загорается, когда сеть обработала кадры на GPU."));
+
+        // One line: what NR is doing now, or why it cannot
+        const auto versions = M::Versions();
+        std::string line;
+        ImVec4 colour = IlionTheme::TextDim;
+        if (versions.empty())
+        {
+            line = NrL("Mochizuki is not installed: add it with ILION Setup (Mods, AMD RX 7000/9000).",
+                       "Mochizuki no está instalado: añádelo con ILION Setup (Mods, AMD RX 7000/9000).",
+                       "Mochizuki não está instalado: adicione com o ILION Setup (Mods, AMD RX 7000/9000).",
+                       "Mochizuki не установлен: добавьте его через ILION Setup (Моды, AMD RX 7000/9000).");
+            colour = warn;
+        }
+        else if (!M::LastError().empty())
+        {
+            line = std::string(NrL("Mochizuki was not loaded: ", "Mochizuki no se cargó: ", "Mochizuki não foi carregado: ",
+                                   "Mochizuki не загружен: ")) + M::LastError();
+            colour = warn;
+        }
+        else if (!M::Loaded())
+        {
+            line = NrL("Mochizuki loads when the game starts: save the settings and restart.",
+                       "Mochizuki se carga al iniciar el juego: guarda la configuración y reinicia.",
+                       "Mochizuki carrega ao iniciar o jogo: salve as configurações e reinicie.",
+                       "Mochizuki загружается при запуске игры: сохраните настройки и перезапустите.");
+            colour = warn;
+        }
+        else if (!cfg.DlssNrEnabled.value_or_default())
+            line = NrL("Off.", "Desactivado.", "Desligado.", "Выключено.");
+        else if (st.valid && st.building)
+            line = NrL("Building the network (about 1 s)...", "Construyendo la red (alrededor de 1 s)...",
+                       "Construindo a rede (cerca de 1 s)...", "Сборка сети (около 1 с)...");
+        else if (st.valid && st.layerState == 1)
+        {
+            line = NrL("Processing.", "Procesando.", "Processando.", "Обработка.");
+            colour = IlionTheme::LampGreen;
+        }
+        else if (st.valid && st.layerState == 3 && !st.note.empty())
+        {
+            line = st.note;
+            colour = warn;
+        }
+        else
+            line = NrL("Waiting for the game's upscaler frames.", "Esperando fotogramas del escalador del juego.",
+                       "Aguardando quadros do escalonador do jogo.", "Ожидание кадров апскейлера игры.");
+        WrappedText(colour, line.c_str());
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted(NrL("Provider", "Motor", "Motor", "Движок"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const std::string chosen = cfg.MochiVersion.value_or_default();
+        const std::string newest = NrL("Mochizuki, newest version", "Mochizuki, versión más reciente",
+                                       "Mochizuki, versão mais recente", "Mochizuki, новейшая версия");
+        const std::string preview = chosen.empty() ? newest + (versions.empty() ? std::string() : " (" + versions.front() + ")")
+                                                   : "Mochizuki " + chosen;
+        if (IlionTheme::BeginCombo("##NrVersion", preview.c_str()))
+        {
+            if (ImGui::Selectable(newest.c_str(), chosen.empty()))
+                cfg.MochiVersion = std::string();
+            for (const auto& v : versions)
+                if (ImGui::Selectable(("Mochizuki " + v).c_str(), v == chosen))
+                    cfg.MochiVersion = v;
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            WrappedTooltip("%s", NrL("Each version is a folder in ILION\\NR\\Mochizuki. A change applies at the next start.",
+                                     "Cada versión es una carpeta en ILION\\NR\\Mochizuki. El cambio se aplica al reiniciar.",
+                                     "Cada versão é uma pasta em ILION\\NR\\Mochizuki. A mudança vale ao reiniciar.",
+                                     "Каждая версия - папка в ILION\\NR\\Mochizuki. Изменение применяется после перезапуска."));
+        const std::string running = M::ActiveVersion();
+        if (!running.empty() && running != chosen && !chosen.empty())
+            WrappedText(warn, NrL("Restart the game to use the chosen version.", "Reinicia el juego para usar la versión elegida.",
+                                  "Reinicie o jogo para usar a versão escolhida.", "Перезапустите игру для выбранной версии."));
+    }
+
+    // ---- card 1 (left): the state, measured by ILION and by the plugin ----
+    {
+        ScopedCard card;
+        SectionTitle(NrL("State", "Estado", "Estado", "Состояние"));
+        // A value in colour when it matters (the measured figures), the rest of the line in the text's own colour
+        const float valueX = ImGui::GetCursorPosX() + ImGui::GetFontSize() * 10.5f;
+        const auto row = [valueX](const char* name, const std::string& value, const ImVec4* colour = nullptr,
+                                  const std::string& rest = std::string()) {
+            ImGui::TextDisabled("%s", name);
+            ImGui::SameLine(valueX);
+            if (colour)
+                ImGui::TextColored(*colour, "%s", value.c_str());
+            else
+                ImGui::TextUnformatted(value.c_str());
+            if (!rest.empty())
+            {
+                ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.35f);
+                ImGui::TextDisabled("%s", rest.c_str());
             }
+        };
+        const ImVec4 green = IlionTheme::LampGreen, amberC = IlionTheme::LampAmber, cyan = IlionTheme::InfoBlue;
+        const ImVec4 red = IlionTheme::ShellPal::Red;
+        const ImVec4 dim = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        const float nrPerSec = st.valid && st.layerState == 1 ? rates.baseFps * (float) std::max(1u, st.passes) : 0.0f;
+        row(NrL("Base FPS", "FPS base", "FPS base", "Базовый FPS"), StrFmt("%.0f", rates.baseFps), &green);
+        row(NrL("Game presents", "Present del juego", "Present do jogo", "Present игры"), StrFmt("%.0f", rates.presentedFps));
+        row(NrL("Inferences", "Inferencias", "Inferências", "Инференсы"),
+            StrFmt(NrL("~%.0f/s (estimated)", "~%.0f/s (estimado)", "~%.0f/s (estimado)", "~%.0f/с (оценка)"), nrPerSec), &dim);
+        if (st.valid)
+        {
+            row(NrL("Network", "Red", "Rede", "Сеть"), M::NetName(st.net));
+            row(NrL("Position", "Posición", "Posição", "Положение"),
+                st.placement == 2 ? NrL("before upscaling", "antes del escalado", "antes do escalonamento", "до апскейла")
+                : st.placement == 1 ? NrL("after upscaling", "después del escalado", "depois do escalonamento", "после апскейла")
+                : st.placement == 3 ? NrL("at Present", "en Present", "no Present", "в Present") : "-", &cyan);
+            row(NrL("Network size", "Tamaño de la red", "Tamanho da rede", "Размер сети"), StrFmt("%ux%u", st.nrWidth, st.nrHeight),
+                &cyan, StrFmt("(%s %ux%u)", NrL("image", "imagen", "imagem", "изображение"), st.width, st.height));
+            // The cost in its traffic light: under 5 ms green, up to 10 ms amber, above red
+            const ImVec4* cost = st.gpuMs < 5.0f ? &green : st.gpuMs <= 10.0f ? &amberC : &red;
+            row(NrL("GPU time", "Tiempo de GPU", "Tempo de GPU", "Время GPU"), StrFmt("%.2f ms", st.gpuMs), cost,
+                StrFmt(NrL("(network %.2f, bridge %.2f)", "(red %.2f, puente %.2f)", "(rede %.2f, ponte %.2f)", "(сеть %.2f, мост %.2f)"),
+                       st.networkMs, st.gpuMs > st.networkMs ? st.gpuMs - st.networkMs : 0.0f));
+            if (st.vramProcessMiB)
+                row(NrL("Video memory", "Memoria de vídeo", "Memória de vídeo", "Видеопамять"), StrFmt("NR %u MiB", st.vramNrMiB), &amberC,
+                    StrFmt(NrL("(game %u MiB)", "(juego %u MiB)", "(jogo %u MiB)", "(игра %u МиБ)"), st.vramProcessMiB));
+        }
+        else if (M::Loaded())
+            ImGui::TextDisabled("%s: %s", NrL("Plugin state", "Estado del plugin", "Estado do plugin", "Состояние плагина"),
+                                st.statusMode.c_str());
+        row(NrL("System memory", "Memoria del sistema", "Memória do sistema", "Системная память"), StrFmt("%u MiB", rates.ramMiB));
+        ImGui::Spacing();
+        if (const int vk = cfg.MochiToggleKey.value_or_default(); vk > 0)
+            WrappedText(IlionTheme::TextDim,
+                        StrFmt(NrL("%s: Neural Rendering on/off without opening ILION",
+                                   "%s: activa o desactiva Neural Rendering sin abrir ILION",
+                                   "%s: liga ou desliga o Neural Rendering sem abrir o ILION",
+                                   "%s: включить/выключить Neural Rendering без ILION"),
+                               NrToggleKeyName(vk).c_str()).c_str());
+    }
+
+    // ---- card 2 (right): every setting. Theme-sized controls, the name left and the control right in each half, three
+    // titled blocks; the rows share the height left down to the panel's bottom, so the card ends level with the left
+    // column and never needs a scrollbar ----
+    {
+        ScopedCard card;
+        SectionTitle(NrL("NR settings", "Ajustes de NR", "Ajustes de NR", "Настройки NR"));
+        ImGui::BeginDisabled(!usable);
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float startY = ImGui::GetCursorPosY();
+        const float avail = ImGui::GetContentRegionAvail().y;
+        // The rows' vertical padding, settled over the frames to fill the height (never below 0, never loose)
+        static float padY = -1.0f;
+        if (padY < 0.0f)
+            padY = style.CellPadding.y;
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(style.CellPadding.x, padY));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(style.FramePadding.x, std::max(1.0f, style.FramePadding.y * 0.75f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, std::max(4.0f, ImGui::GetFontSize() * 0.45f));
+        const bool twoHalves = ImGui::GetContentRegionAvail().x >= 420.f * ctx.menuResScale;
+        const float gap = ImGui::GetFontSize() * 0.6f;
+        bool firstHalf = true; // the cell being drawn is in the left half (it keeps a gutter on its right)
+        const auto tail = [&]() { return twoHalves && firstHalf ? gap * 1.8f : 0.0f; };
+
+        const auto amberOn = [&]() {
+            ImGui::PushStyleColor(ImGuiCol_SliderGrab, amber);
+            ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(1.f, 0.80f, 0.22f, 1.f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImLerp(style.Colors[ImGuiCol_FrameBg], amber, 0.12f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImLerp(style.Colors[ImGuiCol_FrameBgHovered], amber, 0.22f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImLerp(style.Colors[ImGuiCol_FrameBgActive], amber, 0.32f));
+        };
+        // The name in its column: one line, cut with an ellipsis (whole in the tooltip), vertically centred on the control
+        const auto name = [&](const char* text, const char* help) {
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            const ImVec2 pos = ImGui::GetCursorScreenPos();
+            const float width = ImGui::GetContentRegionAvail().x - gap * 0.5f;
+            const float height = ImGui::GetFrameHeight();
+            ImGui::Dummy(ImVec2(std::max(1.0f, width), height));
+            const float ty = pos.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
+            ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), ImVec2(pos.x, ty), ImVec2(pos.x + width, ty + height),
+                                      pos.x + width, text, nullptr, nullptr);
+            if (ImGui::IsItemHovered() && (help || ImGui::CalcTextSize(text).x > width))
+                WrappedTooltip("%s", help ? (std::string(text) + "\n" + help).c_str() : text);
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(tail() > 0.0f ? -tail() : -FLT_MIN);
+        };
+        const float valueWidth = ImGui::CalcTextSize("-0.00x").x + gap * 0.5f;
+        const auto value = [&](const char* text) {
+            ImGui::SameLine(0.0f, gap * 0.5f);
+            const float w = ImGui::CalcTextSize(text).x;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, valueWidth - gap * 0.5f - w));
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(text);
+        };
+        const auto slider = [&](const char* id, const char* text, float* v, float lo, float hi, const char* fmt,
+                                const char* help = nullptr) {
+            name(text, help);
+            ImGui::SetNextItemWidth(std::max(ImGui::GetFontSize() * 3.0f, ImGui::GetContentRegionAvail().x - valueWidth - tail()));
+            amberOn();
+            dirty |= ImGui::SliderFloat(id, v, lo, hi, "", ImGuiSliderFlags_NoRoundToFormat);
+            ImGui::PopStyleColor(5);
+            value(StrFmt(fmt, *v).c_str());
+        };
+        const auto sliderInt = [&](const char* id, const char* text, int* v, int lo, int hi) {
+            name(text, nullptr);
+            ImGui::SetNextItemWidth(std::max(ImGui::GetFontSize() * 3.0f, ImGui::GetContentRegionAvail().x - valueWidth - tail()));
+            amberOn();
+            dirty |= ImGui::SliderInt(id, v, lo, hi, "");
+            ImGui::PopStyleColor(5);
+            value(StrFmt("%d", *v).c_str());
+        };
+        const auto combo = [&](const char* id, const char* text, int* v, const char* const* items, int n, const char* help = nullptr) {
+            name(text, help);
+            if (IlionTheme::BeginCombo(id, items[std::clamp(*v, 0, n - 1)]))
+            {
+                for (int i = 0; i < n; ++i)
+                    if (ImGui::Selectable(items[i], i == *v))
+                    {
+                        *v = i;
+                        dirty = true;
+                    }
+                ImGui::EndCombo();
+            }
+        };
+        // A switch takes a whole half (its own name is beside it)
+        const auto toggle = [&](const char* text, bool* v, const char* help = nullptr) {
+            ImGui::TableNextColumn();
+            dirty |= IlionTheme::Checkbox(text, v);
+            if (help && ImGui::IsItemHovered())
+                WrappedTooltip("%s", help);
+            ImGui::TableNextColumn();
+        };
+        const auto empty = [&]() {
+            ImGui::TableNextColumn();
+            ImGui::TableNextColumn();
+        };
+        int rows = 0;
+        const auto beginBlock = [&](const char* id, const char* title) {
             ImGui::Spacing();
-            WrappedText(IlionTheme::TextDim,
-                        Tr("Keeps the game from running frames ahead of the GPU: each frame waiting in the queue adds a whole "
-                           "frame of latency. Works with any DirectX 12 game, with or without Reflex"));
-            WrappedText(IlionTheme::TextDim, Tr("See the effect in the overlay with ILION's estimated latency"));
-            ImGui::Unindent();
-        }
-    }
-    // ILION dev.64: the compact NR state under the controls (left column of the new interface)
-    if (IlionTheme::shell)
-    {
-        ScopedCard card;
-        DrawNrSummary(cfg);
-    }
-    // ILION dev.50: the neural monitor, only in Advanced (not Essential, not Basic)
-    if (AdvancedView() && !shellCompact)
-    {
-        ScopedCard card;
-        DrawNrMonitor(ctx.currentFeature, nrStatus, cfg.DlssNrRunBeforeSr.value_or_default());
-    }
-    {
-        ScopedCard card;
-        SectionTitle(Tr("NR settings"));
-        const int columns = ImGui::GetContentRegionAvail().x >= 520.f * ctx.menuResScale ? 2 : 1;
-        if (ImGui::BeginTable("##NrControls", columns, ImGuiTableFlags_SizingStretchSame)) {
-            auto label = [&](const char* text) {
-                ImGui::TableNextColumn();
-                // ILION dev.62: one line for every label (a long one ends in "..." and shows whole in its tooltip), so
-                // the sliders of both columns start on the same rows
-                {
-                    const char* shown = Tr(text);
-                    const ImVec2 pos = ImGui::GetCursorScreenPos();
-                    const float width = ImGui::GetContentRegionAvail().x;
-                    const float height = ImGui::GetTextLineHeight();
-                    ImGui::Dummy(ImVec2(width, height));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_Text));
-                    ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), pos, ImVec2(pos.x + width, pos.y + height), pos.x + width, shown,
-                                              nullptr, nullptr);
-                    ImGui::PopStyleColor();
-                    if (ImGui::IsItemHovered() && ImGui::CalcTextSize(shown).x > width)
-                        ImGui::SetTooltip("%s", shown);
-                }
-                ImGui::SetNextItemWidth(-FLT_MIN);
-                ImGui::PushID(text);
-                // Local slider scope only; preserve the theme's geometry and neighbouring widgets.
-                const auto& style = ImGui::GetStyle();
-                ImGui::PushStyleColor(ImGuiCol_SliderGrab, amber);
-                ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(1.f, 0.80f, 0.22f, 1.f));
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, ImLerp(style.Colors[ImGuiCol_FrameBg], amber, 0.12f));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImLerp(style.Colors[ImGuiCol_FrameBgHovered], amber, 0.22f));
-                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImLerp(style.Colors[ImGuiCol_FrameBgActive], amber, 0.32f));
-            };
-            auto slider = [&](const char* text, auto& opt, float lo, float hi) {
-                label(text);
-                float value = opt.value_or_default();
-                if (ImGui::SliderFloat("##Value", &value, lo, hi)) opt = value;
-                ImGui::PopStyleColor(5);
-                ImGui::PopID();
-            };
-            auto integer = [&](const char* text, auto& opt, int lo, int hi) {
-                label(text);
-                int value = int(opt.value_or_default());
-                if (ImGui::SliderInt("##Value", &value, lo, hi))
-                    opt = static_cast<decltype(opt.value_or_default())>(value);
-                ImGui::PopStyleColor(5);
-                ImGui::PopID();
-            };
-            auto toggle = [&](const char* text, auto& opt) {
-                ImGui::TableNextColumn();
-                bool value = opt.value_or_default();
-                if (IlionTheme::Checkbox(TrL(text), &value)) opt = value;
-            };
-            auto supported = [](Cap cap) {
-                if (Menu().id == NeuralRuntime::Lmxxf) {
-                    if (cap == Cap::FullNetwork && Lmxxf::FullNetworkRefused()) return false;
-                    if ((cap == Cap::NativeCharacterMask || cap == Cap::Structure || cap == Cap::CharacterStructure) && Lmxxf::ControlsRefused()) return false;
-                }
-                return Get(cap) == Support::Yes;
-            };
-            ImGui::BeginDisabled(!ready || restart);
-            slider("NR resolution", cfg.AmdNrScale, 0.25f, 2.f);
-            integer("Neural passes", cfg.DlssNrPasses, 1, 3);
-            slider("NR detail", cfg.AmdDetailStrength, 0.f, 1.f);
-            slider("NR colour", cfg.AmdColourStrength, 0.f, 1.f);
-            slider("Temporal stability", cfg.AmdTemporalStability, 0.f, 1.f);
-            integer("Model interleave (0/1 off)", cfg.AmdInterleave, 0, 4);
-            if (ready) {
-                if (supported(Cap::Structure)) slider("Model structure", cfg.DlssNrLocalStructure, 0.f, 2.f);
-                if (supported(Cap::Tone)) slider("Model tone", cfg.AmdNeuralLightingStrength, 0.f, 2.f);
-                if (supported(Cap::CharacterStructure)) slider("Character structure", cfg.DlssNrSkinStructure, 0.f, 2.f);
-                if (supported(Cap::NativeCharacterMask)) toggle("Character mask", cfg.DlssNrAutoMask);
-                if (supported(Cap::FullNetwork)) toggle("Full network", cfg.LmxxfFullNetwork);
-                if (supported(Cap::NetworkHistoryWithoutInterleave)) toggle("Model history", cfg.AmdLmxxfHistory);
-                if (supported(Cap::LmxxfFastMode)) toggle("Fast network", cfg.AmdLmxxfFastMode);
-                if (supported(Cap::AutoExposureSwitch)) toggle("Auto exposure", cfg.AmdLmxxfAutoExposure);
-                if (supported(Cap::HighlightColourGuard)) {
-                    if (Menu().id == NeuralRuntime::Lmxxf) toggle("Highlight colour guard", cfg.AmdLmxxfHighlightChromaGuard);
-                    else toggle("Highlight colour guard", cfg.AmdDanielHighlightGuard);
-                }
-                if (supported(Cap::OutputSmoothing)) slider("Output smoothing", cfg.AmdLmxxfOutputSmooth, 0.f, 1.f);
-                if (supported(Cap::RuntimeKnobs) && DanielKnobsMapped() == 1) {
-                    integer("Network style", cfg.AmdRuntimeStyle, -1, 2);
-                    integer("Tone curve", cfg.AmdToneCurve, -1, 1);
-                    slider("Black lift", cfg.AmdToneLift, -1.f, 0.25f);
-                }
-                if (supported(Cap::DanielFastMode) && DanielFastModeSupported() == 1) toggle("Fast network", cfg.AmdDanielFastMode);
+            ImGui::TextDisabled("%s", title);
+            const int cols = twoHalves ? 4 : 2;
+            const bool open = ImGui::BeginTable(id, cols, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoClip);
+            if (open)
+            {
+                for (int c = 0; c < cols; ++c)
+                    ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch, 1.0f);
             }
+            return open;
+        };
+        const auto row = [&]() {
+            ImGui::TableNextRow();
+            ++rows;
+        };
+        // In one half per row when the card is narrow
+        const auto next = [&](bool second) {
+            firstHalf = !second;
+            if (!twoHalves || !second)
+                row();
+        };
+
+        // The model and the position, the whole card's width (name column as the halves' first one)
+        {
+            ImGui::Spacing();
+            ImGui::TextDisabled("%s", NrL("Network", "Red", "Rede", "Сеть"));
+            if (ImGui::BeginTable("##NrNetLists", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoClip))
+            {
+                ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch, twoHalves ? 1.0f : 1.0f);
+                ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch, twoHalves ? 3.0f : 1.0f);
+                const char* models[] = { "Small FP8 Optimized", "Small FP8", "Silver Aardwold Optimized", "Silver Aardwold" };
+                const char* places[] = { NrL("After upscaling", "Después del escalado", "Depois do escalonamento", "После апскейла"),
+                                         NrL("Before upscaling (faster)", "Antes del escalado (más rápido)",
+                                             "Antes do escalonamento (mais rápido)", "До апскейла (быстрее)"),
+                                         NrL("At Present (final image)", "En Present (imagen final)", "No Present (imagem final)",
+                                             "В Present (итоговое изображение)") };
+                firstHalf = false;
+                row();
+                combo("##NrModel", NrL("Model", "Modelo", "Modelo", "Модель"), &s.model, models, M::ModelCount(),
+                      NrL("On RDNA 3 the Optimized networks run at their Quality level.",
+                          "En RDNA 3 las redes Optimized corren en su nivel Quality.",
+                          "Na RDNA 3 as redes Optimized rodam no nível Quality.", "На RDNA 3 сети Optimized работают в режиме Quality."));
+                row();
+                combo("##NrPlace", NrL("Position", "Posición", "Posição", "Положение"), &s.placement, places, 3,
+                      NrL("Before upscaling the network works at the render resolution: much cheaper.",
+                          "Antes del escalado la red trabaja a la resolución de render: mucho más barata.",
+                          "Antes do escalonamento a rede trabalha na resolução de render: bem mais barata.",
+                          "До апскейла сеть работает в разрешении рендера: намного дешевле."));
+                ImGui::EndTable();
+            }
+        }
+        if (ImGui::BeginTable("##NrNet", twoHalves ? 4 : 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoClip))
+        {
+            for (int c = 0; c < (twoHalves ? 4 : 2); ++c)
+                ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            next(false);
+            slider("##NrScale", NrL("Resolution", "Resolución", "Resolução", "Разрешение"), &s.workingScale, 0.25f, 2.0f, "%.2fx",
+                   NrL("The network's size relative to the image: below 1 faster, above 1 supersampling (slower).",
+                       "Tamaño de la red respecto a la imagen: por debajo de 1 más rápida, por encima supermuestreo (más lenta).",
+                       "Tamanho da rede em relação à imagem: abaixo de 1 mais rápida, acima supersampling (mais lenta).",
+                       "Размер сети относительно изображения: меньше 1 быстрее, больше 1 суперсэмплинг (медленнее)."));
+            next(true);
+            sliderInt("##NrPasses", NrL("Passes", "Pasadas", "Passagens", "Проходы"), &s.passes, 1, 3);
+            ImGui::EndTable();
+        }
+        if (beginBlock("##NrLook", NrL("Look", "Aspecto", "Aspecto", "Вид")))
+        {
+            const char* styles[] = { NrL("Standard", "Estándar", "Padrão", "Стандарт"), NrL("Natural", "Natural", "Natural", "Натуральный"),
+                                     NrL("Cinematic", "Cinematográfico", "Cinematográfico", "Кинематографичный") };
+            next(false);
+            combo("##NrStyle", NrL("Style", "Estilo", "Estilo", "Стиль"), &s.style, styles, 3);
+            next(true);
+            slider("##NrIntensity", NrL("Intensity", "Intensidad", "Intensidade", "Интенсивность"), &s.intensity, 0.f, 2.f, "%.2f");
+            next(false);
+            slider("##NrTone", NrL("Local tone", "Tono local", "Tom local", "Локальный тон"), &s.localTone, 0.f, 2.f, "%.2f");
+            next(true);
+            slider("##NrStructure", NrL("Local structure", "Estructura local", "Estrutura local", "Локальная структура"),
+                   &s.localStructure, 0.f, 2.f, "%.2f");
+            next(false);
+            slider("##NrSkin", NrL("Skin structure", "Estructura en piel", "Estrutura na pele", "Структура кожи"), &s.skinStructure,
+                   -1.f, 2.f, "%.2f",
+                   NrL("-1 = as the local structure.", "-1 = como la estructura local.", "-1 = como a estrutura local.",
+                       "-1 = как локальная структура."));
+            next(true);
+            slider("##NrRatio", NrL("Max. brightness", "Brillo máximo", "Brilho máximo", "Макс. яркость"), &s.maxRatio, 1.f, 8.f,
+                   "%.1fx",
+                   NrL("How many times brighter or darker a pixel may become at most.",
+                       "Cuántas veces más claro u oscuro puede volverse un píxel como máximo.",
+                       "Quantas vezes mais claro ou escuro um pixel pode ficar no máximo.",
+                       "Во сколько раз пиксель может стать светлее или темнее."));
+            next(false);
+            slider("##NrDetail", NrL("Detail kept", "Detalle", "Detalhe", "Детали"), &s.transferStrength, 0.f, 2.f, "%.2f",
+                   NrL("How much of the network's detail change is kept.", "Cuánto se conserva del cambio de detalle de la red.",
+                       "Quanto da mudança de detalhe da rede é mantido.", "Сколько изменений деталей сети сохраняется."));
+            next(true);
+            slider("##NrColour", NrL("Colour kept", "Color", "Cor", "Цвет"), &s.colourStrength, 0.f, 2.f, "%.2f",
+                   NrL("How much of the network's colour change is kept.", "Cuánto se conserva del cambio de color de la red.",
+                       "Quanto da mudança de cor da rede é mantido.", "Сколько изменений цвета сети сохраняется."));
+            next(false);
+            toggle(NrL("Character mask", "Máscara de personajes", "Máscara de personagens", "Маска персонажей"), &s.autoMask);
+            next(true);
+            toggle(NrL("Skin protection", "Protección de piel", "Proteção de pele", "Защита кожи"), &s.skinProtection,
+                   NrL("Gentler changes on skin colours.", "Cambios más suaves en los tonos de piel.", "Mudanças mais suaves nos tons de pele.",
+                       "Более мягкие изменения тонов кожи."));
+            ImGui::EndTable();
+        }
+        if (beginBlock("##NrStab", NrL("Stability and optimization", "Estabilidad y optimización", "Estabilidade e otimização",
+                                       "Стабильность и оптимизация")))
+        {
+            next(false);
+            slider("##NrPost", NrL("Output history", "Historial de salida", "Histórico de saída", "История вывода"), &s.postHistory,
+                   0.f, 1.f, "%.2f",
+                   NrL("How much of its previous answer the network blends in: 1 as NVIDIA's original, 0 off.",
+                       "Cuánto mezcla la red de su respuesta anterior: 1 como el original de NVIDIA, 0 desactivado.",
+                       "Quanto a rede mistura da resposta anterior: 1 como o original da NVIDIA, 0 desligado.",
+                       "Сколько предыдущего ответа подмешивает сеть: 1 как у NVIDIA, 0 выкл."));
+            next(true);
+            toggle(NrL("Input history", "Historial de entrada", "Histórico de entrada", "История ввода"), &s.preHistory);
+            next(false);
+            toggle(NrL("New noise every frame", "Ruido nuevo por fotograma", "Ruído novo por quadro", "Новый шум каждый кадр"),
+                   &s.noiseEveryFrame);
+            next(true);
+            toggle(NrL("Peripheral compression", "Compresión periférica", "Compressão periférica", "Периферийное сжатие"), &s.spatial,
+                   NrL("The centre at full resolution, the surround compressed: faster, less NR at the edges.",
+                       "El centro a resolución completa y el resto comprimido: más rápido, menos NR en los bordes.",
+                       "O centro em resolução total e o resto comprimido: mais rápido, menos NR nas bordas.",
+                       "Центр в полном разрешении, края сжаты: быстрее, меньше NR по краям."));
+            ImGui::BeginDisabled(!s.spatial);
+            next(false);
+            slider("##NrCentre", NrL("Centre", "Centro", "Centro", "Центр"), &s.spatialCenter, 1.f, 99.f, "%.0f%%",
+                   NrL("The centre kept at full resolution, percent of the image.", "El centro a resolución completa, en % de la imagen.",
+                       "O centro em resolução total, em % da imagem.", "Центр в полном разрешении, % изображения."));
+            next(true);
+            slider("##NrWork", NrL("Compressed", "Comprimida", "Comprimida", "Сжатая"), &s.spatialWork, 25.f, 100.f, "%.0f%%",
+                   NrL("The compressed image's size, percent of the image.", "Tamaño de la imagen comprimida, en % de la imagen.",
+                       "Tamanho da imagem comprimida, em % da imagem.", "Размер сжатого изображения, % изображения."));
             ImGui::EndDisabled();
             ImGui::EndTable();
         }
-    }
-    // No DefaultOpen flag: long diagnostics remain collapsed until requested. ILION dev.73: not in Compact
-    if (!shellCompact && IlionTheme::CollapsingHeader(TrL("Technical information"))) {
-        const auto stats = Stats();
-        ImGui::TextWrapped("%s", Status().c_str());
-        ImGui::TextWrapped(Tr("Daniel DLL: %s / weights: %s"), HasFiles() ? Tr("found") : Tr("missing"), DanielWeightsPresent() ? Tr("found") : Tr("missing"));
-        ImGui::TextWrapped(Tr("lmxxf DLL: %s / assets: %s"), LmxxfRuntimePresent() ? Tr("found") : Tr("missing"), LmxxfAssetsPresent() ? Tr("found") : Tr("missing"));
-        if (const char* name = RuntimeName()) ImGui::TextWrapped(Tr("Daniel: %s"), name);
-        ImGui::TextWrapped(Tr("NR recorded: %llu / model frames: %llu / completed: %llu"), stats.recorded, stats.modelFrames, stats.completedModelFrames);
-        ImGui::TextWrapped("%s", Tr("DX12 experimental. Before preserves render-resolution guides and writes back into the original input; unsupported formats are skipped. After remains the default."));
-        ImGui::TextWrapped("AMDNR by 3zwr1 - https://github.com/3zwr1/AMD-NR---OptiScaler");
-        ImGui::TextWrapped("%s", Tr("Credits: OptiScaler contributors; Dagherbou; wilsjo2; Matheus; TheAutomatic; Daniel Blanco; lmxxf (Kien); RenoDX (clshortfuse). Licenses/AMDNR_NOTICE.txt."));
+        ImGui::PopStyleVar(3);
+        ImGui::EndDisabled();
+
+        // Fit: the card's content should end its bottom padding above the panel's bottom. Each row has two cell
+        // paddings; moved a little each frame towards the fit (stable within a pixel)
+        const float used = ImGui::GetCursorPosY() - startY;
+        const float target = avail - style.WindowPadding.y * 0.75f - 2.0f; // the card's own bottom padding
+        if (rows > 0 && std::fabs(target - used) > 1.0f)
+            padY = std::clamp(padY + (target - used) / (2.0f * rows) * 0.5f, 0.0f, ImGui::GetFontSize() * 0.55f);
+
+        s.enabled = cfg.DlssNrEnabled.value_or_default();
+        // Written once the mouse is released: a slider drag would otherwise reload the plugin's settings every frame
+        if (dirty && usable && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            M::Write(s);
+            dirty = false;
+        }
     }
 }
+#pragma execution_character_set(pop)
+
 
 // ILION: pestaña PERFILES (prototipo experimental)
 #include "ilion_profiles.inl"
@@ -22174,9 +21911,9 @@ bool MenuCommon::RenderShellColumns(RenderMenuContext& ctx, const MenuTab& tab, 
             ScopedID nrId { "nr_status" };
             const auto nr = NrSwitchStateNow();
             const auto& cfg = *ctx.config;
-            const std::string backend = cfg.DlssNrBackend.value_or_default();
+            const std::string version = DlssNr::Mochi::ActiveVersion();
             ImGui::Text("%s: %s", ShellText("Chosen", "Elegido", "Escolhido", "Выбрано"),
-                        cfg.DlssNrEnabled.value_or_default() ? (backend.empty() ? ShellText("on, runtime not chosen", "activado, motor sin elegir", "ativado, motor não escolhido", "вкл., движок не выбран") : backend.c_str())
+                        cfg.DlssNrEnabled.value_or_default() ? (version.empty() ? "Mochizuki" : ("Mochizuki " + version).c_str())
                                                              : ShellText("off", "desactivado", "desligado", "выкл."));
             ImGui::Text("%s: %s", ShellText("Runtime ready", "Motor listo", "Motor pronto", "Движок готов"), nr.ready ? ShellText("yes", "sí", "sim", "да") : ShellText("no", "no", "não", "нет"));
             if (nr.restart)
@@ -24081,6 +23818,8 @@ bool MenuCommon::RenderMenu()
 
     // 1) Collect timing and input state before any ImGui drawing.
     UpdateRenderTiming(ctx);
+    DlssNr::Mochi::Tick(); // ILION 1.5.2: diagnostics log
+    NrToggleHotkey(*Config::Instance()); // ILION 1.5.2: F6 = NR on/off
     UpdateFsr4Comparison(ctx.state, ctx.frameTime, ctx.now);
     UpdateBenchmark(ctx.state, ctx.frameTime, ctx.now);
     UpdateMfgCost(ctx.state, ctx.now);

@@ -134,22 +134,26 @@ BOOL CALLBACK PatchGetModuleHandleW(PVOID pContext, DWORD nOrdinal, LPCSTR pszFu
 } // namespace
 
 void AddDriverToVersionList(std::vector<uint64_t>& ids, std::vector<const char*>& names, uint64_t driverId,
-                            const char* driverName, DriverListing listing)
+                            const char* driverName, DriverListing listing, bool driverWinsTie)
 {
     // FFX SDK modules can get the driver provider on their own
     if (std::ranges::find(ids, driverId) != ids.end())
         return;
 
     auto driverVersion = ProviderVersion(driverId);
-    auto isOlder = [driverVersion](uint64_t id) { return ProviderVersion(id) < driverVersion; };
+    // ILION (DX12): the driver also wins a tie - ILION's default FSR 4 is the AMD driver's. Vulkan keeps upstream's rule
+    auto isOlderOrEqual = [driverVersion, driverWinsTie](uint64_t id)
+    { return driverWinsTie ? ProviderVersion(id) <= driverVersion : ProviderVersion(id) < driverVersion; };
+    auto isNewer = [driverVersion, driverWinsTie](uint64_t id)
+    { return driverWinsTie ? ProviderVersion(id) > driverVersion : ProviderVersion(id) >= driverVersion; };
 
-    if (listing == DriverListing::WhenNewestUpscaler && !std::ranges::all_of(ids, isOlder))
+    if (listing == DriverListing::WhenNewestUpscaler && std::ranges::any_of(ids, isNewer))
     {
-        LOG_DEBUG("Not listing driver provider {}, the FFX SDK has a newer or equal one", driverName);
+        LOG_DEBUG("Not listing driver provider {}, the FFX SDK has a newer one", driverName);
         return;
     }
 
-    auto index = std::distance(ids.begin(), std::ranges::find_if(ids, isOlder));
+    auto index = std::distance(ids.begin(), std::ranges::find_if(ids, isOlderOrEqual));
     ids.insert(ids.begin() + index, driverId);
     names.insert(names.begin() + index, driverName);
 }

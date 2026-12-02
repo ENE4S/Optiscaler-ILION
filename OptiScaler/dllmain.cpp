@@ -61,6 +61,7 @@
 #include <misc/IdentifyGpu.h>
 #include <misc/CrashDumps.h>
 #include <misc/IlionOpenRr.h>
+#include <dlssnr/mochi/MochiProvider.h> // ILION 1.5.2
 #include <sha1/sha1.hpp>
 
 static std::vector<HMODULE> _asiHandles;
@@ -733,6 +734,29 @@ void LoadAsiPlugins()
             entries.emplace_back(*unlock);
     }
 
+    // ILION 1.5.2: Mochizuki is ILION's provider, never a loose plugin. Copies of dlssnr-amd.asi in the plugins
+    // folder (a stand-alone install) are left out; when chosen ([DlssNr] NrBackend=mochi) ILION loads the original
+    // plugin from ILION\NR\Mochizuki\<version>\ after putting its data and settings in place
+    {
+        const auto isMochi = [&](const std::filesystem::directory_entry& e)
+        { return lowerName(e.path().filename().wstring()) == L"dlssnr-amd.asi"; };
+        for (const auto& e : entries)
+            if (isMochi(e))
+                LOG_INFO(L"Left out (Mochizuki loads from ILION\\NR\\Mochizuki): {}", e.path().wstring());
+        entries.erase(std::remove_if(entries.begin(), entries.end(), isMochi), entries.end());
+        if (DlssNr::Mochi::Chosen())
+        {
+            if (const auto asi = DlssNr::Mochi::PrepareBeforeLoad(); asi.has_value())
+                entries.emplace_back(*asi);
+            else
+                LOG_WARN("Mochizuki not loaded: {}", DlssNr::Mochi::LastError());
+        }
+        else
+        {
+            DlssNr::Mochi::ReleaseWhenNotChosen();
+        }
+    }
+
     for (const auto& entry : entries)
     {
         if (!entry.is_regular_file())
@@ -753,7 +777,12 @@ void LoadAsiPlugins()
                 continue;
             }
 
+            // ILION 1.5.2: only the versioned copy is in the list (see above)
+            const bool mochiAsi = fileName == L"dlssnr-amd.asi";
+
             HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
+            if (mochiAsi)
+                DlssNr::Mochi::NoteLoaded(hMod);
 
             if (hMod != nullptr)
             {

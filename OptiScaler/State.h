@@ -235,6 +235,8 @@ class State
     FGOutput activeFgOutput = FGOutput::NoFG;
     FGNvngxReplacement activeFgNvngx = FGNvngxReplacement::None;
     std::string fgNvngxCustom;
+    // The custom FG Nvngx provider the session started with, a live switch doesn't change it: with Nvngx_FG managed
+    // the one in use is Nvngx_FG::ActiveCustomName()
     std::string activeFgNvngxCustom;
     // Config::FSRFGProvider FSR FG was started with, applied after a restart
     std::string activeFsrFgProvider;
@@ -346,6 +348,9 @@ class State
     uint32_t vkPresentModeMask = 0;
     int vkGamePresentMode = -1;
     bool vkPresentModeChanged = false;
+
+    // The D3D game runs on dxvk/vkd3d-proton, its frames are presented through a Vulkan swapchain
+    bool dxgiOnVulkan = false;
 
     // XeFG Dynamic MFG with "Use target as cap": its target while it runs (0 = no cap), the FPS limit when lower
     float xefgDynamicCapFps = 0.0f;

@@ -195,6 +195,11 @@ inline constexpr Translation kRussian[] = {
     { "Plugin", "Плагин" },
     { "backend error: not generating",
       "ошибка бэкенда: не генерирует" },
+    { "Real DLSSG isn\'t loaded in this session", "Настоящий DLSSG не загружен в этой сессии" }, // ILION 1.5.3
+    { "Flip metering isn\'t supported by the driver", "Драйвер не поддерживает flip metering" },
+    { "Frames of a FG Nvngx Replacement, paced by AMD\'s driver flip metering\n\n- AMD only, needs driver support\n- Only generates in exclusive or borderless fullscreen\n- Works with Anti-Lag 2",
+      "Кадры замены FG Nvngx, темп задаёт flip metering драйвера AMD\n\n- Только AMD, нужна поддержка драйвера\n- Генерирует только в эксклюзивном или безрамочном полноэкранном режиме\n- Работает с Anti-Lag 2" },
+    { "OptiSharpen model", "Модель OptiSharpen" }, // ILION 1.5.3
     { "Engine", "Движок" },
     { "File", "Файл" },
     { "Plugins folder as it is", "Папка plugins как есть" },
@@ -1092,6 +1097,11 @@ inline constexpr Translation kRussian[] = {
     { "AMD's FSR is next to it: HelixSR lists it after itself. ILION always starts HelixSR's own provider.", "Рядом есть FSR от AMD: HelixSR перечисляет его после себя. ILION всегда запускает собственный провайдер HelixSR." },
     { "Upscalers ILION found in ILION\\Escaladores (next to the game exe):\n  FSR4\\<name>\\amd_fidelityfx_upscaler_dx12.dll   FSR 4 builds, switch while playing\n  HelixSR\\helixsr_upscaler.dll                    HelixSR, switches while playing\n  DLSS4\\<name>\\ (d4r folder)                     DLSS 4 model K, needs a restart\nOlder ILION\\FSR_Versions folders keep working. What a dll is comes from the file, not from the\nname of its folder. Add one and press Rescan.", "Апскейлеры, найденные ILION в ILION\\Escaladores (рядом с exe игры):\n  FSR4\\<имя>\\amd_fidelityfx_upscaler_dx12.dll   сборки FSR 4, переключаются во время игры\n  HelixSR\\helixsr_upscaler.dll                    HelixSR, переключается во время игры\n  DLSS4\\<имя>\\ (папка d4r)                       DLSS 4 модель K, нужен перезапуск\nСтарые папки ILION\\FSR_Versions продолжают работать. Что такое dll, определяется по файлу, а не по\nимени папки. Добавьте dll и нажмите «Пересканировать»." },
     { "It can't be changed while a benchmark is running.", "Нельзя изменить, пока идёт бенчмарк." },
+    { "%s needs a restart of the game (its XeSS FG library loads at start).\nUntil then %s stays.", "%s требует перезапуска игры (его библиотека XeSS FG загружается при запуске).\nДо этого остаётся %s." },
+    { "Can't switch to %s, %s.\nStaying on %s.", "Не удалось переключиться на %s: %s.\nОстаётся %s." },
+    { "it can't be loaded", "не удаётся загрузить" },
+    { "it doesn't support Vulkan", "не поддерживает Vulkan" },
+    { "it doesn't support DX12", "не поддерживает DX12" },
     { "DLSS 4 is saved as the upscaler. Restart the game to load it (d4r is loaded when the game starts).", "DLSS 4 сохранён как апскейлер. Перезапустите игру, чтобы загрузить его (d4r загружается при запуске игры)." },
     { "this is AMD's FSR, not HelixSR (HelixSR's own dll is amd_fidelityfx_dx12.dll, built by its setup)", "это FSR от AMD, а не HelixSR (собственная dll HelixSR — amd_fidelityfx_dx12.dll, её создаёт его установщик)" },
     { "HelixSR without its network: run HelixSR's setup and copy the dll it builds", "HelixSR без сети: запустите установщик HelixSR и скопируйте созданную им dll" },

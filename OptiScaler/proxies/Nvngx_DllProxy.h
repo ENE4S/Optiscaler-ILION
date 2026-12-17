@@ -14,6 +14,7 @@ class Nvngx_DllProxy : public IFGNvngx
     int reportedMaxFakeFrames = 0;
     int reportedAvailable = 1;
     feature_version antighostingVersion {};
+    int reportedInterpolationTime = 0;
 
     virtual void LoadLibraries() = 0;
 
@@ -24,7 +25,7 @@ class Nvngx_DllProxy : public IFGNvngx
     {
         const auto get = [this](const char* name) { return (void*) GetProcAddress(ngx.dll, name); };
         ngx.D3D12_Init = (PFN_D3D12_Init) get("NVSDK_NGX_D3D12_Init");
-        ngx.D3D12_Init_Ext = (PFN_D3D12_Init_Ext) get("NVSDK_NGX_D3D12_Init_Ext");
+        ngx.D3D12_Init_Ext = (PFN_Feature_D3D12_Init_Ext) get("NVSDK_NGX_D3D12_Init_Ext");
         ngx.D3D12_Shutdown = (PFN_D3D12_Shutdown) get("NVSDK_NGX_D3D12_Shutdown");
         ngx.D3D12_Shutdown1 = (PFN_D3D12_Shutdown1) get("NVSDK_NGX_D3D12_Shutdown1");
         ngx.D3D12_GetScratchBufferSize = (PFN_D3D12_GetScratchBufferSize) get("NVSDK_NGX_D3D12_GetScratchBufferSize");
@@ -37,8 +38,8 @@ class Nvngx_DllProxy : public IFGNvngx
             (PFN_D3D12_PopulateParameters_Impl) get("NVSDK_NGX_D3D12_PopulateParameters_Impl");
     }
 
-    // Fills reportedMaxFakeFrames, reportedAvailable and antighostingVersion from PopulateParameters, D3D12's or else
-    // Vulkan's
+    // Fills reportedMaxFakeFrames, reportedAvailable, antighostingVersion and reportedInterpolationTime from
+    // PopulateParameters, D3D12's or else Vulkan's
     void QueryReportedParameters();
 
     // DLSSG.ShowDebug and DLSSG.DispatchFlags from the config
@@ -62,6 +63,7 @@ class Nvngx_DllProxy : public IFGNvngx
     // parameters through, so it takes DLSS Enabler's DLSSG.DispatchFlags
     feature_version extraVersion() override { return antighostingVersion; }
     bool supportsDispatchFlags() override { return antighostingVersion.major != 0 || antighostingVersion.minor != 0; }
+    bool supportsInterpolationTime() override { return reportedInterpolationTime != 0; }
 
     // D3D12
     NVSDK_NGX_Result D3D12_Init(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,

@@ -79,7 +79,8 @@ bool DLSSFeatureDx12::InitDLSS(ID3D12GraphicsCommandList* InCommandList, NVSDK_N
         {
             ScopedSkipHeapCapture skipHeapCapture {};
 
-            nvResult = CreateFeature()(InCommandList, NVSDK_NGX_Feature_SuperSampling, InParameters, &_p_dlssHandle);
+            nvResult = CreateFeature()(_custom != nullptr ? InCommandList : NVNGXProxy::NgxCommandList(InCommandList),
+                                       NVSDK_NGX_Feature_SuperSampling, InParameters, &_p_dlssHandle);
         }
 
         if (nvResult != NVSDK_NGX_Result_Success)
@@ -145,7 +146,8 @@ bool DLSSFeatureDx12::EvaluateInternal(ID3D12GraphicsCommandList* InCommandList,
         };
         const uint32_t presetBefore = d4r ? commonPreset() : IlionD4r::kPresetUnknown;
 
-        nvResult = EvaluateFeature()(InCommandList, _p_dlssHandle, InParameters, NULL);
+        nvResult = EvaluateFeature()(_custom != nullptr ? InCommandList : NVNGXProxy::NgxCommandList(InCommandList),
+                                     _p_dlssHandle, InParameters, NULL);
         IlionD4r::OnEvaluate((uint32_t) nvResult);
         if (d4r)
             IlionD4r::OnPresets(presetBefore, commonPreset());
@@ -183,7 +185,7 @@ void DLSSFeatureDx12::Shutdown(ID3D12Device* InDevice)
             else if (NVNGXProxy::D3D12_Shutdown1() != nullptr)
             {
                 unsigned int remaining = 0;
-                NVNGXProxy::D3D12_Shutdown1()(InDevice, &remaining);
+                NVNGXProxy::D3D12_Shutdown1()(NVNGXProxy::NgxDevice(InDevice), &remaining);
             }
 
             NVNGXProxy::SetDx12Inited(false);

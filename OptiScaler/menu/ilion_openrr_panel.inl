@@ -305,16 +305,18 @@ void MenuCommon::RenderRayReconstructionTab(RenderMenuContext& ctx)
                                   "tira os dados. Use a entrada DLSSG do jogo (via Nvngx ou Streamline).",
                                   "OptiFG (вход Upscaler) не генерирует при включённом Ray Reconstruction: RR заменяет масштабировщик, из "
                                   "которого он берёт данные. Используйте вход DLSSG игры (через Nvngx или Streamline)."));
-        if (IlionOpenRr::GameDlssgFgConfigured() && IlionOpenRr::GetUserBackend() == "d3d12")
+        // ILION 1.5.3: auto is D3D12 Direct now (the Vulkan bridge gave a noisy image in Cyberpunk 2077), so the 1.5.0 case
+        // above applies to auto too: one switch of the FG provider brings the generated frames back
+        if (IlionOpenRr::GameDlssgFgConfigured() && IlionOpenRr::GetUserBackend() != "vulkan")
             WrappedText(IlionTheme::LampAmber,
-                        ShellText("D3D12 Direct forced with frame generation: if the game starts with Ray Reconstruction on, its generated "
-                                  "frames won't show. Auto uses the Vulkan bridge for that.",
-                                  "D3D12 Direct forzado con generación de fotogramas: si el juego arranca con Ray Reconstruction activo, "
-                                  "sus fotogramas generados no se verán. Auto usa el puente Vulkan para eso.",
-                                  "D3D12 Direct forçado com geração de quadros: se o jogo iniciar com o Ray Reconstruction ativo, os "
-                                  "quadros gerados não aparecerão. Auto usa a ponte Vulkan para isso.",
-                                  "D3D12 Direct принудительно при генерации кадров: если игра запущена с включённым Ray Reconstruction, "
-                                  "сгенерированные кадры не появятся. Авто использует мост Vulkan."));
+                        ShellText("If Ray Reconstruction is on when the game loads, switch the frame generator once so the "
+                                  "generated frames show.",
+                                  "Si Ray Reconstruction está activo al cargar la partida, cambia de generador de fotogramas una vez "
+                                  "para que se muestren los fotogramas generados.",
+                                  "Se o Ray Reconstruction estiver ativo ao carregar o jogo, troque o gerador de quadros uma vez para "
+                                  "que os quadros gerados apareçam.",
+                                  "Если Ray Reconstruction включён при загрузке игры, один раз смените генератор кадров, чтобы "
+                                  "сгенерированные кадры появились."));
 
         const char* backNow = ShellText("To go back to the game's own denoisers now, turn Ray Reconstruction off in the game's graphics menu.",
                                         "Para volver ahora a los denoisers del juego, apaga Ray Reconstruction en el menú gráfico del juego.",
@@ -378,10 +380,10 @@ void MenuCommon::RenderRayReconstructionTab(RenderMenuContext& ctx)
                 // ILION 1.5.0: ILION's choice (IlionBackend); OpenRR's Backend follows it at every start (misc/IlionOpenRr.h)
                 const char* values[] = { "auto", "d3d12", "vulkan" };
                 const char* previews[] = { "Auto", "D3D12 Direct", ShellText("Vulkan bridge", "Puente Vulkan", "Ponte Vulkan", "Мост Vulkan") };
-                const char* items[] = { ShellText("Auto: Vulkan bridge with the game's frame generation, D3D12 Direct without it (recommended)",
-                                                  "Auto: puente Vulkan con la generación de fotogramas del juego, D3D12 Direct sin ella (recomendado)",
-                                                  "Auto: ponte Vulkan com a geração de quadros do jogo, D3D12 Direct sem ela (recomendado)",
-                                                  "Авто: мост Vulkan с генерацией кадров игры, D3D12 Direct без неё (рекомендуется)"),
+                const char* items[] = { ShellText("Auto: D3D12 Direct (recommended)",
+                                                  "Auto: D3D12 Direct (recomendado)",
+                                                  "Auto: D3D12 Direct (recomendado)",
+                                                  "Авто: D3D12 Direct (рекомендуется)"),
                                         ShellText("D3D12 Direct: in the game's command list (fastest)", "D3D12 Direct: en la lista de comandos del juego (más rápido)",
                                                   "D3D12 Direct: na lista de comandos do jogo (mais rápido)", "D3D12 Direct: в списке команд игры (быстрее)"),
                                         ShellText("Vulkan bridge: shared resources", "Puente Vulkan: recursos compartidos", "Ponte Vulkan: recursos compartilhados",
@@ -399,8 +401,8 @@ void MenuCommon::RenderRayReconstructionTab(RenderMenuContext& ctx)
                                                       "Neste início: ponte Vulkan, porque a geração de quadros do jogo está configurada (com D3D12 Direct ao iniciar os quadros gerados não aparecem). Cerca de 0,5 ms a mais.",
                                                       "В этом запуске: мост Vulkan, так как настроена генерация кадров игры (с D3D12 Direct при запуске её кадры не видны). Около 0,5 мс больше.")
                                       : why == IlionOpenRr::BackendReason::AutoNoFg
-                                          ? ShellText("This start: D3D12 Direct (no frame generation of the game).", "En este arranque: D3D12 Direct (sin generación de fotogramas del juego).",
-                                                      "Neste início: D3D12 Direct (sem geração de quadros do jogo).", "В этом запуске: D3D12 Direct (без генерации кадров игры).")
+                                          ? ShellText("This start: D3D12 Direct.", "En este arranque: D3D12 Direct.",
+                                                      "Neste início: D3D12 Direct.", "В этом запуске: D3D12 Direct.")
                                           : ShellText("This start: the backend you chose.", "En este arranque: el backend que elegiste.", "Neste início: o backend que você escolheu.",
                                                       "В этом запуске: выбранный вами бэкенд.");
                     WrappedTooltip("%s", now);

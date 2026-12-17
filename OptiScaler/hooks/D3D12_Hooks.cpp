@@ -4,6 +4,7 @@
 
 #include <Util.h>
 #include <Config.h>
+#include <misc/CustomProviders.h>
 
 #include <magic_enum.hpp>
 
@@ -36,6 +37,7 @@ HMODULE IlionNgxModule();
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <type_traits>
 
@@ -1383,6 +1385,10 @@ static HRESULT hkD3D12CreateDevice(IUnknown* pAdapter, D3D_FEATURE_LEVEL Minimum
     LOG_DEBUG("Adapter: {:X}, Level: {:X}, Caller: {}", (size_t) pAdapter, (UINT) MinimumFeatureLevel,
               Util::WhoIsTheCaller(_ReturnAddress()));
 
+    Util::EnableD3D12FaultDiagnostics();
+
+    RunAgilityUpgradeOnce();
+
 #ifdef ENABLE_DEBUG_LAYER_DX12
     LOG_WARN("Debug layers active!");
     if (debugController == nullptr && D3D12GetDebugInterface(IID_PPV_ARGS(&debugController)) == S_OK)
@@ -1555,6 +1561,8 @@ static HRESULT hkCreateDevice(ID3D12DeviceFactory* pFactory, IUnknown* pAdapter,
         LOG_DEBUG("Calling from hkD3D12CreateDevice, calling original CreateDevice");
         return o_CreateDevice(pFactory, pAdapter, MinimumFeatureLevel, riid, ppDevice);
     }
+
+    Util::EnableD3D12FaultDiagnostics();
 
 #ifdef ENABLE_DEBUG_LAYER_DX12
     LOG_WARN("Debug layers active!");
@@ -1922,7 +1930,9 @@ static HRESULT hkSetResidencyPriority(ID3D12Device1* This, UINT NumObjects, ID3D
         auto xefgModule = XeFGProxy::Module();
         auto xessModule = XeSSProxy::Module();
 
-        if (callerModule == xefgModule || callerModule == xessModule)
+        // The game's own XeFG too, Opti's copy is only loaded when used
+        if (callerModule == xefgModule || callerModule == xessModule ||
+            callerModule == KernelBaseProxy::GetModuleHandleW_()(L"libxess_fg.dll"))
         {
             LOG_WARN("SetResidencyPriority failed, faking success for xess/xefg");
             result = S_OK;
@@ -2534,7 +2544,38 @@ static void HookToDevice(ID3D12Device* InDevice)
     if (State::Instance().activeFgOutput == FGOutput::DLSSG && !State::Instance().creatingD3DDevice &&
         StreamlineProxy::LoadStreamline())
     {
-        StreamlineProxy::InitWithD3D12(InDevice);
+        // RDR2 probes D3D12 before starting its Vulkan renderer. slInit chooses an API for
+        // the lifetime of the process. The real DX12 swapchain path (DLSSG_Dx12's ctor)
+        // still calls InitWithD3D12; Vulkan selects its API in CreateFGFeature instead.
+        if (State::Instance().gameQuirks & GameQuirk::DeferStreamlineUntilRenderApi)
+        {
+            LOG_INFO("Deferring Streamline API selection for RDR2's D3D12 device");
+            // The custom DLL used to load during the eager slInit. Preserve its early
+            // hook installation WITHOUT selecting a render API: XeMFG needs to see
+            // vkCreateInstance as well as vkCreateDevice. Loading it from either of
+            // those callbacks is too late for the call already in progress.
+            if (State::Instance().activeFgNvngx == FGNvngxReplacement::Custom)
+            {
+                // A provider may create D3D12 devices during load. Do not recursively
+                // load it or wait on a once_flag owned by this same thread.
+                static std::atomic_bool preloadStarted { false };
+                if (!preloadStarted.exchange(true))
+                {
+                    const auto& name = State::Instance().activeFgNvngxCustom;
+                    LOG_INFO("Preloading custom DLSSG {} before RDR2 selects its rendering API", name);
+                    if (!CustomProviders::Load(name, CustomProviders::Kind::Dlssg))
+                        LOG_ERROR("Custom DLSSG preload failed; check the provider path and restart the game");
+                }
+            }
+        }
+        // Its Streamline device follows the game's device creations (hkD3D12CreateDevice)
+        else if (State::Instance().gameQuirks & GameQuirk::CreateSLOnThe2ndDevice)
+            StreamlineProxy::InitWithD3D12(InDevice);
+
+        // Only slInit here, this can be a device the game probes with. The swapchain's device is the one Streamline
+        // gets (DLSSG_Dx12).
+        else
+            StreamlineProxy::PrepareD3D12();
     }
 }
 

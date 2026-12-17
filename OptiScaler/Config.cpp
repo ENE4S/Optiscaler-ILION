@@ -278,6 +278,10 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             if (FGFlipMeterInterpolationCount.has_value() &&
                 (FGFlipMeterInterpolationCount.value() < 1 || FGFlipMeterInterpolationCount.value() > 5))
                 FGFlipMeterInterpolationCount.reset();
+
+            FGFlipMeterTargetFps.set_from_config(readFloat("FlipMeter", "TargetFps"));
+            if (FGFlipMeterTargetFps.has_value() && FGFlipMeterTargetFps.value() < 0.0f)
+                FGFlipMeterTargetFps.reset();
         }
 
         {
@@ -302,6 +306,8 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
         {
             ReprojectionFillMode.set_from_config(
                 readString("Reprojection", "FillMode", true).transform(CodeToEnum<ReprojectionFill>));
+            ReprojectionEdgeBlend.set_from_config(
+                readString("Reprojection", "EdgeBlend", true).transform(CodeToEnum<ReprojectionBlend>));
 
             ReprojectionDepthCutoff.set_from_config(readFloat("Reprojection", "DepthCutoff"));
             ReprojectionCutoffExpand.set_from_config(readUInt("Reprojection", "CutoffExpand"));
@@ -310,6 +316,16 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             ReprojectionParallaxAuto.set_from_config(readBool("Reprojection", "ParallaxAuto"));
             ReprojectionParallaxScale.set_from_config(readFloat("Reprojection", "ParallaxScale"));
             ReprojectionThirdPersonDetection.set_from_config(readBool("Reprojection", "ThirdPersonDetection"));
+
+            ReprojectionSourceMode.set_from_config(
+                readString("Reprojection", "Source", true).transform(CodeToEnum<ReprojectionSource>));
+
+            ReprojectionTranslationMode.set_from_config(readString("Reprojection", "CameraTranslation", true)
+                                                            .transform(CodeToEnum<ReprojectionCameraTranslation>));
+
+            ReprojectionUeGameThreadCamera.set_from_config(readBool("Reprojection", "UeGameThreadCamera"));
+            ReprojectionCameraScan.set_from_config(readBool("Reprojection", "CameraScan"));
+            ReprojectionCameraWaitMs.set_from_config(readFloat("Reprojection", "CameraWaitMs"));
         }
 
         // FSR FG Inputs
@@ -497,6 +513,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
         // Logging
         {
             LogToFile.set_from_config(readBool("Log", "LogToFile"));
+            LogD3D12Dred.set_from_config(readBool("Log", "D3D12DRED"));
             LogLevel.set_from_config(readInt("Log", "LogLevel"));
             LogToConsole.set_from_config(readBool("Log", "LogToConsole"));
             LogToDebug.set_from_config(readBool("Log", "LogToDebug"));
@@ -664,7 +681,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
                 BabaNeuralDebugView.set_from_config(std::clamp(setting.value(), 0, 2));
 
             if (auto setting = readInt("CAS", "OptiSharpenModel"); setting.has_value())
-                OptiSharpenModel.set_from_config(std::clamp(setting.value(), 0, 3));
+                OptiSharpenModel.set_from_config(std::clamp(setting.value(), 0, 2));
 
             if (auto setting = readInt("CAS", "OptiSharpenDebugView"); setting.has_value())
                 OptiSharpenDebugView.set_from_config(std::clamp(setting.value(), 0, 2));
@@ -977,6 +994,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             ForceVsync.set_from_config(readBool("V-Sync", "ForceVsync"));
             VsyncInterval.set_from_config(readInt("V-Sync", "SyncInterval"));
             VulkanPresentMode.set_from_config(readInt("V-Sync", "VulkanPresentMode"));
+            VsyncThroughVulkan.set_from_config(readBool("V-Sync", "VsyncThroughVulkan"));
         }
 
         // Libraries
@@ -1142,7 +1160,8 @@ static const OverlayIniKey overlayIniKeys[] = {
     { "FpsOverlayGraphColor", OverlayValueType::Color },  { "FpsOverlayBGColor", OverlayValueType::Color },
     { "FpsOverlayShadow", OverlayValueType::Index },      { "FpsOverlayShadowStrength", OverlayValueType::Float },
     { "FpsOverlayShadowColor", OverlayValueType::Color }, { "FpsOverlayRounding", OverlayValueType::Float },
-    { "FpsOverlayHideAverages", OverlayValueType::Bool },
+    { "FpsOverlayHideAverages", OverlayValueType::Bool }, { "FpsOverlayHideApi", OverlayValueType::Bool },
+    { "FpsOverlayHideUpscaler", OverlayValueType::Bool },
 };
 
 void Config::ReadOverlaySettings(bool assign)
@@ -1174,6 +1193,8 @@ void Config::ReadOverlaySettings(bool assign)
     apply(FpsOverlayShowRatio, readBool("Menu", "FpsOverlayShowRatio"));
     apply(FpsOverlayCompactLabels, readBool("Menu", "FpsOverlayCompactLabels"));
     apply(FpsOverlayHideAverages, readBool("Menu", "FpsOverlayHideAverages"));
+    apply(FpsOverlayHideApi, readBool("Menu", "FpsOverlayHideApi"));
+    apply(FpsOverlayHideUpscaler, readBool("Menu", "FpsOverlayHideUpscaler"));
     apply(FpsOverlayRows, readString("Menu", "FpsOverlayRows", true));
     apply(FpsOverlayFpsRowType, readIndex("FpsOverlayFpsRow", FpsOverlayFpsRow_COUNT)
                                     .transform([](uint32_t value) { return (FpsOverlayFpsRow) value; }));
@@ -1209,6 +1230,8 @@ void Config::WriteOverlaySettings()
     ini.SetValue("Menu", "FpsOverlayShowRatio", GetBoolValue(FpsOverlayShowRatio.value_for_config()).c_str());
     ini.SetValue("Menu", "FpsOverlayCompactLabels", GetBoolValue(FpsOverlayCompactLabels.value_for_config()).c_str());
     ini.SetValue("Menu", "FpsOverlayHideAverages", GetBoolValue(FpsOverlayHideAverages.value_for_config()).c_str());
+    ini.SetValue("Menu", "FpsOverlayHideApi", GetBoolValue(FpsOverlayHideApi.value_for_config()).c_str());
+    ini.SetValue("Menu", "FpsOverlayHideUpscaler", GetBoolValue(FpsOverlayHideUpscaler.value_for_config()).c_str());
     ini.SetValue("Menu", "FpsOverlayRows", FpsOverlayRows.value_for_config_or("auto").c_str());
     ini.SetValue("Menu", "FpsOverlayFpsRow", GetIntValue(FpsOverlayFpsRowType.value_for_config()).c_str());
     ini.SetValue("Menu", "FpsOverlayRowSpacing", GetFloatValue(FpsOverlayRowSpacing.value_for_config()).c_str());
@@ -1671,6 +1694,8 @@ bool Config::SaveIni()
     {
         ini.SetValue("FlipMeter", "InterpolationCount",
                      GetIntValue(Instance()->FGFlipMeterInterpolationCount.value_for_config()).c_str());
+        ini.SetValue("FlipMeter", "TargetFps",
+                     GetFloatValue(Instance()->FGFlipMeterTargetFps.value_for_config()).c_str());
     }
 
     {
@@ -1694,6 +1719,11 @@ bool Config::SaveIni()
             ReprojectionFillMode.value_for_config().transform(EnumToCode<ReprojectionFill>).value_or("auto");
 
         ini.SetValue("Reprojection", "FillMode", fillMode.c_str());
+
+        std::string edgeBlend =
+            ReprojectionEdgeBlend.value_for_config().transform(EnumToCode<ReprojectionBlend>).value_or("auto");
+
+        ini.SetValue("Reprojection", "EdgeBlend", edgeBlend.c_str());
         ini.SetValue("Reprojection", "DepthCutoff",
                      GetFloatValue(Instance()->ReprojectionDepthCutoff.value_for_config()).c_str());
         ini.SetValue("Reprojection", "CutoffExpand",
@@ -1708,6 +1738,21 @@ bool Config::SaveIni()
                      GetFloatValue(Instance()->ReprojectionParallaxScale.value_for_config()).c_str());
         ini.SetValue("Reprojection", "ThirdPersonDetection",
                      GetBoolValue(Instance()->ReprojectionThirdPersonDetection.value_for_config()).c_str());
+
+        std::string source =
+            ReprojectionSourceMode.value_for_config().transform(EnumToCode<ReprojectionSource>).value_or("auto");
+        ini.SetValue("Reprojection", "Source", source.c_str());
+
+        std::string translation = ReprojectionTranslationMode.value_for_config()
+                                      .transform(EnumToCode<ReprojectionCameraTranslation>)
+                                      .value_or("auto");
+        ini.SetValue("Reprojection", "CameraTranslation", translation.c_str());
+        ini.SetValue("Reprojection", "UeGameThreadCamera",
+                     GetBoolValue(Instance()->ReprojectionUeGameThreadCamera.value_for_config()).c_str());
+        ini.SetValue("Reprojection", "CameraScan",
+                     GetBoolValue(Instance()->ReprojectionCameraScan.value_for_config()).c_str());
+        ini.SetValue("Reprojection", "CameraWaitMs",
+                     GetFloatValue(Instance()->ReprojectionCameraWaitMs.value_for_config()).c_str());
     }
 
     // OptiFG
@@ -2201,6 +2246,7 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
     // Logging
     {
         ini.SetValue("Log", "LogToFile", GetBoolValue(Instance()->LogToFile.value_for_config()).c_str());
+        ini.SetValue("Log", "D3D12DRED", GetBoolValue(Instance()->LogD3D12Dred.value_for_config()).c_str());
         ini.SetValue("Log", "LogLevel", GetIntValue(Instance()->LogLevel.value_for_config()).c_str());
         ini.SetValue("Log", "LogToConsole", GetBoolValue(Instance()->LogToConsole.value_for_config()).c_str());
         ini.SetValue("Log", "LogToDebug", GetBoolValue(Instance()->LogToDebug.value_for_config()).c_str());
@@ -2332,6 +2378,8 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
         ini.SetValue("V-Sync", "SyncInterval", GetIntValue(Instance()->VsyncInterval.value_for_config()).c_str());
         ini.SetValue("V-Sync", "VulkanPresentMode",
                      GetIntValue(Instance()->VulkanPresentMode.value_for_config()).c_str());
+        ini.SetValue("V-Sync", "VsyncThroughVulkan",
+                     GetBoolValue(Instance()->VsyncThroughVulkan.value_for_config()).c_str());
 
         if (Instance()->VsyncInterval.has_value())
         {

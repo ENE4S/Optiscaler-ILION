@@ -233,6 +233,11 @@ inline constexpr Translation kSpanish[] = {
     { "Close ReShade panel", "Cerrar panel de ReShade" },
     // ILION v1.2-dev.25
     { "CLASSIC", "CLÁSICA" },
+    { "Real DLSSG isn\'t loaded in this session", "El DLSSG real no está cargado en esta sesión" }, // ILION 1.5.3
+    { "Flip metering isn\'t supported by the driver", "El driver no admite flip metering" },
+    { "Frames of a FG Nvngx Replacement, paced by AMD\'s driver flip metering\n\n- AMD only, needs driver support\n- Only generates in exclusive or borderless fullscreen\n- Works with Anti-Lag 2",
+      "Fotogramas de un reemplazo FG Nvngx, con el ritmo del flip metering del driver de AMD\n\n- Solo AMD, necesita soporte del driver\n- Solo genera en pantalla completa exclusiva o sin bordes\n- Funciona con Anti-Lag 2" },
+    { "OptiSharpen model", "Modelo de OptiSharpen" }, // ILION 1.5.3
     { "Engine", "Motor" },
     { "File", "Archivo" },
     { "Plugins folder as it is", "Carpeta plugins tal cual" },
@@ -1408,6 +1413,11 @@ inline constexpr Translation kSpanish[] = {
       "Las carpetas antiguas ILION\\FSR_Versions siguen funcionando. Qué es cada dll se sabe por el archivo, no\n"
       "por el nombre de su carpeta. Añade una y pulsa Actualizar lista." },
     { "It can't be changed while a benchmark is running.", "No se puede cambiar mientras se ejecuta una prueba." },
+    { "%s needs a restart of the game (its XeSS FG library loads at start).\nUntil then %s stays.", "%s necesita reiniciar el juego (su biblioteca de XeSS FG se carga al arrancar).\nHasta entonces sigue %s." },
+    { "Can't switch to %s, %s.\nStaying on %s.", "No se puede cambiar a %s: %s.\nSigue %s." },
+    { "it can't be loaded", "no se puede cargar" },
+    { "it doesn't support Vulkan", "no admite Vulkan" },
+    { "it doesn't support DX12", "no admite DX12" },
     { "DLSS 4 is saved as the upscaler. Restart the game to load it (d4r is loaded when the game starts).",
       "DLSS 4 queda guardado como escalador. Reinicia el juego para cargarlo (d4r se carga al arrancar el juego)." },
     { "this is AMD's FSR, not HelixSR (HelixSR's own dll is amd_fidelityfx_dx12.dll, built by its setup)",

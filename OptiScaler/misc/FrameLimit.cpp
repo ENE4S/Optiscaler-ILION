@@ -6,6 +6,7 @@
 #include <framegen/IFGFeature.h>
 #include <framegen/xefg/XeFG_DynamicMFG.h>
 #include <misc/IlionDynamicMfg.h>
+#include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 // #include "hooks/D3D11Hooks.h"
 
 // https://learn.microsoft.com/en-us/windows/win32/sync/using-waitable-timer-objects
@@ -115,7 +116,12 @@ void FrameLimit::sleep(bool fgActive)
         // frames + 1. ILION used a fixed 2 outside Dynamic, so manual 3X/4X presented above the limit. The real count
         // now holds on D3D12 swapchains; the Vulkan -> D3D12 XeFG bridge keeps the fixed 2 until it is validated.
         // A count of 0 is Dynamic's 1X (generation off); other outputs that report 0 (reprojection) keep 2.
-        if (fgActive)
+        // At the Flip Meter's constant frame rate (upstream) the presented frames are fixed and their count per real
+        // frame changes: the limit is then the real frames'
+        const bool constantRate =
+            State::Instance().activeFgOutput == FGOutput::FlipMeter && FlipMeterFG_Dx12::TargetFps() > 0.0f;
+
+        if (fgActive && !constantRate)
         {
             auto& state = State::Instance();
             auto fg = state.currentFG;

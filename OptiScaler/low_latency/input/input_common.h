@@ -129,6 +129,9 @@ class InputCommon
   public:
     static InputResult set_low_latency_tech(IUnknown* pDevice, LowLatencyMode mode);
 
+    // The D3D Reflex or the LatencyFleX 2 output's own reports, with the GPU's times. false for other outputs.
+    static bool output_latency(NV_LATENCY_RESULT_PARAMS* latency_params);
+
     // The time the output slept since the last call, 0 if it didn't
     static double take_sleep_ms() { return last_sleep_ms.exchange(0.0); }
 
@@ -208,7 +211,7 @@ class InputCommon
     static LowLatencyMode default_output(API api);
 
     // Why the GPU can't run the output, nullptr when it can: Reflex needs the driver's Reflex, AntiLag an AMD GPU
-    // (and VK_AMD_anti_lag on Vulkan)
+    // (and VK_AMD_anti_lag on Vulkan), LatencyFleX 2 DXVK for D3D11 and the game device's features on Vulkan
     static const char* output_unavailable(LowLatencyMode output, API api);
 
     // The driver's Reflex: an Nvidia GPU with its nvapi on D3D (fakenvapi's isn't Reflex), with VK_NV_low_latency2

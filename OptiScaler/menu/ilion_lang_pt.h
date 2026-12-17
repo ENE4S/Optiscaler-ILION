@@ -194,6 +194,11 @@ inline constexpr Translation kPortuguese[] = {
       "Contexto XeFG criado segundo o registro: modelo %d (%s), XeFG %s" },
     { "backend error: not generating",
       "erro do backend: não gera" },
+    { "Real DLSSG isn\'t loaded in this session", "O DLSSG real não está carregado nesta sessão" }, // ILION 1.5.3
+    { "Flip metering isn\'t supported by the driver", "O driver não suporta flip metering" },
+    { "Frames of a FG Nvngx Replacement, paced by AMD\'s driver flip metering\n\n- AMD only, needs driver support\n- Only generates in exclusive or borderless fullscreen\n- Works with Anti-Lag 2",
+      "Quadros de um substituto FG Nvngx, ritmados pelo flip metering do driver da AMD\n\n- Somente AMD, precisa de suporte do driver\n- Só gera em tela cheia exclusiva ou sem bordas\n- Funciona com Anti-Lag 2" },
+    { "OptiSharpen model", "Modelo do OptiSharpen" }, // ILION 1.5.3
     { "Engine", "Motor" },
     { "File", "Arquivo" },
     { "Plugins folder as it is", "Pasta plugins como está" },
@@ -1091,6 +1096,11 @@ inline constexpr Translation kPortuguese[] = {
     { "AMD's FSR is next to it: HelixSR lists it after itself. ILION always starts HelixSR's own provider.", "O FSR da AMD está ao lado: o HelixSR o lista depois de si mesmo. O ILION sempre inicia o provedor próprio do HelixSR." },
     { "Upscalers ILION found in ILION\\Escaladores (next to the game exe):\n  FSR4\\<name>\\amd_fidelityfx_upscaler_dx12.dll   FSR 4 builds, switch while playing\n  HelixSR\\helixsr_upscaler.dll                    HelixSR, switches while playing\n  DLSS4\\<name>\\ (d4r folder)                     DLSS 4 model K, needs a restart\nOlder ILION\\FSR_Versions folders keep working. What a dll is comes from the file, not from the\nname of its folder. Add one and press Rescan.", "Escalonadores que o ILION encontrou em ILION\\Escaladores (ao lado do exe do jogo):\n  FSR4\\<nome>\\amd_fidelityfx_upscaler_dx12.dll   versões do FSR 4, trocam durante o jogo\n  HelixSR\\helixsr_upscaler.dll                    HelixSR, troca durante o jogo\n  DLSS4\\<nome>\\ (pasta do d4r)                   DLSS 4 modelo K, precisa reiniciar\nAs pastas antigas ILION\\FSR_Versions continuam funcionando. O que uma dll é vem do arquivo, não do\nnome da pasta. Adicione uma e pressione Procurar de novo." },
     { "It can't be changed while a benchmark is running.", "Não pode ser alterado enquanto um benchmark está em execução." },
+    { "%s needs a restart of the game (its XeSS FG library loads at start).\nUntil then %s stays.", "%s precisa reiniciar o jogo (a biblioteca XeSS FG dele carrega na inicialização).\nAté lá, continua %s." },
+    { "Can't switch to %s, %s.\nStaying on %s.", "Não é possível mudar para %s: %s.\nContinua %s." },
+    { "it can't be loaded", "não pode ser carregado" },
+    { "it doesn't support Vulkan", "não suporta Vulkan" },
+    { "it doesn't support DX12", "não suporta DX12" },
     { "DLSS 4 is saved as the upscaler. Restart the game to load it (d4r is loaded when the game starts).", "O DLSS 4 foi salvo como escalonador. Reinicie o jogo para carregá-lo (o d4r é carregado quando o jogo inicia)." },
     { "this is AMD's FSR, not HelixSR (HelixSR's own dll is amd_fidelityfx_dx12.dll, built by its setup)", "este é o FSR da AMD, não o HelixSR (a dll própria do HelixSR é amd_fidelityfx_dx12.dll, gerada pelo instalador dele)" },
     { "HelixSR without its network: run HelixSR's setup and copy the dll it builds", "HelixSR sem a rede: execute o instalador do HelixSR e copie a dll que ele gera" },

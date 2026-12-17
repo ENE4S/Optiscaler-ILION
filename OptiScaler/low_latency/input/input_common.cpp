@@ -8,6 +8,7 @@
 #include <low_latency/low_latency_tech/ll_xell.h>
 #include <low_latency/low_latency_tech/ll_antilag2.h>
 #include <low_latency/low_latency_tech/ll_latencyflex.h>
+#include <low_latency/low_latency_tech/ll_latencyflex2.h>
 #include <low_latency/low_latency_tech/ll_reflex.h>
 #include <low_latency/low_latency_tech/ll_reflex_vk.h>
 #include <low_latency/low_latency_tech/ll_antilag_vk.h>
@@ -16,12 +17,25 @@
 #include <misc/FrameLimit.h>
 #include <inputs/FG/XeFG_Inputs_Dx12.h>
 #include <framegen/IFGFeature_Dx12.h>
+#include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <nvapi/fakenvapi.h>
 
 #include <deque>
 
 std::atomic<std::shared_ptr<LowLatencyTech>> InputCommon::currently_active_tech;
 std::atomic<std::shared_ptr<LowLatencyTech>> InputCommon::xefg_xell;
+
+// The D3D outputs that take the async markers DLSSG would send, OptiScaler's FSR-FG sends them for its presents
+static bool sends_fg_presents(LowLatencyTech* tech)
+{
+    return dynamic_cast<Reflex*>(tech) != nullptr || dynamic_cast<LatencyFlex2*>(tech) != nullptr;
+}
+
+static bool translated_to_vulkan(API api)
+{
+    auto gpu = IdentifyGpu::getPrimaryGpu();
+    return (api == API::DX11 && gpu.dxgiIsDxvk) || (api == API::DX12 && gpu.d3d12IsVkd3dProton);
+}
 
 static bool marker_supported(InputMarkerMode mode, MarkerType type)
 {
@@ -100,6 +114,9 @@ bool InputCommon::init_tech(IUnknown* pDevice, API api, LowLatencyMode desiredMo
         case LowLatencyMode::LatencyFlex:
             isInitialized = try_init(std::make_shared<LatencyFlex>(), "LatencyFlex");
             break;
+        case LowLatencyMode::LatencyFlex2:
+            isInitialized = try_init(std::make_shared<LatencyFlex2>(api), "LatencyFleX 2");
+            break;
         case LowLatencyMode::FpsLimiter:
             isInitialized = try_init(std::make_shared<FpsLimiter>(), "FPS Limiter");
             break;
@@ -140,7 +157,7 @@ LowLatencyMode InputCommon::default_output(API api)
     // TODO: add avaliableOutput, somehow ?
     auto vendorId = IdentifyGpu::getPrimaryGpu().vendorId;
 
-    // Only the device's extensions, there's no XeLL for Vulkan
+    // Only the device's extensions, there's no XeLL for Vulkan. LatencyFleX 2 needs the device's features.
     if (api == API::Vulkan)
     {
         if (vendorId == VendorId::AMD && VulkanHooks::o_vkAntiLagUpdateAMD != nullptr)
@@ -149,8 +166,16 @@ LowLatencyMode InputCommon::default_output(API api)
         if (driver_reflex_available(api))
             return LowLatencyMode::Reflex;
 
+        if (output_unavailable(LowLatencyMode::LatencyFlex2, api) == nullptr)
+            return LowLatencyMode::LatencyFlex2;
+
         return LowLatencyMode::LatencyFlex;
     }
+
+    // On DXVK and vkd3d-proton without the driver's Reflex
+    if (output_unavailable(LowLatencyMode::LatencyFlex2, api) == nullptr && translated_to_vulkan(api) &&
+        !driver_reflex_available(api))
+        return LowLatencyMode::LatencyFlex2;
 
     // XeLL is D3D12 only
     if (vendorId == VendorId::Intel && api != API::DX11)
@@ -175,6 +200,20 @@ const char* InputCommon::output_unavailable(LowLatencyMode output, API api)
 
     if (output == LowLatencyMode::AntiLag2 && IdentifyGpu::getPrimaryGpu().vendorId != VendorId::AMD)
         return "Needs an AMD GPU";
+
+    if (output == LowLatencyMode::LatencyFlex2)
+    {
+        if (api == API::Vulkan)
+        {
+            return VulkanHooks::Lfx2Capable()
+                       ? nullptr
+                       : "Needs timeline semaphores and calibrated timestamps on the game's device";
+        }
+
+        // D3D11 is timed through DXVK's Vulkan device, D3D12 on any D3D12
+        if (api == API::DX11 && !IdentifyGpu::getPrimaryGpu().dxgiIsDxvk)
+            return "D3D11 needs DXVK";
+    }
 
     return nullptr;
 }
@@ -278,7 +317,8 @@ std::optional<LowLatencyMode> InputCommon::forced_output()
 // XeFG then keeps an XeLL context of its own (acquire_xefg_xell).
 LowLatencyMode InputCommon::xefg_output(LowLatencyMode configured)
 {
-    if ((configured == LowLatencyMode::Reflex || configured == LowLatencyMode::AntiLag2) &&
+    if ((configured == LowLatencyMode::Reflex || configured == LowLatencyMode::AntiLag2 ||
+         configured == LowLatencyMode::LatencyFlex2) &&
         output_unavailable(configured, API::DX12) == nullptr)
     {
         return configured;
@@ -689,8 +729,15 @@ InputResult InputCommon::set_marker(const InputContext& inputContext, IUnknown* 
             own->set_marker(pDevice, marker_params);
     }
 
+    // LatencyFleX 2 paces explicitly from the first simulation start on and then needs every marker of each frame.
+    // Inputs that don't send them all leave it on implicit pacing from their sleep calls.
+    if (activeOutput == LowLatencyMode::LatencyFlex2 && inputContext.markerMode != InputMarkerMode::FullMarkers)
+        return InputResult::Ok;
+
     // Markers without a frame id only let AntiLag 2 and LatencyFlex follow the sleep calls, Reflex and XeLL use ids
-    if (marker_params.frame_id == 0 && (activeOutput == LowLatencyMode::Reflex || activeOutput == LowLatencyMode::XeLL))
+    if (marker_params.frame_id == 0 &&
+        (activeOutput == LowLatencyMode::Reflex || activeOutput == LowLatencyMode::XeLL ||
+         activeOutput == LowLatencyMode::LatencyFlex2))
     {
         return InputResult::Ok;
     }
@@ -714,10 +761,12 @@ InputResult InputCommon::set_async_marker(const InputContext& inputContext, ID3D
     if (!inputContext.localContext)
         mark_frame_generation(inputContext.caller);
 
-    // The game's describe presents that don't happen. With the Reflex output OptiScaler's FSR-FG sends the async
-    // markers of its own presents (fg_output_present), its XeFG does for every output (also xefg_marker, XeFG itself
-    // for the XeLL output).
-    if (fgOutput == FGOutput::XeFG || (activeOutput == LowLatencyMode::Reflex && fgOutput == FGOutput::FSRFG))
+    // The game's describe presents that don't happen. With the Reflex and LatencyFleX 2 outputs OptiScaler's FSR-FG
+    // sends the async markers of its own presents (fg_output_present), its XeFG does for every output (also
+    // xefg_marker, XeFG itself for the XeLL output).
+    if (fgOutput == FGOutput::XeFG ||
+        ((activeOutput == LowLatencyMode::Reflex || activeOutput == LowLatencyMode::LatencyFlex2) &&
+         fgOutput == FGOutput::FSRFG))
         return InputResult::UsingDifferentInput;
 
     // The presents give AntiLag 2 the frame types of the game's DLSSG (dlssg_present)
@@ -806,14 +855,9 @@ InputResult InputCommon::get_latency(const InputContext& inputContext, IUnknown*
     // OptiScaler's own Streamline uses Reflex too
     if (inputContext.caller == LowLatencyInput::Reflex || inputContext.caller == LowLatencyInput::OptiScaler)
     {
-        if (activeOutput == LowLatencyMode::Reflex)
-        {
-            if (auto reflex_tech = std::dynamic_pointer_cast<Reflex>(currently_active_tech.load()))
-            {
-                if (reflex_tech->get_latency((NV_LATENCY_RESULT_PARAMS*) latency_params) == NVAPI_OK)
-                    return InputResult::Ok;
-            }
-        }
+        // The output's own reports, with the GPU's times
+        if (output_latency((NV_LATENCY_RESULT_PARAMS*) latency_params))
+            return InputResult::Ok;
 
         NV_LATENCY_RESULT_PARAMS* reports = (NV_LATENCY_RESULT_PARAMS*) latency_params;
 
@@ -913,7 +957,7 @@ InputResult InputCommon::get_frame_reports(const InputContext& inputContext, IUn
 }
 
 #define UPDATE_TIMING_ENTRY(name, type)                                                                                \
-    if (frameReport.name##EndTime >= frameReport.name##StartTime)                                                      \
+    if (frameReport.name##StartTime != 0 && frameReport.name##EndTime >= frameReport.name##StartTime)                  \
     {                                                                                                                  \
         double name##Pos = (double) (frameReport.name##StartTime - start) / rangeNs;                                   \
         double name##Length = (double) (frameReport.name##EndTime - frameReport.name##StartTime) / rangeNs;            \
@@ -924,103 +968,24 @@ InputResult InputCommon::get_frame_reports(const InputContext& inputContext, IUn
         timingDataOut.type.reset();                                                                                    \
     }
 
+bool InputCommon::output_latency(NV_LATENCY_RESULT_PARAMS* latency_params)
+{
+    auto tech = currently_active_tech.load();
+
+    if (auto reflex_tech = std::dynamic_pointer_cast<Reflex>(tech))
+        return reflex_tech->get_latency(latency_params) == NVAPI_OK;
+
+    if (auto lfx2_tech = std::dynamic_pointer_cast<LatencyFlex2>(tech))
+        return lfx2_tech->get_latency(latency_params) == NVAPI_OK;
+
+    // Here Opti's own reports are used
+    return false;
+}
+
 bool InputCommon::get_timing_data(TimingData& timingDataOut)
 {
-    InputContext tempContext {};
-
-    if (activeOutput == LowLatencyMode::Reflex)
+    auto processFrameReport = [&](const FrameReport& frameReport) -> bool
     {
-        // TODO: allocate struct and get everything from reflex
-        timingDataOut = {};
-        return false;
-    }
-
-    // auto processFrameReport = [&](const auto& frameReport) -> bool
-    //{
-    //     uint64_t start = UINT64_MAX;
-    //     uint64_t end = 0;
-
-    //    // Please don't look, just thought it would be least work
-    //    auto pTimes = (const uint64_t*) &frameReport.simStartTime;
-    //    for (auto i = 0; i < 11; i++)
-    //    {
-    //        auto& time = pTimes[i];
-    //        if (time == 0)
-    //            continue;
-
-    //        if (time < start)
-    //            start = time;
-
-    //        if (time > end)
-    //            end = time;
-    //    }
-
-    //    if (end < start)
-    //        return false;
-
-    //    double rangeNs = static_cast<double>(end - start);
-
-    //    timingData[TimingType::TimeRange] = TimingEntry { .position = 0, .length = rangeNs };
-    //    UPDATE_TIMING_ENTRY(sim, Simulation)
-    //    UPDATE_TIMING_ENTRY(renderSubmit, RenderSubmit)
-    //    UPDATE_TIMING_ENTRY(present, Present)
-    //    UPDATE_TIMING_ENTRY(driver, Driver)
-    //    UPDATE_TIMING_ENTRY(osRenderQueue, OsRenderQueue)
-    //    UPDATE_TIMING_ENTRY(gpuRender, GpuRender)
-
-    //    if (frameReport.frameID != 0)
-    //        State::Instance().reflexFrameId = frameReport.frameID;
-
-    //    return true;
-    //};
-
-    // if (_lastSleepDev && o_NvAPI_D3D_GetLatency)
-    //{
-    //     // Not calling free on this but it's static so hopefully fine
-    //     static NV_LATENCY_RESULT_PARAMS* results = new NV_LATENCY_RESULT_PARAMS();
-    //     results->version = NV_LATENCY_RESULT_PARAMS_VER;
-
-    //    if (auto result = hkNvAPI_D3D_GetLatency(_lastSleepDev, results); result != NVAPI_OK)
-    //    {
-    //        LOG_WARN("NvAPI_D3D_GetLatency failed: {}", magic_enum::enum_name(result));
-    //        return false;
-    //    }
-
-    //    // 64th element has the latest data
-    //    return processFrameReport(results->frameReport[63]);
-    //}
-
-    // if (_lastVkSleepDev && o_NvAPI_Vulkan_GetLatency)
-    //{
-    //     // Not calling free on this but it's static so hopefully fine
-    //     static NV_VULKAN_LATENCY_RESULT_PARAMS* results = new NV_VULKAN_LATENCY_RESULT_PARAMS();
-    //     results->version = NV_VULKAN_LATENCY_RESULT_PARAMS_VER;
-
-    //    if (auto result = hkNvAPI_Vulkan_GetLatency(_lastVkSleepDev, results); result != NVAPI_OK)
-    //    {
-    //        LOG_WARN("NvAPI_Vulkan_GetLatency failed: {}", magic_enum::enum_name(result));
-    //        return false;
-    //    }
-
-    //    // 64th element has the latest data
-    //    return processFrameReport(results->frameReport[63]);
-    //}
-
-    {
-        size_t maxIdx = 0;
-        uint64_t maxID = frame_reports[0].frameID;
-        for (size_t i = 1; i < FRAME_REPORTS_BUFFER_SIZE; i++)
-        {
-            if (frame_reports[i].frameID > maxID)
-            {
-                maxID = frame_reports[i].frameID;
-                maxIdx = i;
-            }
-        }
-
-        auto highestValidId = (NVAPI_BUFFER_SIZE + maxIdx) % FRAME_REPORTS_BUFFER_SIZE;
-        auto& frameReport = frame_reports[highestValidId]; // grab last one
-
         uint64_t start = UINT64_MAX;
         uint64_t end = 0;
 
@@ -1063,25 +1028,108 @@ bool InputCommon::get_timing_data(TimingData& timingDataOut)
         return true;
     };
 
-    return false;
+    // The driver's own reports with the Reflex output, they have the real driver and GPU times
+    if (activeOutput == LowLatencyMode::Reflex)
+    {
+        if (auto reflex = std::dynamic_pointer_cast<Reflex>(currently_active_tech.load()))
+        {
+            NV_LATENCY_RESULT_PARAMS results {};
+            results.version = NV_LATENCY_RESULT_PARAMS_VER;
+
+            // Newest last
+            static_assert(sizeof(results.frameReport[0]) == sizeof(FrameReport));
+            if (reflex->get_latency(&results) == NVAPI_OK &&
+                processFrameReport(*(const FrameReport*) &results.frameReport[NVAPI_BUFFER_SIZE - 1]))
+            {
+                return true;
+            }
+        }
+        else if (auto reflexVk = reflex_vk_output())
+        {
+            std::array<VkLatencyTimingsFrameReportNV, NVAPI_BUFFER_SIZE> timings {};
+
+            for (auto& timing : timings)
+                timing.sType = VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV;
+
+            VkGetLatencyMarkerInfoNV info {};
+            info.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV;
+            info.timingCount = (uint32_t) timings.size();
+            info.pTimings = timings.data();
+
+            // Oldest first, timingCount is set to the number written
+            if (reflexVk->get_latency(&info) == VK_SUCCESS && info.timingCount > 0)
+            {
+                const auto& in = timings[std::min<uint32_t>(info.timingCount, (uint32_t) timings.size()) - 1];
+
+                FrameReport report {};
+                report.frameID = in.presentID;
+                report.inputSampleTime = in.inputSampleTimeUs;
+                report.simStartTime = in.simStartTimeUs;
+                report.simEndTime = in.simEndTimeUs;
+                report.renderSubmitStartTime = in.renderSubmitStartTimeUs;
+                report.renderSubmitEndTime = in.renderSubmitEndTimeUs;
+                report.presentStartTime = in.presentStartTimeUs;
+                report.presentEndTime = in.presentEndTimeUs;
+                report.driverStartTime = in.driverStartTimeUs;
+                report.driverEndTime = in.driverEndTimeUs;
+                report.osRenderQueueStartTime = in.osRenderQueueStartTimeUs;
+                report.osRenderQueueEndTime = in.osRenderQueueEndTimeUs;
+                report.gpuRenderStartTime = in.gpuRenderStartTimeUs;
+                report.gpuRenderEndTime = in.gpuRenderEndTimeUs;
+
+                if (processFrameReport(report))
+                    return true;
+            }
+        }
+
+        // Without the driver's reports OptiScaler's own ones below
+    }
+    else if (activeOutput == LowLatencyMode::LatencyFlex2)
+    {
+        NV_LATENCY_RESULT_PARAMS results {};
+        results.version = NV_LATENCY_RESULT_PARAMS_VER;
+
+        // Newest last, all zero until the output has enough frames
+        if (output_latency(&results) && results.frameReport[NVAPI_BUFFER_SIZE - 1].frameID != 0 &&
+            processFrameReport(*(const FrameReport*) &results.frameReport[NVAPI_BUFFER_SIZE - 1]))
+        {
+            return true;
+        }
+    }
+
+    size_t maxIdx = 0;
+    uint64_t maxID = frame_reports[0].frameID;
+    for (size_t i = 1; i < FRAME_REPORTS_BUFFER_SIZE; i++)
+    {
+        if (frame_reports[i].frameID > maxID)
+        {
+            maxID = frame_reports[i].frameID;
+            maxIdx = i;
+        }
+    }
+
+    auto highestValidId = (NVAPI_BUFFER_SIZE + maxIdx) % FRAME_REPORTS_BUFFER_SIZE;
+    return processFrameReport(frame_reports[highestValidId]); // grab last one
 }
 
 // As DLSSG: async present markers on the game's queue around the game's present, with the frame multiplier for
 // Reflex Sync in between. Every marker uses the game's frame id.
 void InputCommon::fg_game_present(ID3D12CommandQueue* gameQueue, bool presented, uint32_t frameMultiplier)
 {
-    auto reflex_tech = std::dynamic_pointer_cast<Reflex>(currently_active_tech.load());
+    auto tech = currently_active_tech.load();
 
-    if (reflex_tech == nullptr || gameQueue == nullptr)
+    if (tech == nullptr || !sends_fg_presents(tech.get()) || gameQueue == nullptr)
         return;
 
     uint64_t frame_id = last_present_start_frame_id;
-    reflex_tech->set_async_marker(gameQueue,
-                                  { frame_id, presented ? MarkerType::PRESENT_END : MarkerType::PRESENT_START });
+    tech->set_async_marker(gameQueue, { frame_id, presented ? MarkerType::PRESENT_END : MarkerType::PRESENT_START });
 
     if (!presented)
     {
-        reflex_tech->set_reflex_sync(frameMultiplier);
+        // LatencyFleX 2 counts the presents itself
+        if (auto reflex_tech = std::dynamic_pointer_cast<Reflex>(tech))
+            reflex_tech->set_reflex_sync(frameMultiplier);
+
         fg_frame_id = frame_id;
         fg_new_batch = true;
     }
@@ -1207,12 +1255,12 @@ void InputCommon::fg_output_present(ID3D12CommandQueue* presentQueue, bool prese
         return;
     }
 
-    auto reflex_tech = std::dynamic_pointer_cast<Reflex>(currently_active_tech.load());
+    auto output_tech = currently_active_tech.load();
 
-    if (reflex_tech == nullptr || presentQueue == nullptr)
+    if (output_tech == nullptr || !sends_fg_presents(output_tech.get()) || presentQueue == nullptr)
         return;
 
-    auto send = [&](MarkerType type) { reflex_tech->set_async_marker(presentQueue, { batchFrameId, type }); };
+    auto send = [&](MarkerType type) { output_tech->set_async_marker(presentQueue, { batchFrameId, type }); };
 
     if (!presented && fg_new_batch.exchange(false))
     {
@@ -1415,8 +1463,8 @@ void InputCommon::update()
         bool otherXefg = lastMarker != 0 && present_count + 1 - lastMarker < 20;
 
         if (!std::exchange(lastMultiFrame, multiFrame) && multiFrame && activeOutput != LowLatencyMode::Reflex &&
-            activeOutput != LowLatencyMode::FpsLimiter && !xefgPaced && !otherXefg &&
-            Config::Instance()->FN_ForceReflex.value_or_default() != ForceReflex::ForceEnable)
+            activeOutput != LowLatencyMode::LatencyFlex2 && activeOutput != LowLatencyMode::FpsLimiter && !xefgPaced &&
+            !otherXefg && Config::Instance()->FN_ForceReflex.value_or_default() != ForceReflex::ForceEnable)
         {
             LOG_INFO("Multi frame generation, disabling {}", magic_enum::enum_name(activeOutput));
             Config::Instance()->FN_ForceReflex.set_volatile_value(ForceReflex::ForceDisable);
@@ -1462,6 +1510,11 @@ void InputCommon::update()
         {
             active = static_cast<FpsLimiter*>(current_tech.get())->is_limiting();
         }
+        else if (mode == LowLatencyMode::LatencyFlex2)
+        {
+            // Limits in its sleep with low latency off too
+            active = true;
+        }
     }
 
     uint32_t interval = 0;
@@ -1487,13 +1540,18 @@ void InputCommon::update()
                                      activeOutput == LowLatencyMode::Reflex && output_api == API::Vulkan &&
                                      VulkanHooks::LowLatencySwapchain() != VK_NULL_HANDLE;
 
-        if (xefg_paced() || driverCountsFg || driverCountsGameDlssg)
+        // LatencyFleX 2 counts the presents of each game frame and limits the presented frames
+        bool lfx2CountsFg = activeOutput == LowLatencyMode::LatencyFlex2;
+
+        if (xefg_paced() || driverCountsFg || driverCountsGameDlssg || lfx2CountsFg)
         {
             // XeLL already counts XeFG's generated frames, the driver DLSSG's
         }
         else if (fgActive)
         {
-            interval *= fg->GetInterpolatedFrameCount() + 1;
+            // At the Flip Meter's constant frame rate the presented frames are fixed, the limit is the game's frames'
+            if (state.activeFgOutput != FGOutput::FlipMeter || FlipMeterFG_Dx12::TargetFps() <= 0.0f)
+                interval *= fg->GetInterpolatedFrameCount() + 1;
         }
         else if (state.DlssgDetectedInterpolationCount() > 0)
         {
@@ -1633,7 +1691,17 @@ void InputCommon::vk_device_destroyed(void* device)
     {
         auto tech = currently_active_tech.load();
 
-        return tech != nullptr && tech->get_tech_context() == device &&
+        if (tech == nullptr)
+            return false;
+
+        // LatencyFleX 2's context is its Lfx2Device
+        if (tech->get_mode() == LowLatencyMode::LatencyFlex2)
+        {
+            auto lfx2 = static_cast<Lfx2Device*>(tech->get_tech_context());
+            return lfx2 != nullptr && lfx2->uses_vk_device((VkDevice) device);
+        }
+
+        return tech->get_tech_context() == device &&
                (tech->get_mode() == LowLatencyMode::Reflex || tech->get_mode() == LowLatencyMode::AntiLagVk);
     };
 

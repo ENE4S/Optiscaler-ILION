@@ -29,6 +29,7 @@
 #include <magic_enum.hpp>
 
 #include <low_latency/input/input_antilag2.h>
+#include <low_latency/low_latency_tech/lfx2_device.h>
 
 #ifdef DXGI_DEBUG_ENABLED
 #include <magic_enum.hpp>
@@ -194,7 +195,7 @@ static bool IsGameOutput(IDXGISwapChain* swapchain, HWND hwnd)
            (State::Instance().currentFGSwapchain != nullptr && !FGHooks::IsOtherWindowThanFG(hwnd));
 }
 
-// Menu draws on the last presenting window, other windows' swapchains must not tear it down.
+// Menu draws on one window, other windows' swapchains must not tear it down.
 // Without the overlay menu the cleanup only stops FG, which the game's swapchain still needs
 static bool HasMenu(IDXGISwapChain* swapchain, HWND hwnd)
 {
@@ -524,41 +525,8 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     }
 
     // Fallback when FGPresent is not hooked for V-sync
-    if (willPresent && Config::Instance()->ForceVsync.has_value())
-    {
-        LOG_DEBUG("ForceVsync: {}, VsyncInterval: {}, SCAllowTearing: {}, realExclusiveFullscreen: {}",
-                  Config::Instance()->ForceVsync.value(), Config::Instance()->VsyncInterval.value_or_default(),
-                  State::Instance().SCAllowTearing, State::Instance().realExclusiveFullscreen);
-
-        if (!Config::Instance()->ForceVsync.value())
-        {
-            SyncInterval = 0;
-
-            // This swapchain's flags, the global ones can belong to a released or another swapchain
-            DXGI_SWAP_CHAIN_DESC scDesc {};
-            bool allowTearing = pSwapChain->GetDesc(&scDesc) == S_OK &&
-                                (scDesc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0 && scDesc.Windowed;
-
-            if (allowTearing)
-            {
-                LOG_DEBUG("Adding DXGI_PRESENT_ALLOW_TEARING");
-                Flags |= DXGI_PRESENT_ALLOW_TEARING;
-            }
-        }
-        else
-        {
-            // Remove allow tearing
-            SyncInterval = Config::Instance()->VsyncInterval.value_or_default();
-
-            if (SyncInterval < 1)
-                SyncInterval = 1;
-
-            LOG_DEBUG("Removing DXGI_PRESENT_ALLOW_TEARING");
-            Flags &= ~DXGI_PRESENT_ALLOW_TEARING;
-        }
-
-        LOG_DEBUG("Final SyncInterval: {}", SyncInterval);
-    }
+    if (willPresent)
+        FGHooks::ApplyForcedVsync(pSwapChain, SyncInterval, Flags);
 
     ID3D12CommandQueue* fgPresentQueue = nullptr;
     uint32_t fgFrameMultiplier = 1;
@@ -600,7 +568,10 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         }
 
         if (isCurrent)
+        {
             State::Instance().frameCount++;
+            Lfx2Device::swapchain_present();
+        }
     }
 
     // ILION latency: a GPU timestamp after the frame's work and the time of the Present (DX12 only)
@@ -1250,6 +1221,9 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers(UINT BufferCount
         _real->GetDesc(&State::Instance().currentSwapchainDesc) != S_OK)
         LOG_WARN("Can't get swapchain desc!");
 
+    if (SUCCEEDED(result) && IsCurrentSwapchain(this))
+        Lfx2Device::swapchain_changed();
+
     if (result == DXGI_ERROR_DEVICE_REMOVED && State::Instance().currentD3D12Device != nullptr)
         Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);
 
@@ -1647,6 +1621,9 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers1(UINT BufferCoun
     if (SUCCEEDED(result) && IsCurrentSwapchain(this) &&
         _real->GetDesc(&State::Instance().currentSwapchainDesc) != S_OK)
         LOG_WARN("Can't get swapchain desc!");
+
+    if (SUCCEEDED(result) && IsCurrentSwapchain(this))
+        Lfx2Device::swapchain_changed();
 
     if (result == DXGI_ERROR_DEVICE_REMOVED && State::Instance().currentD3D12Device != nullptr)
         Util::GetDeviceRemovedReason(State::Instance().currentD3D12Device);

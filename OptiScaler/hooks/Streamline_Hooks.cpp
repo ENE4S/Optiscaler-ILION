@@ -10,6 +10,8 @@
 #include <nvapi/fakenvapi.h>
 #include <misc/IdentifyGpu.h>
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <framegen/nvngx/NvngxReprojection_Dx12.h>
+#include <framegen/IFGFeature.h>
 #include <upscalers/nvngx/Nvngx_RR.h>
 #include <framegen/xefg/XeFG_Dx12.h>
 #include <proxies/KernelBase_Proxy.h>
@@ -69,6 +71,23 @@ static void* FindExport(HMODULE module, const char* name)
                            });
 
     return context.code;
+}
+
+// Streamline refuses every plugin newer than the game's interposer for these application IDs: Call of Duty: Black
+// Ops 6 (Modern Warfare 4 uses its ID), F1 24, Call of Duty: Modern Warfare III (2023) and the Battlefield 6 open
+// beta. With the streamline folder's plugins first, none of the game's plugins would load there.
+static bool RefusesNewerPlugins(uint32_t applicationId)
+{
+    switch (applicationId)
+    {
+    case 0x0623e7c8:
+    case 0x0616fc0b:
+    case 0x061198bf:
+    case 0x06323d82:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // Plugin may fail (denylist etc.) and leave pluginJSON empty
@@ -302,6 +321,21 @@ sl::Result StreamlineHooks::hkslInit(const sl::Preferences& pref, uint64_t sdkVe
             }
         }
 
+        // Modern Warfare 4 lost DLSS and DLSSG with the streamline folder's plugins: Streamline refused all of them
+        // for the game's application ID. Vulkan games go through the same check.
+        if (hasNewerPlugin && RefusesNewerPlugins(localPref.applicationId))
+        {
+            LOG_WARN("Streamline refuses plugins newer than the game's for application id 0x{:08x}, the game keeps "
+                     "its own",
+                     localPref.applicationId);
+
+            ImGui::InsertNotification({ ImGuiToastType::Warning, 20000,
+                                        "Streamline refuses newer plugins for this game, so it keeps its own "
+                                        "instead of the ones in OptiScaler's streamline folder." });
+
+            hasNewerPlugin = false;
+        }
+
         // Insert local path only if a newer plugin was found
         if (hasNewerPlugin)
         {
@@ -506,6 +540,28 @@ sl::Result StreamlineHooks::hkslSetFeatureLoaded(sl::Feature feature, bool loade
     return o_slSetFeatureLoaded(feature, loaded);
 }
 
+// The reprojection swapchain hands the game the real backbuffers. Streamline keeps a reference to a tagged backbuffer
+// until the tag is replaced, and ResizeBuffers fails while anything holds one. DLSSG doesn't run when the frames are
+// reprojected, so nothing in Streamline needs that tag
+static const sl::ResourceTag* WithoutBackbufferTag(const sl::ResourceTag* tags, uint32_t& numTags,
+                                                   std::vector<sl::ResourceTag>& kept)
+{
+    if (State::Instance().activeFgInput != FGInput::DLSSG || State::Instance().activeFgOutput != FGOutput::Reprojection)
+        return tags;
+
+    for (uint32_t i = 0; i < numTags; i++)
+    {
+        if (tags[i].type != sl::kBufferTypeBackbuffer)
+            kept.push_back(tags[i]);
+    }
+
+    if (kept.size() == numTags)
+        return tags;
+
+    numTags = static_cast<uint32_t>(kept.size());
+    return kept.data();
+}
+
 sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const sl::ResourceTag* tags,
                                        uint32_t numTags, sl::CommandBuffer* cmdBuffer)
 {
@@ -594,6 +650,12 @@ sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const
         }
     }
 
+    std::vector<sl::ResourceTag> kept;
+    tags = WithoutBackbufferTag(tags, numTags, kept);
+
+    if (numTags == 0)
+        return sl::Result::eOk;
+
     auto result = o_slSetTag(viewport, tags, numTags, cmdBuffer);
     return result;
 }
@@ -678,6 +740,12 @@ sl::Result StreamlineHooks::hkslSetTagForFrame(const sl::FrameToken& frame, cons
             LOG_TRACE("Tagging resource of type: {}", magic_enum::enum_name(typeEnum));
         }
     }
+
+    std::vector<sl::ResourceTag> kept;
+    resources = WithoutBackbufferTag(resources, numResources, kept);
+
+    if (numResources == 0)
+        return sl::Result::eOk;
 
     auto result = o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
     return result;
@@ -1369,11 +1437,26 @@ sl::Result StreamlineHooks::hkslSetConstants(const sl::Constants& values, const 
     // ILION Dynamic for the game's DLSSG: as in hkslEvaluateFeature, once per game frame and outside NGX
     IlionDynamicMfg::ApplyPendingExternalCount();
     applyRequestedDlssgOptions("slSetConstants");
+    // Every frame on the game's thread, outside of Streamline's present
+    followDlssgProviderLimit();
 
     std::scoped_lock lock(setConstantsMutex);
     LOG_TRACE("called with frameIndex: {}, viewport: {}", (unsigned int) frame, (unsigned int) viewport);
 
     State::Instance().slFGInputs.setConstants(values, (uint32_t) frame);
+
+    // Without an FG output nothing takes the frame's camera, the reprojection over the Nvngx FG providers finds it
+    // again by its values when Streamline evaluates the frame. Published here it is there before the frames in front of
+    // it are presented
+    if (NvngxReprojection_Dx12::WantsRenderedCameras())
+    {
+        const float position[3] = { values.cameraPos.x, values.cameraPos.y, values.cameraPos.z };
+        const float up[3] = { values.cameraUp.x, values.cameraUp.y, values.cameraUp.z };
+        const float right[3] = { values.cameraRight.x, values.cameraRight.y, values.cameraRight.z };
+        const float forward[3] = { values.cameraFwd.x, values.cameraFwd.y, values.cameraFwd.z };
+
+        IFGFeature::PublishRenderedCamera(position, up, right, forward);
+    }
 
     return o_slSetConstants(values, frame, viewport);
 }
@@ -1430,8 +1513,6 @@ sl::Result StreamlineHooks::hkslDLSSGSetOptions(const sl::ViewportHandle& viewpo
     if (o_slDLSSGSetOptions == nullptr)
         return sl::Result::eErrorFeatureMissing;
 
-    lastDlssgViewport = viewport;
-
     // Avoid reading past the game's struct's size
     sl::DLSSGOptions newOptions {};
     auto newStructVer = newOptions.structVersion;
@@ -1447,8 +1528,31 @@ sl::Result StreamlineHooks::hkslDLSSGSetOptions(const sl::ViewportHandle& viewpo
 
     newOptions.structVersion = newStructVer;
 
-    // The game's options as a full struct, before our changes
+    std::scoped_lock lock(dlssgSendMutex);
+
+    lastDlssgViewport = viewport;
     lastDlssgOptions = newOptions;
+
+    // The game's chain can point to its stack
+    lastDlssgOptions.next = nullptr;
+
+    return sendDlssgOptions(viewport, newOptions);
+}
+
+bool StreamlineHooks::dlssgDynamicAllowed(int providerLimit)
+{
+    if (providerLimit <= 0 || providerLimit == std::numeric_limits<int>::max())
+        return true;
+
+    const auto& streamlineMax = State::Instance().dlssgMfgMax;
+    return streamlineMax.has_value() && providerLimit >= streamlineMax.value();
+}
+
+sl::Result StreamlineHooks::sendDlssgOptions(const sl::ViewportHandle& viewport, sl::DLSSGOptions newOptions)
+{
+    // The count sent below is limited with it
+    const int providerLimit = Nvngx_FG::limitToProvider(std::numeric_limits<int>::max());
+    dlssgSentLimit = providerLimit;
 
     auto& state = State::Instance();
     state.slFGInputs.reportGameMode(newOptions.mode);
@@ -1468,12 +1572,27 @@ sl::Result StreamlineHooks::hkslDLSSGSetOptions(const sl::ViewportHandle& viewpo
                                         newOptions.mode == sl::DLSSGMode::eAuto ||
                                         newOptions.mode == sl::DLSSGMode::eDynamic;
 
+    const bool mfgStreamline = state.streamlineVersion >= feature_version { 2, 7, 1 };
+
+    // Streamline's maximum, for the dynamic mode's check below
+    if (dlssgPotentiallyActive && mfgStreamline)
+        populateDlssgMfgMax(viewport);
+
+    const bool dynamicAllowed = dlssgDynamicAllowed(providerLimit);
+
     bool enableDynamicMode = Config::Instance()->FGDLSSGOverrideForceDMFG.value_or_default() &&
-                             state.dlssgGameDMFGSupported && dlssgPotentiallyActive;
+                             state.dlssgGameDMFGSupported && dlssgPotentiallyActive && dynamicAllowed;
 
     if (enableDynamicMode)
     {
         newOptions.mode = sl::DLSSGMode::eDynamic;
+    }
+
+    // The game's own dynamic mode under a provider limit: its count, limited below
+    if (newOptions.mode == sl::DLSSGMode::eDynamic && !dynamicAllowed)
+    {
+        newOptions.mode = sl::DLSSGMode::eOn;
+        LOG_DEBUG("Nvngx FG provider limit {} is under Streamline's max, DLSSG Dynamic sent as On", providerLimit);
     }
 
     if (newOptions.mode == sl::DLSSGMode::eDynamic && Config::Instance()->FGDLSSGFramerateTargetDMFG.has_value())
@@ -1483,27 +1602,10 @@ sl::Result StreamlineHooks::hkslDLSSGSetOptions(const sl::ViewportHandle& viewpo
 
     LOG_TRACE("DLSSG Modified Mode: {}", magic_enum::enum_name(newOptions.mode));
 
-    if (dlssgPotentiallyActive && state.streamlineVersion >= feature_version { 2, 7, 1 })
+    if (dlssgPotentiallyActive && mfgStreamline)
     {
-        // Populate dlssgMfgMax once
-        if (!state.dlssgMfgMax.has_value())
-        {
-            sl::DLSSGState localState {};
-            sl::DLSSGOptions localOptions {};
-            if (o_slDLSSGGetState != nullptr &&
-                o_slDLSSGGetState(viewport, localState, &localOptions) == sl::Result::eOk &&
-                localState.numFramesToGenerateMax > 0 && localState.numFramesToGenerateMax < 6)
-            {
-                state.dlssgMfgMax = Nvngx_FG::limitToProvider(localState.numFramesToGenerateMax);
-                LOG_TRACE("Saving original numFramesToGenerateMax: {}", state.dlssgMfgMax.value());
-
-                if (Config::Instance()->FGDLSSGOverrideInterpolationCount.has_value() &&
-                    Config::Instance()->FGDLSSGOverrideInterpolationCount.value() > state.dlssgMfgMax.value())
-                {
-                    Config::Instance()->FGDLSSGOverrideInterpolationCount = state.dlssgMfgMax.value();
-                }
-            }
-        }
+        // Streamline's own maximum, once (upstream's populateDlssgMfgMax, also called from slDLSSGGetState)
+        populateDlssgMfgMax(viewport);
 
         // Won't take effect with Dynamic. ILION: read once (a copy), the menu may empty the setting meanwhile and a
         // value() of the empty optional would throw on the game's thread
@@ -1526,16 +1628,92 @@ sl::Result StreamlineHooks::hkslDLSSGSetOptions(const sl::ViewportHandle& viewpo
         }
     }
 
-    // Streamline's max can be over what an nvngx provider generates
-    if (newOptions.numFramesToGenerate > 1)
-    {
-        newOptions.numFramesToGenerate =
-            (uint32_t) Nvngx_FG::limitToProvider(static_cast<int>(newOptions.numFramesToGenerate));
-    }
+    // Streamline's max can be over what an nvngx provider generates, the config's override stays for a provider with
+    // more
+    if (newOptions.numFramesToGenerate > 1 && providerLimit > 0)
+        newOptions.numFramesToGenerate = (uint32_t) std::min((int) newOptions.numFramesToGenerate, providerLimit);
 
     state.dlssgLastSetMode = newOptions.mode;
 
     return o_slDLSSGSetOptions(viewport, newOptions);
+}
+
+// Streamline's own maximum, once. The menu limits it to the nvngx providers itself, it stays valid after a switch.
+void StreamlineHooks::populateDlssgMfgMax(const sl::ViewportHandle& viewport)
+{
+    auto& state = State::Instance();
+
+    if (state.dlssgMfgMax.has_value())
+        return;
+
+    sl::DLSSGState localState {};
+    sl::DLSSGOptions localOptions {};
+
+    if (o_slDLSSGGetState == nullptr || o_slDLSSGGetState(viewport, localState, &localOptions) != sl::Result::eOk ||
+        localState.numFramesToGenerateMax == 0 || localState.numFramesToGenerateMax >= 6)
+    {
+        return;
+    }
+
+    state.dlssgMfgMax = (int) localState.numFramesToGenerateMax;
+    LOG_TRACE("Saving original numFramesToGenerateMax: {}", state.dlssgMfgMax.value());
+
+    // Only Streamline's own limit lowers the setting, a provider's is applied to the count sent
+    auto& overrideCount = Config::Instance()->FGDLSSGOverrideInterpolationCount;
+
+    if (overrideCount.has_value() && overrideCount.value() > state.dlssgMfgMax.value())
+        overrideCount = state.dlssgMfgMax.value();
+}
+
+void StreamlineHooks::resendDlssgOptions()
+{
+    std::unique_lock lock(dlssgSendMutex, std::try_to_lock);
+
+    if (!lock.owns_lock())
+        return;
+
+    const bool menuResend = dlssgMenuResendPending.exchange(false);
+    const bool limitResend = dlssgLimitResendPending.exchange(false);
+
+    if (!menuResend && !limitResend)
+        return;
+
+    if (limitResend)
+    {
+        // The limit the game's next options get, the ones sent last may have it already
+        const int providerLimit = Nvngx_FG::limitToProvider(std::numeric_limits<int>::max());
+
+        // Off, or the game didn't send any yet: no count to limit
+        if (!menuResend && (providerLimit == dlssgSentLimit.load() || lastDlssgOptions.mode == sl::DLSSGMode::eOff))
+            return;
+
+        LOG_INFO("Nvngx FG provider limit changed to {}, sending the game's DLSSG options again",
+                 providerLimit == std::numeric_limits<int>::max() ? std::string("none")
+                                                                  : std::to_string(providerLimit));
+    }
+
+    sendDlssgOptions(lastDlssgViewport, lastDlssgOptions);
+}
+
+void StreamlineHooks::followDlssgProviderLimit()
+{
+    if (o_slDLSSGSetOptions == nullptr)
+        return;
+
+    if (Nvngx_FG::Managed())
+    {
+        const uint64_t providerState = ((uint64_t) Nvngx_FG::Generation() << 1) | (Nvngx_FG::SwitchPending() ? 1 : 0);
+
+        // Changed, and this thread saw it first
+        if (dlssgProviderState.exchange(providerState) != providerState &&
+            Nvngx_FG::limitToProvider(std::numeric_limits<int>::max()) != dlssgSentLimit.load())
+        {
+            dlssgLimitResendPending = true;
+        }
+    }
+
+    if (dlssgLimitResendPending.load() || dlssgMenuResendPending.load())
+        resendDlssgOptions();
 }
 
 sl::Result StreamlineHooks::hkslDLSSGGetState(const sl::ViewportHandle& viewport, sl::DLSSGState& state,
@@ -1544,7 +1722,11 @@ sl::Result StreamlineHooks::hkslDLSSGGetState(const sl::ViewportHandle& viewport
     if (o_slDLSSGGetState == nullptr)
         return sl::Result::eErrorFeatureMissing;
 
+    // Games that don't use slSetConstants every frame often poll this
+    followDlssgProviderLimit();
+
     sl::Result result {};
+    bool streamlineDMFG = false;
 
     const auto originalStructVersion = state.structVersion;
     if (originalStructVersion < 4)
@@ -1572,50 +1754,40 @@ sl::Result StreamlineHooks::hkslDLSSGGetState(const sl::ViewportHandle& viewport
                 newState.lastPresentInputsProcessingCompletionFenceValue;
         }
 
-        State::Instance().dlssgGameDMFGSupported = newState.bIsDynamicMFGSupported == sl::eTrue;
+        streamlineDMFG = newState.bIsDynamicMFGSupported == sl::eTrue;
         State::Instance().dlssgFramesActuallyPresented = newState.numFramesActuallyPresented;
     }
     else
     {
         result = o_slDLSSGGetState(viewport, state, options);
-        State::Instance().dlssgGameDMFGSupported = state.bIsDynamicMFGSupported == sl::eTrue;
+        streamlineDMFG = state.bIsDynamicMFGSupported == sl::eTrue;
         State::Instance().dlssgFramesActuallyPresented = state.numFramesActuallyPresented;
     }
 
     if (result == sl::Result::eOk)
         State::Instance().dlssgFramesPresentedTick = GetTickCount64();
 
-    if (!State::Instance().dlssgGameDMFGSupported)
+    if (!streamlineDMFG)
     {
         Config::Instance()->FGDLSSGOverrideForceDMFG.set_volatile_value(false);
     }
 
-    // Streamline's max can be over what an nvngx provider generates
-    if (originalStructVersion >= 2)
-        state.numFramesToGenerateMax = Nvngx_FG::limitToProvider(state.numFramesToGenerateMax);
-
     auto& optiState = State::Instance();
 
     if (optiState.streamlineVersion >= feature_version { 2, 7, 1 })
-    {
-        if (!optiState.dlssgMfgMax.has_value())
-        {
-            sl::DLSSGState localState {};
-            sl::DLSSGOptions localOptions {};
-            if (o_slDLSSGGetState(viewport, localState, &localOptions) == sl::Result::eOk &&
-                localState.numFramesToGenerateMax > 0 && localState.numFramesToGenerateMax < 6)
-            {
-                optiState.dlssgMfgMax = Nvngx_FG::limitToProvider(localState.numFramesToGenerateMax);
-                LOG_TRACE("Saving original numFramesToGenerateMax: {}", optiState.dlssgMfgMax.value());
+        populateDlssgMfgMax(viewport);
 
-                if (Config::Instance()->FGDLSSGOverrideInterpolationCount.has_value() &&
-                    Config::Instance()->FGDLSSGOverrideInterpolationCount.value() > optiState.dlssgMfgMax.value())
-                {
-                    Config::Instance()->FGDLSSGOverrideInterpolationCount = optiState.dlssgMfgMax.value();
-                }
-            }
-        }
-    }
+    // Streamline's max can be over what an nvngx provider generates, its dynamic mode doesn't keep to a lower one
+    const int providerLimit = Nvngx_FG::limitToProvider(std::numeric_limits<int>::max());
+    const bool dynamicAllowed = dlssgDynamicAllowed(providerLimit);
+
+    optiState.dlssgGameDMFGSupported = streamlineDMFG && dynamicAllowed;
+
+    if (originalStructVersion >= 4 && !dynamicAllowed)
+        state.bIsDynamicMFGSupported = sl::eFalse;
+
+    if (originalStructVersion >= 2)
+        state.numFramesToGenerateMax = Nvngx_FG::limitToProvider(state.numFramesToGenerateMax);
 
     if (optiState.activeFgInput == FGInput::DLSSG)
     {
@@ -1956,6 +2128,8 @@ sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::Fra
 
     if (marker == sl::PCLMarker::eSimulationStart)
         InputCollection::getInstance().startCollectingForFrame(frame);
+    else if (marker == sl::PCLMarker::ePresentStart)
+        InputCollection::getInstance().markPresentStart(frame);
 
     if (State::Instance().activeFgInput == FGInput::DLSSG)
     {
@@ -2158,7 +2332,10 @@ void StreamlineHooks::updateDlssgOptions()
     if (o_slDLSSGSetOptions)
     {
         LOG_FUNC();
-        hkslDLSSGSetOptions(lastDlssgViewport, lastDlssgOptions);
+
+        // A game's send in progress leaves it to the game's next slSetConstants or slDLSSGGetState
+        dlssgMenuResendPending = true;
+        resendDlssgOptions();
     }
 }
 

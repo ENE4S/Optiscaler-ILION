@@ -17,6 +17,8 @@
 #include <framegen/ffx/FSRFG_Vk.h>
 #include <framegen/dlssg/DLSSG_Vk.h>
 #include <framegen/reprojection/Reprojection_Vk.h>
+#include <framegen/flipmeter/FlipMeterFG_Vk.h>
+#include <framegen/nvngx/Nvngx_FG.h>
 #include <fsr4/FSR4DriverProviderVk.h>
 
 #include <misc/FrameLimit.h>
@@ -45,6 +47,7 @@
 #include <low_latency/input/input_common.h>
 #include <low_latency/input/input_reflex_vk.h>
 #include <low_latency/input/input_antilag_vk.h>
+#include <low_latency/low_latency_tech/lfx2_device.h>
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -57,6 +60,10 @@ static HWND _hwnd = nullptr;
 // Devices created while hooked, their destroy goes through the hook too
 static std::mutex _hookedDevicesMutex;
 static std::unordered_set<uint64_t> _hookedDevices;
+
+// The game's own devices, for LatencyFleX 2
+static std::mutex _gameDevicesMutex;
+static std::unordered_map<VkDevice, struct VulkanHooks::GameDevice> _gameDevices;
 
 static std::mutex _vkApiVersionMutex;
 static std::unordered_map<VkInstance, uint32_t> _instanceApiVersions;
@@ -110,6 +117,149 @@ static VkDevice _fifoLatestReadyDevice = VK_NULL_HANDLE;
 // The game's swapchain, its presents ask the game to recreate it when the present mode override changes
 static VkSwapchainKHR _gameSwapchain = VK_NULL_HANDLE;
 
+// dxvk/vkd3d-proton's devices with their physical device, for the present modes of their swapchains' surfaces
+static std::mutex _dxgiMutex;
+static std::unordered_map<VkDevice, VkPhysicalDevice> _dxgiDevices;
+
+// dxvk/vkd3d-proton's swapchains: the present mode forced at creation, and the override they were created for. A
+// different override asks them to recreate the swapchain.
+struct DxgiSwapchain
+{
+    VkPresentModeKHR forcedMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
+    std::optional<int> modeOverride;
+};
+
+static std::unordered_map<VkSwapchainKHR, DxgiSwapchain> _dxgiSwapchains;
+
+// The present mode override of dxvk/vkd3d-proton's swapchains, none while V-Sync goes through DXGI
+static std::optional<int> DxgiPresentModeOverride()
+{
+    auto config = Config::Instance();
+
+    if (!config->VsyncThroughVulkan.value_or_default() || !config->VulkanPresentMode.has_value())
+        return std::nullopt;
+
+    return config->VulkanPresentMode.value();
+}
+
+// Size of the structs dxvk/vkd3d-proton's swapchain create and present chains can have, 0 for unknown ones
+static size_t ChainStructSize(VkStructureType sType)
+{
+    switch (sType)
+    {
+    // VkSwapchainCreateInfoKHR
+    case VK_STRUCTURE_TYPE_DEVICE_GROUP_SWAPCHAIN_CREATE_INFO_KHR:
+        return sizeof(VkDeviceGroupSwapchainCreateInfoKHR);
+    case VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT:
+        return sizeof(VkImageCompressionControlEXT);
+    case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
+        return sizeof(VkImageFormatListCreateInfo);
+    case VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT:
+        return sizeof(VkSurfaceFullScreenExclusiveInfoEXT);
+    case VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_WIN32_INFO_EXT:
+        return sizeof(VkSurfaceFullScreenExclusiveWin32InfoEXT);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_COUNTER_CREATE_INFO_EXT:
+        return sizeof(VkSwapchainCounterCreateInfoEXT);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_DISPLAY_NATIVE_HDR_CREATE_INFO_AMD:
+        return sizeof(VkSwapchainDisplayNativeHdrCreateInfoAMD);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV:
+        return sizeof(VkSwapchainLatencyCreateInfoNV);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_BARRIER_CREATE_INFO_NV:
+        return sizeof(VkSwapchainPresentBarrierCreateInfoNV);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR:
+        return sizeof(VkSwapchainPresentModesCreateInfoKHR);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_SCALING_CREATE_INFO_KHR:
+        return sizeof(VkSwapchainPresentScalingCreateInfoKHR);
+
+    // VkPresentInfoKHR
+    case VK_STRUCTURE_TYPE_DEVICE_GROUP_PRESENT_INFO_KHR:
+        return sizeof(VkDeviceGroupPresentInfoKHR);
+    case VK_STRUCTURE_TYPE_DISPLAY_PRESENT_INFO_KHR:
+        return sizeof(VkDisplayPresentInfoKHR);
+    case VK_STRUCTURE_TYPE_FRAME_BOUNDARY_EXT:
+        return sizeof(VkFrameBoundaryEXT);
+    case VK_STRUCTURE_TYPE_PRESENT_ID_KHR:
+        return sizeof(VkPresentIdKHR);
+    case VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR:
+        return sizeof(VkPresentId2KHR);
+    case VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR:
+        return sizeof(VkPresentRegionsKHR);
+    case VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE:
+        return sizeof(VkPresentTimesInfoGOOGLE);
+    case VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT:
+        return sizeof(VkPresentTimingsInfoEXT);
+    case VK_STRUCTURE_TYPE_SET_PRESENT_CONFIG_NV:
+        return sizeof(VkSetPresentConfigNV);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR:
+        return sizeof(VkSwapchainPresentFenceInfoKHR);
+    case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_KHR:
+        return sizeof(VkSwapchainPresentModeInfoKHR);
+
+    default:
+        return 0;
+    }
+}
+
+static bool ChainHas(const void* chain, VkStructureType sType)
+{
+    for (auto next = (const VkBaseInStructure*) chain; next != nullptr; next = next->pNext)
+    {
+        if (next->sType == sType)
+            return true;
+    }
+
+    return false;
+}
+
+// Changes a struct of a pNext chain that belongs to the caller: its structs up to that one are copied here, the
+// copies link to the rest of the caller's chain, which stays untouched
+class ChainCopy
+{
+  public:
+    // The copy of the struct, nullptr when the chain doesn't have it or a struct before it has an unknown size
+    template <typename T> T* CopyUpTo(const void* chain, VkStructureType sType)
+    {
+        _head = chain;
+        size_t used = 0;
+        VkBaseInStructure* last = nullptr;
+
+        for (auto next = (const VkBaseInStructure*) chain; next != nullptr; next = next->pNext)
+        {
+            const size_t size = next->sType == sType ? sizeof(T) : ChainStructSize(next->sType);
+            const size_t slot = (size + alignof(std::max_align_t) - 1) & ~(alignof(std::max_align_t) - 1);
+
+            if (size == 0 || used + slot > sizeof(_storage))
+            {
+                LOG_DEBUG("Can't copy the pNext chain, struct {} before {}", (int) next->sType, (int) sType);
+                break;
+            }
+
+            auto copy = reinterpret_cast<VkBaseInStructure*>(_storage + used);
+            used += slot;
+            std::memcpy(copy, next, size);
+
+            if (last == nullptr)
+                _head = copy;
+            else
+                last->pNext = copy;
+
+            last = copy;
+
+            if (next->sType == sType)
+                return reinterpret_cast<T*>(copy);
+        }
+
+        _head = chain;
+        return nullptr;
+    }
+
+    const void* Head() const { return _head; }
+
+  private:
+    alignas(std::max_align_t) std::byte _storage[1024];
+    const void* _head = nullptr;
+};
+
 // Set while the FG output handles a swapchain call
 static thread_local bool _inFGCall = false;
 
@@ -134,6 +284,7 @@ static bool FromFGOutput(void* returnAddress)
 static VkResult FGOutputQueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
     MenuCommon::FGOutputPresent();
+    Lfx2Device::vk_driver_present();
     return o_QueuePresentKHR(queue, pPresentInfo);
 }
 
@@ -200,6 +351,125 @@ static bool TimelineSemaphoresEnabled(const VkDeviceCreateInfo* pCreateInfo)
     }
 
     return false;
+}
+
+static bool Synchronization2Enabled(const VkDeviceCreateInfo* pCreateInfo)
+{
+    for (auto next = (const VkBaseInStructure*) pCreateInfo->pNext; next != nullptr; next = next->pNext)
+    {
+        if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES &&
+            ((const VkPhysicalDeviceVulkan13Features*) next)->synchronization2)
+        {
+            return true;
+        }
+
+        if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES &&
+            ((const VkPhysicalDeviceSynchronization2Features*) next)->synchronization2)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool HasExtension(const VkDeviceCreateInfo* pCreateInfo, const char* extension)
+{
+    return std::ranges::any_of(std::span(pCreateInfo->ppEnabledExtensionNames, pCreateInfo->enabledExtensionCount),
+                               [extension](const char* ext) { return std::strcmp(ext, extension) == 0; });
+}
+
+// LatencyFleX 2 reads its GPU timestamps back with calibrated timestamps. The extension goes after spoofing's list
+// into extensions, which has to outlive the create. false when nothing is added.
+static bool AddCalibratedTimestamps(VkPhysicalDevice physicalDevice, VkDeviceCreateInfo& createInfo,
+                                    std::vector<const char*>& extensions)
+{
+    if (HasExtension(&createInfo, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) ||
+        HasExtension(&createInfo, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME))
+    {
+        return false;
+    }
+
+    std::vector<VkExtensionProperties> supported;
+    {
+        // The driver's, not the spoofed ones
+        ScopedSkipSpoofingThread skipSpoofingThread {};
+        uint32_t count = 0;
+
+        if (vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, nullptr) != VK_SUCCESS)
+            return false;
+
+        supported.resize(count);
+
+        if (vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count, supported.data()) != VK_SUCCESS)
+            return false;
+
+        supported.resize(count);
+    }
+
+    const char* extension = nullptr;
+
+    for (auto name : { VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME })
+    {
+        if (std::ranges::any_of(supported, [name](const VkExtensionProperties& ext)
+                                { return std::strcmp(ext.extensionName, name) == 0; }))
+        {
+            extension = name;
+            break;
+        }
+    }
+
+    if (extension == nullptr)
+        return false;
+
+    LOG_INFO("Adding {} for LatencyFleX 2", extension);
+
+    extensions.assign(createInfo.ppEnabledExtensionNames,
+                      createInfo.ppEnabledExtensionNames + createInfo.enabledExtensionCount);
+    extensions.push_back(extension);
+
+    createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+    createInfo.ppEnabledExtensionNames = extensions.data();
+    return true;
+}
+
+// From the create info passed to the driver, while the features spoofing enabled are still set
+static void TrackGameDevice(VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device,
+                            const VkDeviceCreateInfo* pCreateInfo)
+{
+    struct VulkanHooks::GameDevice info {};
+    info.instance = instance;
+    info.physicalDevice = physicalDevice;
+    info.device = device;
+    info.timelineSemaphores = TimelineSemaphoresEnabled(pCreateInfo);
+    info.calibratedTimestamps = HasExtension(pCreateInfo, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) ||
+                                HasExtension(pCreateInfo, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    info.synchronization2 = Synchronization2Enabled(pCreateInfo);
+
+    // Queues with flags need vkGetDeviceQueue2
+    for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++)
+    {
+        const auto& queueInfo = pCreateInfo->pQueueCreateInfos[i];
+
+        if (queueInfo.flags != 0)
+            continue;
+
+        for (uint32_t index = 0; index < queueInfo.queueCount; index++)
+        {
+            VkQueue queue = VK_NULL_HANDLE;
+            vkGetDeviceQueue(device, queueInfo.queueFamilyIndex, index, &queue);
+
+            if (queue != VK_NULL_HANDLE)
+                info.queues.emplace_back(queue, queueInfo.queueFamilyIndex);
+        }
+    }
+
+    LOG_INFO("Game device {:X}, timeline semaphores: {}, calibrated timestamps: {}, synchronization2: {}, queues: {}",
+             (size_t) device, info.timelineSemaphores, info.calibratedTimestamps, info.synchronization2,
+             info.queues.size());
+
+    std::scoped_lock lock(_gameDevicesMutex);
+    _gameDevices[device] = std::move(info);
 }
 
 // Forward declaration
@@ -418,6 +688,24 @@ static IFGFeature_Vk* CreateFGFeature()
     {
         state.currentVkFG = new Reprojection_Vk();
     }
+    else if (state.activeFgOutput == FGOutput::FlipMeter)
+    {
+        // Its frames come from a Nvngx replacement, not NVIDIA's DLSSG. Availability first, it picks the provider and
+        // can fall back to NVIDIA's.
+        if (Nvngx_FG::isVulkanAvailable() && Nvngx_FG::ActiveType() != FGNvngxReplacement::None)
+        {
+            state.currentVkFG = new FlipMeterFG_Vk();
+        }
+        else
+        {
+            ImGui::InsertNotification({ ImGuiToastType::Error, 20000,
+                                        "Flip Meter output needs a FG Nvngx Replacement that supports Vulkan" });
+
+            LOG_ERROR("No Nvngx replacement for Vulkan, disabling FGOutput");
+            Config::Instance()->FGOutput.set_volatile_value(FGOutput::NoFG);
+            state.activeFgOutput = Config::Instance()->FGOutput.value_or_default();
+        }
+    }
 
     return state.currentVkFG;
 }
@@ -615,7 +903,7 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
 
     VkResult result;
     {
-        ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+        ScopedSkipSpoofingThread skipSpoofingThread {};
         const bool previousCreatingInstance = State::Instance().creatingVulkanInstance;
         State::Instance().creatingVulkanInstance = true;
         result = o_vkCreateInstance(&localCreateInfo, pAllocator, pInstance);
@@ -660,6 +948,15 @@ VALIDATE_HOOK(hkvkDestroyInstance, PFN_vkDestroyInstance)
 static void hkvkDestroyInstance(VkInstance instance, const VkAllocationCallbacks* pAllocator)
 {
     UntrackInstance(instance);
+
+    if (instance != VK_NULL_HANDLE && State::Instance().VulkanInstance == instance)
+    {
+        LOG_DEBUG("Clearing destroyed State::Instance().VulkanInstance: {0:X}", (UINT64) instance);
+        State::Instance().VulkanInstance = VK_NULL_HANDLE;
+    }
+    if (instance != VK_NULL_HANDLE && _instance == instance)
+        _instance = VK_NULL_HANDLE;
+
     o_vkDestroyInstance(instance, pAllocator);
 }
 
@@ -698,10 +995,22 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
 
         ReflexHooks::deviceDestroyed(device);
         InputCommon::vk_device_destroyed(device);
+
+        // After the low latency output released its objects on the device
+        {
+            std::scoped_lock lock(_gameDevicesMutex);
+            _gameDevices.erase(device);
+        }
+
         NVNGXVkDeviceDestroyed(device);
         FfxApiVkDeviceDestroyed(device);
         FSR2VkDeviceDestroyed(device);
         XeSSVkDeviceDestroyed(device);
+
+        {
+            std::scoped_lock lock(_dxgiMutex);
+            _dxgiDevices.erase(device);
+        }
 
         std::scoped_lock lock(_passThroughSwapchainsMutex);
         std::erase_if(_passThroughSwapchains, [device](const auto& entry) { return entry.first == device; });
@@ -753,12 +1062,16 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     IFGFeature_Vk* fg = nullptr;
     VulkanDeviceFeatureState fgFeatures(&localCreateInfo, getPhysicalDeviceFeatures2);
 
+    // The game's own device, FG and LatencyFleX 2 need its timeline semaphores. Spoofing adds VK_KHR_timeline_semaphore
+    // for the feature struct below Vulkan 1.2.
+    const bool gameDevice = !State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
+                            getPhysicalDeviceFeatures2 != nullptr && !IsDxgiBackedCaller(_ReturnAddress());
+    const bool timelineSemaphoresSupported = gameDevice && fgFeatures.EnableTimelineSemaphores(physicalDevice);
+
     // Before spoofing, which drops the extensions it only pretends to have
-    if (!State::Instance().vulkanSkipHooks && !State::Instance().creatingD3DDevice &&
-        getPhysicalDeviceFeatures2 != nullptr && !IsDxgiBackedCaller(_ReturnAddress()) &&
-        (fg = CreateFGFeature()) != nullptr)
+    if (gameDevice && (fg = CreateFGFeature()) != nullptr)
     {
-        if (fgFeatures.EnableTimelineSemaphores(physicalDevice))
+        if (timelineSemaphoresSupported)
         {
             fg->PrepareDevice(physicalDevice, localCreateInfo);
         }
@@ -774,6 +1087,8 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     VkwDx12DeviceSetup bridgeSetup;
     VkDeviceCreateInfo nativeInfo = localCreateInfo;
     bool bridgeRequested = false;
+    bool antiLagFeatureEnabled = false;
+    std::vector<const char*> lfx2Extensions;
     {
         VulkanDeviceFeatureState deviceFeatures(&localCreateInfo, getPhysicalDeviceFeatures2);
         VulkanDeviceFeatureState* featureState = nullptr;
@@ -802,7 +1117,34 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
         timelineSemaphoresEnabled = TimelineSemaphoresEnabled(&localCreateInfo);
 
+        // Checked before deviceFeatures restores the values it modified
+        for (auto* next = static_cast<const VkBaseInStructure*>(localCreateInfo.pNext); next != nullptr;
+             next = next->pNext)
+        {
+            if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD)
+            {
+                antiLagFeatureEnabled =
+                    reinterpret_cast<const VkPhysicalDeviceAntiLagFeaturesAMD*>(next)->antiLag == VK_TRUE;
+                break;
+            }
+        }
+
+        const uint32_t extensionCount = localCreateInfo.enabledExtensionCount;
+        const auto extensionNames = localCreateInfo.ppEnabledExtensionNames;
+        const bool lfx2Added = gameDevice && timelineSemaphoresEnabled &&
+                               AddCalibratedTimestamps(physicalDevice, localCreateInfo, lfx2Extensions);
+
         result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+
+        if (result != VK_SUCCESS && lfx2Added)
+        {
+            LOG_WARN("vkCreateDevice failed with the calibrated timestamps extension: {}, retrying without it",
+                     (int) result);
+
+            localCreateInfo.enabledExtensionCount = extensionCount;
+            localCreateInfo.ppEnabledExtensionNames = extensionNames;
+            result = o_vkCreateDevice(physicalDevice, &localCreateInfo, pAllocator, pDevice);
+        }
 
         if (result != VK_SUCCESS && bridgeRequested)
         {
@@ -814,6 +1156,9 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             bridgeRequested = false;
             VkwDx12SC::DeviceCapability(false);
         }
+
+        if (result == VK_SUCCESS && gameDevice)
+            TrackGameDevice(physicalDeviceInstance, physicalDevice, *pDevice, &localCreateInfo);
     }
 
     if (result == VK_SUCCESS && bridgeRequested)
@@ -845,6 +1190,15 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         _hookedDevices.insert((uint64_t) *pDevice);
     }
 
+    // The FG output should use the instance that owns the device from here on
+    if (result == VK_SUCCESS && !State::Instance().creatingD3DDevice && physicalDeviceInstance != VK_NULL_HANDLE &&
+        State::Instance().VulkanInstance != physicalDeviceInstance)
+    {
+        LOG_DEBUG("State::Instance().VulkanInstance {0:X} -> {1:X} (device owner)",
+                  (UINT64) State::Instance().VulkanInstance, (UINT64) physicalDeviceInstance);
+        State::Instance().VulkanInstance = physicalDeviceInstance;
+    }
+
     if (result == VK_SUCCESS && fg != nullptr)
     {
         fg->OnDeviceCreated(*pDevice);
@@ -871,7 +1225,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
             }
         }
 
-        ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+        ScopedSkipSpoofingThread skipSpoofingThread {};
 
         VkPhysicalDeviceIDProperties idProps {};
         idProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
@@ -893,7 +1247,7 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
 
     if (State::Instance().vkAntiLagSupported)
     {
-        if (result == VK_SUCCESS && o_vkGetDeviceProcAddr)
+        if (result == VK_SUCCESS && o_vkGetDeviceProcAddr && antiLagFeatureEnabled)
         {
             VulkanHooks::o_vkAntiLagUpdateAMD =
                 (PFN_vkAntiLagUpdateAMD) o_vkGetDeviceProcAddr(*pDevice, "vkAntiLagUpdateAMD");
@@ -929,6 +1283,15 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
     if (result == VK_SUCCESS)
         hkvkGetDeviceProcAddr(*pDevice, "vkQueueSubmit2KHR");
 #endif
+
+    if (result == VK_SUCCESS && IsDxgiBackedCaller(_ReturnAddress()))
+    {
+        LOG_INFO("dxvk/vkd3d-proton device: {:X}", (size_t) *pDevice);
+        State::Instance().dxgiOnVulkan = true;
+
+        std::scoped_lock lock(_dxgiMutex);
+        _dxgiDevices[*pDevice] = physicalDevice;
+    }
 
     LOG_FUNC_RESULT(result);
 
@@ -1032,6 +1395,71 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
             fg->Present();
     }
 
+    // dxvk/vkd3d-proton pick the present mode per present (VK_KHR/EXT_swapchain_maintenance1), a swapchain with a
+    // forced mode only has that one
+    ChainCopy presentChain {};
+    std::array<VkPresentModeKHR, 8> presentModes {};
+    bool dxgiRecreate = false;
+
+    if (dxgiBacked)
+    {
+        std::array<VkPresentModeKHR, presentModes.size()> forcedModes {};
+        forcedModes.fill(VK_PRESENT_MODE_MAX_ENUM_KHR);
+        const auto modeOverride = DxgiPresentModeOverride();
+        bool anyForced = false;
+
+        {
+            std::scoped_lock lock(_dxgiMutex);
+
+            for (uint32_t i = 0; i < localPresentInfo.swapchainCount; i++)
+            {
+                const auto it = _dxgiSwapchains.find(localPresentInfo.pSwapchains[i]);
+                if (it == _dxgiSwapchains.end())
+                    continue;
+
+                dxgiRecreate |= it->second.modeOverride != modeOverride;
+
+                if (i < forcedModes.size())
+                {
+                    forcedModes[i] = it->second.forcedMode;
+                    anyForced |= forcedModes[i] != VK_PRESENT_MODE_MAX_ENUM_KHR;
+                }
+            }
+        }
+
+        if (anyForced && ChainHas(localPresentInfo.pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_KHR))
+        {
+            auto modeInfo = presentChain.CopyUpTo<VkSwapchainPresentModeInfoKHR>(
+                localPresentInfo.pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_KHR);
+
+            if (modeInfo != nullptr && modeInfo->pPresentModes != nullptr &&
+                modeInfo->swapchainCount <= presentModes.size())
+            {
+                for (uint32_t i = 0; i < modeInfo->swapchainCount; i++)
+                {
+                    presentModes[i] =
+                        forcedModes[i] != VK_PRESENT_MODE_MAX_ENUM_KHR ? forcedModes[i] : modeInfo->pPresentModes[i];
+                }
+
+                modeInfo->pPresentModes = presentModes.data();
+                localPresentInfo.pNext = presentChain.Head();
+            }
+            else
+            {
+                static bool warned = false;
+
+                if (!warned)
+                    LOG_WARN("Can't change the per present mode of a swapchain with a forced present mode");
+
+                warned = true;
+            }
+        }
+    }
+
+    // The frame's GPU work ends here, before the FG output's. dxvk/vkd3d-proton's frames are LatencyFleX 2's D3D ones.
+    if (!dxgiBacked)
+        Lfx2Device::vk_game_present(queue);
+
     // original call
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     VkResult result;
@@ -1055,6 +1483,7 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
 
     if (fgPresent)
     {
+        // The FG output's presents are counted in FGOutputQueuePresent
         ScopedFGCall fgCall {};
         result = fg->QueuePresent(queue, &localPresentInfo);
     }
@@ -1064,6 +1493,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     }
     else
     {
+        if (!dxgiBacked)
+            Lfx2Device::vk_driver_present();
+
         result = o_QueuePresentKHR(queue, &localPresentInfo);
     }
 
@@ -1083,6 +1515,13 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
                   _gameSwapchain) != localPresentInfo.pSwapchains + localPresentInfo.swapchainCount)
     {
         LOG_TRACE("Present mode override changed, asking the game to recreate its swapchain");
+        result = VK_SUBOPTIMAL_KHR;
+    }
+
+    // Same for dxvk/vkd3d-proton, they recreate their swapchain on suboptimal
+    if (dxgiRecreate && result == VK_SUCCESS)
+    {
+        LOG_TRACE("Present mode override changed, asking dxvk/vkd3d-proton to recreate their swapchain");
         result = VK_SUBOPTIMAL_KHR;
     }
 
@@ -1141,8 +1580,28 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         }
     }
 
-    // Present mode override, the FG outputs create their swapchains from this create info too
-    if (pCreateInfo != nullptr && !State::Instance().vulkanSkipHooks && !dxgiBacked && _PD != VK_NULL_HANDLE)
+    // Present mode override, the FG outputs create their swapchains from this create info too. dxvk/vkd3d-proton's
+    // swapchains (D3D games) get it while V-Sync goes through Vulkan.
+    VkPhysicalDevice modePD = _PD;
+    std::optional<int> modeOverride;
+    VkPresentModeKHR dxgiForcedMode = VK_PRESENT_MODE_MAX_ENUM_KHR;
+    ChainCopy createChain {};
+    VkPresentModeKHR modeListEntry = VK_PRESENT_MODE_FIFO_KHR;
+
+    if (dxgiBacked)
+    {
+        modeOverride = DxgiPresentModeOverride();
+
+        std::scoped_lock lock(_dxgiMutex);
+        const auto it = _dxgiDevices.find(device);
+        modePD = it != _dxgiDevices.end() ? it->second : VK_NULL_HANDLE;
+    }
+    else if (Config::Instance()->VulkanPresentMode.has_value())
+    {
+        modeOverride = Config::Instance()->VulkanPresentMode.value();
+    }
+
+    if (pCreateInfo != nullptr && !State::Instance().vulkanSkipHooks && modePD != VK_NULL_HANDLE)
     {
         auto& state = State::Instance();
         state.vkGamePresentMode = pCreateInfo->presentMode;
@@ -1150,10 +1609,10 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         uint32_t count = 0;
         std::vector<VkPresentModeKHR> supported;
 
-        if (vkGetPhysicalDeviceSurfacePresentModesKHR(_PD, pCreateInfo->surface, &count, nullptr) == VK_SUCCESS)
+        if (vkGetPhysicalDeviceSurfacePresentModesKHR(modePD, pCreateInfo->surface, &count, nullptr) == VK_SUCCESS)
         {
             supported.resize(count);
-            vkGetPhysicalDeviceSurfacePresentModesKHR(_PD, pCreateInfo->surface, &count, supported.data());
+            vkGetPhysicalDeviceSurfacePresentModesKHR(modePD, pCreateInfo->surface, &count, supported.data());
             supported.resize(count);
         }
 
@@ -1171,19 +1630,33 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
 
         state.vkPresentModeMask = mask;
 
-        // ponytail: games with VK_EXT_swapchain_maintenance1's present mode list keep their mode, the override would
-        // have to rewrite the list and the per present mode
-        bool gameModeList = false;
-        for (auto next = (const VkBaseInStructure*) pCreateInfo->pNext; next != nullptr; next = next->pNext)
-            gameModeList |= next->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_EXT;
+        // ponytail: Vulkan games with VK_KHR/EXT_swapchain_maintenance1's present mode list keep their mode, the
+        // override would have to rewrite the list and the per present mode as it does for dxvk/vkd3d-proton
+        const bool modeList = ChainHas(pCreateInfo->pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR);
 
-        if (const auto& mode = Config::Instance()->VulkanPresentMode; mode.has_value() && !gameModeList)
+        if (modeOverride.has_value() && (!modeList || dxgiBacked))
         {
-            const auto entry = std::ranges::find(VulkanHooks::PresentModes, (VkPresentModeKHR) mode.value(),
+            const auto entry = std::ranges::find(VulkanHooks::PresentModes, (VkPresentModeKHR) modeOverride.value(),
                                                  &VulkanHooks::PresentModeEntry::mode);
             const auto index = entry - std::begin(VulkanHooks::PresentModes);
 
-            if (entry != std::end(VulkanHooks::PresentModes) && (mask & (1u << index)) != 0)
+            // dxvk/vkd3d-proton's present mode list becomes the forced mode only
+            VkSwapchainPresentModesCreateInfoKHR* list = nullptr;
+            if (modeList && entry != std::end(VulkanHooks::PresentModes))
+            {
+                list = createChain.CopyUpTo<VkSwapchainPresentModesCreateInfoKHR>(
+                    pCreateInfo->pNext, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODES_CREATE_INFO_KHR);
+            }
+
+            if (entry == std::end(VulkanHooks::PresentModes) || (mask & (1u << index)) == 0)
+            {
+                LOG_WARN("Present mode override {} isn't supported, keeping the game's", modeOverride.value());
+            }
+            else if (modeList && list == nullptr)
+            {
+                LOG_WARN("Can't change the present mode list, keeping the game's present mode");
+            }
+            else
             {
                 LOG_INFO("Present mode {} -> {}", VulkanHooks::PresentModeName(pCreateInfo->presentMode), entry->name);
 
@@ -1194,13 +1667,20 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
                 }
 
                 localCreateInfo.presentMode = entry->mode;
-            }
-            else
-            {
-                LOG_WARN("Present mode override {} isn't supported, keeping the game's", mode.value());
+
+                if (list != nullptr)
+                {
+                    modeListEntry = entry->mode;
+                    list->presentModeCount = 1;
+                    list->pPresentModes = &modeListEntry;
+                    localCreateInfo.pNext = createChain.Head();
+                }
+
+                if (dxgiBacked)
+                    dxgiForcedMode = entry->mode;
             }
         }
-        else if (gameModeList && mode.has_value())
+        else if (modeList && modeOverride.has_value())
         {
             LOG_WARN("Game uses a present mode list, keeping its present mode");
         }
@@ -1285,6 +1765,12 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     if (result == VK_SUCCESS && lowLatencySwapchain)
         VulkanHooks::SetLowLatencySwapchain(*pSwapchain);
 
+    if (result == VK_SUCCESS && dxgiBacked && pSwapchain != nullptr && *pSwapchain != VK_NULL_HANDLE)
+    {
+        std::scoped_lock lock(_dxgiMutex);
+        _dxgiSwapchains[*pSwapchain] = { dxgiForcedMode, modeOverride };
+    }
+
     if (result == VK_SUCCESS && device != VK_NULL_HANDLE && pCreateInfo != nullptr && *pSwapchain != VK_NULL_HANDLE &&
         !State::Instance().vulkanSkipHooks && !dxgiBacked)
     {
@@ -1299,6 +1785,7 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
 
         _gameSwapchain = *pSwapchain;
         State::Instance().vkPresentModeChanged = false;
+        Lfx2Device::vk_swapchain_changed();
 
         auto hwnd = VulkanHooks::SurfaceWindow(pCreateInfo->surface);
         MenuOverlayVk::CreateSwapchain(device, _PD, _instance, hwnd != nullptr ? hwnd : _hwnd, pCreateInfo, pAllocator,
@@ -1324,6 +1811,9 @@ static void hkvkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, c
     {
         VulkanHooks::ForgetLowLatencySwapchain(swapchain);
         MenuOverlayVk::DestroySwapchain(device, swapchain);
+
+        std::scoped_lock lock(_dxgiMutex);
+        _dxgiSwapchains.erase(swapchain);
     }
 
     // ILION: the XeFG Vulkan bridge's swapchain
@@ -1526,6 +2016,31 @@ PFN_vkVoidFunction hkvkGetInstanceProcAddr(VkInstance instance, const char* pNam
     return orgFunc;
 }
 
+// FFX's Vulkan dlls get the provider of the driver through it
+typedef VkResult(VKAPI_PTR* PFN_vkUpdateFfxApiProviderAMD)(VkDevice device, void* pData, uint32_t dataSizeInBytes);
+static PFN_vkUpdateFfxApiProviderAMD o_vkUpdateFfxApiProviderAMD = nullptr;
+
+// Some versions of amdvlk64 answer with the DX12 providers of amdxcffx64, those crash by using FFX's Vulkan device
+// context as an ID3D12Device
+VALIDATE_HOOK(hkvkUpdateFfxApiProviderAMD, PFN_vkUpdateFfxApiProviderAMD)
+VkResult hkvkUpdateFfxApiProviderAMD(VkDevice device, void* pData, uint32_t dataSizeInBytes)
+{
+    auto result = o_vkUpdateFfxApiProviderAMD(device, pData, dataSizeInBytes);
+
+    if (result != VK_SUCCESS || pData == nullptr)
+        return result;
+
+    auto createContext = static_cast<ExternalProviderData*>(pData)->provider.createContext;
+
+    if (createContext != nullptr && Util::WhoIsTheCaller((void*) createContext).starts_with("amdxcffx64"))
+    {
+        LOG_DEBUG("Not giving the DX12 driver providers to a Vulkan FFX module");
+        return VK_ERROR_FEATURE_NOT_PRESENT;
+    }
+
+    return result;
+}
+
 VALIDATE_HOOK(hkvkGetDeviceProcAddr, PFN_vkGetDeviceProcAddr)
 PFN_vkVoidFunction hkvkGetDeviceProcAddr(VkDevice device, const char* pName)
 {
@@ -1555,6 +2070,11 @@ PFN_vkVoidFunction hkvkGetDeviceProcAddr(VkDevice device, const char* pName)
     else if (procName == std::string("vkDestroyDevice") && o_vkDestroyDevice != nullptr)
     {
         return (PFN_vkVoidFunction) hkvkDestroyDevice;
+    }
+    else if (procName == std::string("vkUpdateFfxApiProviderAMD"))
+    {
+        o_vkUpdateFfxApiProviderAMD = (PFN_vkUpdateFfxApiProviderAMD) orgFunc;
+        return (PFN_vkVoidFunction) hkvkUpdateFfxApiProviderAMD;
     }
 
     if (auto direct = StreamlineSwapchainFunction(pName, _ReturnAddress()))
@@ -1596,6 +2116,28 @@ HWND VulkanHooks::SurfaceWindow(VkSurfaceKHR surface)
 VkDevice VulkanHooks::GameDevice() { return _device; }
 
 VkPhysicalDevice VulkanHooks::GamePhysicalDevice() { return _device != VK_NULL_HANDLE ? _PD : VK_NULL_HANDLE; }
+
+bool VulkanHooks::GetGameDevice(VkDevice device, struct GameDevice& info)
+{
+    std::scoped_lock lock(_gameDevicesMutex);
+
+    auto it = _gameDevices.find(device);
+    if (it == _gameDevices.end())
+        return false;
+
+    info = it->second;
+    return true;
+}
+
+bool VulkanHooks::Lfx2Capable()
+{
+    std::scoped_lock lock(_gameDevicesMutex);
+
+    return std::ranges::any_of(_gameDevices, [](const auto& entry)
+                               { return entry.second.timelineSemaphores && entry.second.calibratedTimestamps; });
+}
+
+bool VulkanHooks::InFGCall() { return _inFGCall; }
 
 PFN_vkVoidFunction VulkanHooks::GetDeviceProcAddr(VkDevice device, const char* pName)
 {

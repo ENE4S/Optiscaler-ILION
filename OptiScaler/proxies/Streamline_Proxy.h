@@ -311,19 +311,16 @@ class StreamlineProxy
         return true;
     }
 
-    // Streamline's NGX has to use the device the game gives NGX. With ReShade above Opti the game gives the real
-    // one, with ReShade loaded by Opti (or Special K) the game and Opti both get ReShade's proxy.
+    // ReShade always passes the real queue to swapchain creation, so Streamline has to be on the real device.
+    // Depending on the hook order Opti gets either the real device or ReShade's proxy.
     static sl::Result SetD3D12Device(void* device, bool bind)
     {
-        Microsoft::WRL::ComPtr<IUnknown> original;
+        auto real = Util::WithoutReShade((IUnknown*) device);
 
-        if (reshadeModule == nullptr)
-            original.Attach(Util::GetReShadeOriginal((IUnknown*) device));
-
-        if (original != nullptr)
+        if (real != device)
         {
-            LOG_INFO("Using the real device behind ReShade's proxy");
-            device = original.Get();
+            LOG_INFO("Using the real device {:X} behind ReShade's proxy {:X}", (size_t) real, (size_t) device);
+            device = real;
         }
 
         return bind ? SetD3DDeviceAndBind(device) : _slSetD3DDevice(device);
@@ -470,9 +467,14 @@ class StreamlineProxy
         return initResult == sl::Result::eOk;
     }
 
-    static bool InitWithD3D12(ID3D12Device* device)
+    // slInit for D3D12, without a device. Streamline keeps a reference to the device it's given, and D3D12 has one
+    // device object per adapter for as long as it's alive: a device the game only probes with would stay, and be what
+    // the game's own D3D12CreateDevice returns afterwards. That one can come from the driver's extensions (AGS on
+    // AMD) with settings the probing device wasn't created with, which costs the game performance. The device is
+    // set when the swapchain is created on it (InitWithD3D12).
+    static bool PrepareD3D12()
     {
-        if (_isD3D12Inited)
+        if (_isD3D12Prepared)
             return true;
 
         // A Vulkan game's D3D12 devices, like the ones for interop, don't get it back
@@ -483,8 +485,17 @@ class StreamlineProxy
         }
 
         _isD3D12Requested = true;
+        _isD3D12Prepared = InitStreamline(sl::RenderAPI::eD3D12);
 
-        if (!InitStreamline(sl::RenderAPI::eD3D12))
+        return _isD3D12Prepared;
+    }
+
+    static bool InitWithD3D12(ID3D12Device* device)
+    {
+        if (_isD3D12Inited)
+            return true;
+
+        if (!PrepareD3D12())
             return false;
 
         // slSetD3DDevice moved to hkD3D12CreateDevice
@@ -618,6 +629,7 @@ class StreamlineProxy
     inline static bool _isD3D11Inited = false;
     inline static bool _isD3D12Inited = false;
     inline static bool _isD3D12Requested = false;
+    inline static bool _isD3D12Prepared = false;
     inline static bool _isVulkanInited = false;
     inline static bool _isVulkanRequested = false;
     inline static bool _isInitializing = false;

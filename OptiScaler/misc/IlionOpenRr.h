@@ -785,11 +785,8 @@ inline std::string EffectiveBackend(const std::string& user, BackendReason* why)
         r = BackendReason::ForcedVulkan;
         value = "vulkan";
     }
-    else if (GameDlssgFgConfigured())
-    {
-        r = BackendReason::AutoForFg;
-        value = "vulkan";
-    }
+    // ILION 1.5.3: auto is D3D12 Direct even with the game's DLSSG. On the Vulkan bridge Cyberpunk 2077's R11G11B10
+    // color (RX 7900 XTX) came out with heavy noise, D3D12 Direct is clean. AutoForFg stays for the menu's text only
     else
     {
         r = BackendReason::AutoNoFg;

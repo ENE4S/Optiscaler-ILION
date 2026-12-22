@@ -1,6 +1,6 @@
 {
  "formato": 2,
- "fecha": "2026-12-02",
+ "fecha": "2026-12-22",
  "mods": [
   {
    "id": "xmx",
@@ -190,19 +190,19 @@
    "categoria": "externo",
    "estado": "experimental",
    "receta": "Neural Rendering (Mochizuki)",
-   "version": "ilion-componentes-2",
-   "sha256": "108a6673d2d6e307690e07c266d99adef49385d082747a099d14d5ae784ad842",
-   "paquete": "ILION-NR-Mochizuki-0.1.0-hotfix.zip",
+   "version": "ilion-componentes-3",
+   "sha256": "52b1609f65608d64238db13099c7e78ab321066d1a74b0f89f7c0b98a64d701f",
+   "paquete": "ILION-NR-Mochizuki-0.1.1-alpha-hotfix.zip",
    "descripcion": "Neural Rendering de ILION en Radeon RX 7000 y RX 9000 (DLSSNR-AMD de Mochizuki). IMPORTANTE: necesita el archivo oficial de NVIDIA nvngx_dlssnr.dll, versión 310.9.16, que debes tener previamente (viene con los juegos que traen DLSS Neural Rendering). Setup no lo descarga ni lo incluye: lo busca en tus juegos o te lo pide. Viene apagado y a escala ×0.75: se activa en ILION › Mejoras › Neural Rendering o con F6.",
    "para": [
     "rdna4",
     "rdna3"
    ],
    "api": "DX12",
-   "dependencias": "ILION 1.5.2 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.",
+   "dependencias": "ILION 1.5.5 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.",
    "conflictos": "Ninguno: es el único Neural Rendering de ILION.",
-   "fuente": "gitlab.com/mochizuki0323/DLSSNR-AMD (0.1.0-hotfix, MIT) vía github.com/ENE4S/Optiscaler-ILION (ilion-componentes-2)",
-   "setupMinimo": "0.4.5"
+   "fuente": "gitlab.com/mochizuki0323/DLSSNR-AMD (0.1.1-alpha-hotfix, MIT) vía github.com/ENE4S/Optiscaler-ILION (ilion-componentes-3)",
+   "setupMinimo": "0.4.7"
   },
   {
    "id": "sm86",
@@ -471,10 +471,10 @@
    "Устанавливаются с ILION: официальный FSR 4.1.1 (FidelityFX SDK 2.3.0), Exact, Lossy и Lossy2 (zgauthier2000; Exact и Lossy2 из выпуска от 22-11) и 4.1.1B (сообщество OptiScaler). Выбираются в меню ILION (Масштабирование › Вариант).",
    "Installed with ILION: official FSR 4.1.1 (FidelityFX SDK 2.3.0), Exact, Lossy and Lossy2 (zgauthier2000; Exact and Lossy2 from its 22-11 release) and 4.1.1B (OptiScaler community). Chosen in ILION's menu (Upscaling › Variant)."
   ],
-  "ILION 1.5.2 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.": [
-   "ILION 1.5.2 ou posterior e a nvngx_dlssnr.dll 310.9.16 da NVIDIA (não é baixada: o Setup procura-a nos seus jogos ou pede-a). As redes são construídas uma vez no seu PC.",
-   "ILION 1.5.2 или новее и nvngx_dlssnr.dll 310.9.16 от NVIDIA (не загружается: Setup ищет её в ваших играх или запрашивает). Сети собираются один раз на вашем ПК.",
-   "ILION 1.5.2 or later and NVIDIA's nvngx_dlssnr.dll 310.9.16 (not downloaded: Setup looks for it in your games or asks for it). Its networks are built once on your PC."
+  "ILION 1.5.5 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.": [
+   "ILION 1.5.5 ou posterior e a nvngx_dlssnr.dll 310.9.16 da NVIDIA (não é baixada: o Setup procura-a nos seus jogos ou pede-a). As redes são construídas uma vez no seu PC.",
+   "ILION 1.5.5 или новее и nvngx_dlssnr.dll 310.9.16 от NVIDIA (не загружается: Setup ищет её в ваших играх или запрашивает). Сети собираются один раз на вашем ПК.",
+   "ILION 1.5.5 or later and NVIDIA's nvngx_dlssnr.dll 310.9.16 (not downloaded: Setup looks for it in your games or asks for it). Its networks are built once on your PC."
   ],
   "Ninguno: es el único Neural Rendering de ILION.": [
    "Nenhum: é o único Neural Rendering do ILION.",

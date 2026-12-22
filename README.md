@@ -1,8 +1,8 @@
 # OptiScaler - ILION V1.1
 
-> **Versión actual / Current version: ILION 1.5.3** — [descarga / download](https://github.com/ENE4S/Optiscaler-ILION/releases/latest)
+> **Versión actual / Current version: ILION 1.5.5** — [descarga / download](https://github.com/ENE4S/Optiscaler-ILION/releases/latest)
 > **Instalación recomendada / Recommended install: [ILION SETUP](https://github.com/ENE4S/ILION-Setup)** — instala ILION, su base de OptiScaler, las variantes y los mods compatibles con tu GPU, verificados y restaurables / installs ILION, its OptiScaler base, variants and GPU-compatible mods, verified and restorable.
-> Código de la 1.5.3 / 1.5.3 source: rama / branch [`ilion-1.5.3`](https://github.com/ENE4S/Optiscaler-ILION/tree/ilion-1.5.3). Este README describe la V1.1 / This README describes V1.1.
+> Código de la 1.5.5 / 1.5.5 source: rama / branch [`ilion-1.5.5`](https://github.com/ENE4S/Optiscaler-ILION/tree/ilion-1.5.5). Este README describe la V1.1 / This README describes V1.1.
 
 
 **[Español](#español) · [English](#english)**

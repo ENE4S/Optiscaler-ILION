@@ -316,6 +316,9 @@ class FfxApiProxy
         if (const auto display = IlionUpscalers::DisplayForPath(dllPath); !display.empty())
             return display;
 
+        if (_wcsicmp(path.filename().c_str(), L"amdxcffx64.dll") == 0)
+            return "FSR 4 \xC2\xB7 Driver";
+
         return "Custom path";
     }
 
@@ -598,8 +601,8 @@ class FfxApiProxy
     // provider (an external one, bit 31 of its id): ILION's IAmdExtFfxApi (FSR4Upgrade) hands it to every FFX dll that
     // asks, and it comes first as the newest. Index 0 would make a community build pass the upscale to the driver.
     //   default dll (not one of ILION's folders): 0, AMD's driver through the SDK, as it always was
-    //   FSR 4 dlls of ILION's folders (community builds, Lite, AMD's SDK dll): their own first provider
-    //   HelixSR, other FFX dlls, AMD driver providers: 0
+    //   dlls of ILION's folders (FSR 4 builds, HelixSR, other FFX dlls): their own first provider
+    //   AMD driver providers: 0
     // ILION 1.5: whether the saved FSR variant is an AMD driver dll. Upstream's FSR4DriverProviderDx12 runs it: the
     // default dll stays loaded and the driver's entry of its version list is chosen (SrAutomaticIndex)
     static bool SrVariantIsDriver(const std::wstring& name)
@@ -633,6 +636,15 @@ class FfxApiProxy
         return driverId != 0 && index >= 0 && index < (int) ids.size() && ids[index] == driverId;
     }
 
+    // ILION: the module that ran the upscale is the AMD driver's, and the driver is what was chosen: the default FSR 4
+    // (the driver's, called directly) or the driver entry. With any other dll chosen the driver running is a mismatch
+    static bool DriverRunsAsChosen(HMODULE module)
+    {
+        const auto saved = Config::Instance()->Fsr4SrVariant.value_or(L"");
+        return module != nullptr && module == FSR4DriverProviderDx12::LoadedModule() &&
+               (saved.empty() || SrVariantIsDriver(saved)) && DriverEntryChosenDx12();
+    }
+
     static int SrAutomaticIndex(const std::vector<uint64_t>& ids)
     {
         // ILION 1.5: the catalog's AMD driver entry: the driver provider of the version list
@@ -652,16 +664,23 @@ class FfxApiProxy
             return 0;
 
         const auto entry = IlionUpscalers::FindByPath(upscaling_dx12.filePath);
-        if (!entry.has_value() || entry->family != IlionUpscalers::Family::Fsr4)
+        if (!entry.has_value())
             return 0;
 
-        // Not the driver's: neither an external id nor the id the driver handed out (see SrNoteDriverProviderId)
-        const uint64_t driverId = _driverProviderId;
+        // Not the driver's: neither the id the driver handed out (see SrNoteDriverProviderId) nor the one Opti lists.
+        // An FSR 4 build's own ids are never external (bit 31); other dlls use that bit in theirs (HLX FSR 4 does)
+        const uint64_t handedId = _driverProviderId;
+        const uint64_t listedId = FSR4DriverProviderDx12::VersionId();
+        const bool skipExternal = entry->family == IlionUpscalers::Family::Fsr4;
         for (size_t i = 0; i < ids.size(); i++)
         {
-            if ((ids[i] & 0x80000000ull) == 0 && ids[i] != driverId)
-                return (int) i;
+            if (ids[i] == handedId || ids[i] == listedId || (skipExternal && (ids[i] & 0x80000000ull) != 0))
+                continue;
+
+            return (int) i;
         }
+
+        LOG_WARN("{} lists no provider of its own, the first one is used", entry->display);
 
         return 0;
     }
@@ -991,7 +1010,7 @@ class FfxApiProxy
         {
             snapshot.status = "UNVERIFIED (selected dll not found)";
         }
-        else if (IsSamePath(snapshot.selectedPath, snapshot.activePath))
+        else if (IsSamePath(snapshot.selectedPath, snapshot.activePath) || DriverRunsAsChosen(slot.module))
         {
             snapshot.status = "ACTIVE";
             snapshot.statusLevel = 0;
@@ -2818,6 +2837,8 @@ class FfxApiProxy
     static ffxReturnCode_t D3D12_QueryFgVersions(void* device, std::vector<uint64_t>& ids,
                                                  std::vector<const char*>& names, FfxModule* custom = nullptr)
     {
+        ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+
         auto query = [custom](ffxQueryDescHeader* header)
         { return custom != nullptr ? custom->Query(nullptr, header) : D3D12_Query(nullptr, header); };
 
@@ -3010,7 +3031,15 @@ class FfxApiProxy
     static ffxReturnCode_t D3D12_Dispatch(ffxContext* context, const ffxDispatchDescHeader* desc)
     {
         if (FSR4DriverProviderDx12::OwnsContext(context))
-            return FSR4DriverProviderDx12::Dispatch(context, desc);
+        {
+            const auto result = FSR4DriverProviderDx12::Dispatch(context, desc);
+
+            // ILION: the panel tells what runs from the last dispatch, the driver's counts like any other dll's
+            if (desc->type == FFX_API_DISPATCH_DESC_TYPE_UPSCALE)
+                SrDiagOnDispatch(FSR4DriverProviderDx12::DispatchFunction(), result);
+
+            return result;
+        }
 
         if (auto custom = CustomContextModule(context))
             return custom->Dispatch(context, desc);
@@ -3138,8 +3167,14 @@ class FfxApiProxy
 
     static bool InitFfxVk_FG(HMODULE module = nullptr)
     {
-        return InitFfxVkModule(fg_vk, fg_vk_hooked, module, { L"amd_fidelityfx_framegeneration_vk.dll" },
-                               Config::Instance()->FfxVkFGPath.value_or(L""));
+        if (!InitFfxVkModule(fg_vk, fg_vk_hooked, module, { L"amd_fidelityfx_framegeneration_vk.dll" },
+                             Config::Instance()->FfxVkFGPath.value_or(L"")))
+        {
+            return false;
+        }
+
+        FSR4DriverProviderVk::HookSdkFg(fg_vk);
+        return true;
     }
 
     static feature_version VersionVk()
@@ -3468,6 +3503,8 @@ class FfxApiProxy
     static ffxReturnCode_t VULKAN_QueryFgVersions(void* device, std::vector<uint64_t>& ids,
                                                   std::vector<const char*>& names, FfxModule* custom = nullptr)
     {
+        ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+
         auto query = [custom](ffxQueryDescHeader* header)
         { return custom != nullptr ? custom->Query(nullptr, header) : VULKAN_QuerySdk(nullptr, header); };
 

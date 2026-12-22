@@ -12,6 +12,9 @@
 
 #include "Hook_Utils.h"
 
+#include <dxgi1_2.h>
+#include <vulkan/vulkan.h>
+
 struct Adapter
 {
     LUID id {};
@@ -137,6 +140,7 @@ class StreamlineHooks
     typedef void (*PFN_slSetParameters_sl1)(void* params);
     typedef bool (*PFN_setVoid)(void* self, const char* key, void** value);
     typedef const char* (*PFN_slGetPluginJSONConfig_sl1)();
+    typedef VkResult (*PFN_slHookVkAfterPresent)();
 
     static void updateForceReflex();
     static void updateDlssgOptions();
@@ -154,6 +158,9 @@ class StreamlineHooks
     static void unhookInterposer();
     static void forgetInterposer();
     static void hookInterposer(HMODULE slInterposer);
+    // FG Input Nvngx: DLSS-G only sees swapchains that are created through Streamline
+    static bool nvngxUpgrade();
+    static IDXGIFactory2* upgradeFactory(IDXGIFactory* factory);
     static inline HMODULE hookedInterposerModule = nullptr;
 
     // Plugin hooks
@@ -212,6 +219,9 @@ class StreamlineHooks
     static bool isPclHooked();
     static bool isReflexHooked();
     static bool isDlssdHooked();
+
+    // What the game's last slInit asked for, eCount before it
+    static sl::RenderAPI RenderApi() { return renderApi; }
 
   private:
     enum class SlPlugin : size_t
@@ -435,12 +445,14 @@ class StreamlineHooks
     inline static PFN_slOnPluginLoad o_common_slOnPluginLoad = nullptr;
     inline static PFN_slSetParameters_sl1 o_common_slSetParameters_sl1 = nullptr;
     inline static PFN_setVoid o_setVoid = nullptr;
+    inline static PFN_slHookVkAfterPresent o_common_slHookVkAfterPresent = nullptr;
 
     static bool hkcommon_slOnPluginLoad(sl::param::IParameters* params, const char* loaderJSON,
                                         const char** pluginJSON);
     static void* hkcommon_slGetPluginFunction(PFN_slGetPluginFunction original, const char* functionName, void* caller);
     static void hkcommon_slSetParameters_sl1(void* params);
     static bool hk_setVoid(void* self, const char* key, void** value);
+    static VkResult hkcommon_slHookVkAfterPresent();
 
     // Logging
     static char* trimStreamlineLog(const char* msg);
@@ -474,4 +486,5 @@ class StreamlineHooks
     VALIDATE_MEMBER_HOOK(hkcommon_slOnPluginLoad, PFN_slOnPluginLoad)
     VALIDATE_MEMBER_HOOK(hkcommon_slSetParameters_sl1, PFN_slSetParameters_sl1)
     VALIDATE_MEMBER_HOOK(hk_setVoid, PFN_setVoid)
+    VALIDATE_MEMBER_HOOK(hkcommon_slHookVkAfterPresent, PFN_slHookVkAfterPresent)
 };

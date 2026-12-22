@@ -401,7 +401,8 @@ bool FlipMeterFG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInf
 
     // One with the game, one with the presenter and a spare
     // ponytail: no mutable format, a game making sRGB views of a UNORM swapchain needs it mirrored here
-    _proxies.resize(std::max(pCreateInfo->minImageCount, 2u) + 1);
+    const bool exactCount = static_cast<bool>(state.gameQuirks & GameQuirk::ExactSwapchainImageCount);
+    _proxies.resize(std::max(pCreateInfo->minImageCount, 2u) + (exactCount ? 0 : 1));
 
     bool proxiesCreated = true;
 
@@ -578,12 +579,12 @@ VkResult FlipMeterFG_Vk::QueuePresent(VkQueue queue, const VkPresentInfoKHR* pPr
 
     bool generated = false;
 
-    if (IsActive() && !IsPaused())
+    if (IsGenerating())
     {
         OwnedLockGuard lock(Mutex, 2);
 
         // Game stopped sending new frames, menus and such
-        if ((_fgFramePresentId - _lastFGFramePresentId) > 3 && !_waitingNewFrameData)
+        if ((_fgFramePresentId - _lastFGFramePresentId) > 3)
         {
             LOG_DEBUG("Pausing FG");
             Deactivate();
@@ -727,8 +728,14 @@ void FlipMeterFG_Vk::SetFrameParameters(int fIndex, const VkFGResource& depth, c
     UINT rectHeight = 0;
     UINT rectLeft = 0;
     UINT rectTop = 0;
-    GetInterpolationRect(rectWidth, rectHeight, fIndex);
-    GetInterpolationPos(rectLeft, rectTop, fIndex);
+    // The upscaler's output size isn't the frame's rect: games can upscale each view of a split screen on its own, and
+    // the replacements may leave everything outside the rect unwritten. Without a rect the whole backbuffer is used.
+    const bool upscalerInput = State::Instance().activeFgInput == FGInput::Upscaler;
+    if (!upscalerInput)
+    {
+        GetInterpolationRect(rectWidth, rectHeight, fIndex);
+        GetInterpolationPos(rectLeft, rectTop, fIndex);
+    }
 
     if (rectWidth == 0 || rectHeight == 0 || rectLeft + rectWidth > _swapchainExtent.width ||
         rectTop + rectHeight > _swapchainExtent.height)
@@ -744,6 +751,19 @@ void FlipMeterFG_Vk::SetFrameParameters(int fIndex, const VkFGResource& depth, c
     SetNgxResource(_ngxDepth, depth);
     SetNgxResource(_ngxVelocity, velocity);
 
+    // OptiFG uses the whole backbuffer. Check both the used area and the image extent advertised to NGX.
+    if (upscalerInput && hudless != nullptr)
+    {
+        const auto imageWidth = hudless->imageWidth != 0 ? hudless->imageWidth : hudless->width;
+        const auto imageHeight = hudless->imageHeight != 0 ? hudless->imageHeight : hudless->height;
+        if ((hudless->width != 0 && hudless->width < rectWidth) ||
+            (hudless->height != 0 && hudless->height < rectHeight) || imageWidth < rectWidth ||
+            imageHeight < rectHeight)
+        {
+            hudless = nullptr;
+        }
+    }
+
     if (hudless != nullptr)
         SetNgxResource(_ngxHudless, *hudless);
 
@@ -758,7 +778,10 @@ void FlipMeterFG_Vk::SetFrameParameters(int fIndex, const VkFGResource& depth, c
     SetSubrect(_parameters, "DLSSG.OutputInterpolated", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
     SetSubrect(_parameters, "DLSSG.Depth", 0, 0, depth.width, depth.height);
     SetSubrect(_parameters, "DLSSG.MVecs", 0, 0, velocity.width, velocity.height);
-    SetSubrect(_parameters, "DLSSG.HUDLess", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
+    if (upscalerInput && hudless == nullptr)
+        SetSubrect(_parameters, "DLSSG.HUDLess", 0, 0, 0, 0);
+    else
+        SetSubrect(_parameters, "DLSSG.HUDLess", rectLeft, rectTop, (UINT) rectWidth, rectHeight);
     SetSubrect(_parameters, "DLSSG.UI", 0, 0, 0, 0);
 
     // DLSSG wants near < far, the upscaler input has them swapped for inverted depth like FFX wants
@@ -1339,6 +1362,12 @@ bool FlipMeterFG_Vk::ReleaseSwapchain(HWND hwnd)
 {
     ReleaseSwapchainResources();
     return true;
+}
+
+void FlipMeterFG_Vk::OnDeviceDestroyed()
+{
+    Shutdown();
+    IFGFeature_Vk::OnDeviceDestroyed();
 }
 
 bool FlipMeterFG_Vk::Shutdown()

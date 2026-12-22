@@ -188,11 +188,11 @@ inline bool FileContains(const std::wstring& path, const char* needle)
 
     const size_t keep = strlen(needle);
     std::string carry;
-    char buffer[1 << 16];
+    std::vector<char> buffer(1 << 16);   // ILION 1.5.4: on the heap, not 64 KB of stack
 
-    while (file.read(buffer, sizeof buffer) || file.gcount() > 0)
+    while (file.read(buffer.data(), std::streamsize(buffer.size())) || file.gcount() > 0)
     {
-        std::string chunk = carry + std::string(buffer, (size_t) file.gcount());
+        std::string chunk = carry + std::string(buffer.data(), (size_t) file.gcount());
 
         if (chunk.find(needle) != std::string::npos)
             return true;

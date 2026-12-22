@@ -189,10 +189,14 @@ typedef struct CapturedHudlessInfo
 class State
 {
   public:
+    // DllMain initializes State before installing hooks. Once initialized, the fast path must not touch the MSVC
+    // magic-static TLS guard: some loader threads do not have a static TLS array.
     static State& Instance()
     {
-        static State instance;
-        return instance;
+        auto* instance = _instance.load(std::memory_order_acquire);
+        if (instance == nullptr)
+            return InitializeInstance();
+        return *instance;
     }
 
     std::string gameExe;
@@ -282,6 +286,7 @@ class State
     HMODULE optiSlDLSSG = nullptr;
     HMODULE optiSlReflex = nullptr;
     HMODULE optiSlPCL = nullptr;
+    HMODULE optiSlLowLatencyVk = nullptr; // NvLowLatencyVk.dll, its Reflex calls on Vulkan go through it
     HMODULE optiDLSSG = nullptr;
 
     // One of the modules of OptiScaler's own Streamline (DLSSG output)
@@ -289,7 +294,7 @@ class State
     {
         return module != nullptr && optiSlInterposer != nullptr &&
                (module == optiSlInterposer || module == optiSlCommon || module == optiSlDLSSG ||
-                module == optiSlReflex || module == optiSlPCL || module == optiDLSSG);
+                module == optiSlReflex || module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG);
     }
 
     // NGX OTA
@@ -454,7 +459,8 @@ class State
     WorkingMode workingMode = WorkingMode::Other;
 
     // Vulkan stuff
-    bool vulkanCreatingSC = false;
+    // Per thread: a global flag made other threads' D3D12 swapchains look like Vulkan ones and skipped wrapping
+    inline static thread_local bool vulkanCreatingSC = false;
     // ILION dev.53: the Vulkan bridge (VkwDx12SC) is creating its D3D12 FG swapchain: XeFG's own chain gets this many
     // back buffers (0 = untouched), see DxgiFactoryHooks::CreateSwapChainForHwnd
     UINT vkwDx12FGBuffers = 0;
@@ -536,10 +542,10 @@ class State
     VkDevice currentVkDevice = nullptr;
     DXGI_SWAP_CHAIN_DESC currentSwapchainDesc {};
 
-    // The FG output of whichever API the game uses
+    // The FG output of whichever API the game uses, the DX12 one stays after a game switched to Vulkan
     IFGFeature* CurrentFG() const
     {
-        if (currentFG != nullptr)
+        if (currentFG != nullptr && (currentVkFG == nullptr || !currentVkFG->HasSwapchain()))
             return currentFG;
 
         return currentVkFG;
@@ -705,6 +711,20 @@ class State
 
     inline static bool _serveOriginal = false;
     inline static UINT _serveOwner = 0;
+
+    // Publish only after construction completes. Keep the original static object's CRT-managed lifetime, including
+    // destruction on DLL unload.
+    inline static constinit std::atomic<State*> _instance { nullptr };
+    static_assert(std::atomic<State*>::is_always_lock_free);
+
+    // Retain lazy initialization for pre-DllMain callers, but keep the TLS guard out of Instance() even when building
+    // with link-time optimization.
+    static __declspec(noinline) State& InitializeInstance()
+    {
+        static State instance;
+        _instance.store(&instance, std::memory_order_release);
+        return instance;
+    }
 
     State() = default;
 };

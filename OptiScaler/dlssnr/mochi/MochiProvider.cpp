@@ -1,10 +1,11 @@
 // ILION 1.5.2: Mochizuki Neural Rendering as an NR provider. See MochiProvider.h.
-// The status page layout below mirrors nr::control::Shared (windows/src/core/nr_control_shared.hpp, v0.1.0-hotfix,
-// kVersion 19) of mochizuki0323's DLSSNR-AMD, MIT licence, Copyright (c) 2026 mochizuki0323.
+// The status page layout below mirrors nr::control::Shared (windows/src/core/nr_control_shared.hpp, v0.1.0-hotfix
+// kVersion 19 and v0.1.1-alpha-hotfix kVersion 20) of mochizuki0323's DLSSNR-AMD, MIT licence, Copyright (c) 2026 mochizuki0323.
 #include "pch.h"
 #include "MochiProvider.h"
 #include <Config.h>
 #include <Util.h>
+#include <State.h>
 #include <resource.h>
 #include <atomic>
 #include <chrono>
@@ -21,9 +22,12 @@ namespace DlssNr::Mochi
 namespace
 {
 constexpr uint32_t kMagic = 0x4C4F5243u; // "CROL"
-constexpr uint32_t kVersion = 19;
+// 19: v0.1.0-hotfix. 20: v0.1.1-alpha-hotfix, which only appends fields (Anti-Latency, frame pacing, build) after the
+// video memory counters: the prefix read below is the same in both
+constexpr uint32_t kVersionMin = 19, kVersionMax = 20;
+constexpr bool KnownVersion(uint32_t v) { return v >= kVersionMin && v <= kVersionMax; }
 
-// nr::control::Shared and LayerStatus as laid out in v0.1.0-hotfix (kVersion 19): every field, so the offsets of the
+// nr::control::Shared and LayerStatus as laid out in v0.1.0-hotfix (kVersion 19), a prefix of kVersion 20: every field, so the offsets of the
 // layer rows and the video memory counters are the plugin's own
 constexpr uint32_t kPanelLines = 10, kMaxLayers = 8, kNetworkChoices = 9, kNoNet = kNetworkChoices, kVramKinds = 7;
 struct LayerStatus
@@ -105,7 +109,7 @@ std::atomic<uint64_t> g_evaluates { 0 }, g_presents { 0 };
 struct RateWindow
 {
     ULONGLONG at = 0;
-    uint64_t evaluates = 0, presents = 0;
+    uint64_t evaluates = 0, presents = 0, fgFrames = 0;
     float baseFps = 0, presentedFps = 0;
 };
 RateWindow g_rates;
@@ -245,9 +249,9 @@ bool IsPage(const void* p)
     if (!cachedOk)
         return false;
     const auto* s = (const SharedPrefix*) p;
-    if (s->magic == kMagic && s->version != kVersion && s->version > 0 && s->version < 1000)
+    if (s->magic == kMagic && !KnownVersion(s->version) && s->version > 0 && s->version < 1000)
         g_foreignVersion = s->version; // the plugin's page, of a layout ILION does not know: never read
-    return s->magic == kMagic && s->version == kVersion;
+    return s->magic == kMagic && KnownVersion(s->version);
 }
 
 // The page: a static object in the plugin's writable sections, or a pointer to one held there
@@ -279,9 +283,9 @@ const SharedPrefix* FindPage(HMODULE mod)
                 for (unsigned char* q = (unsigned char*) (((uintptr_t) p + 7) & ~(uintptr_t) 7); q + 8 <= regionEnd; q += 8)
                 {
                     const auto* w = (const uint32_t*) q;
-                    if (q + sizeof(SharedPrefix) <= regionEnd && w[0] == kMagic && w[1] == kVersion)
+                    if (q + sizeof(SharedPrefix) <= regionEnd && w[0] == kMagic && KnownVersion(w[1]))
                         return (const SharedPrefix*) w;
-                    if (q + 8 <= regionEnd && w[0] == kMagic && w[1] != kVersion && w[1] > 0 && w[1] < 1000)
+                    if (q + 8 <= regionEnd && w[0] == kMagic && !KnownVersion(w[1]) && w[1] > 0 && w[1] < 1000)
                         g_foreignVersion = w[1];
                     const void* target = *(void* const*) q;
                     if (target && ((uintptr_t) target & 7) == 0 && (uintptr_t) target > 0x10000 && IsPage(target))
@@ -696,8 +700,8 @@ std::optional<std::filesystem::path> PrepareBeforeLoad()
         }
     }
     // Forced by ILION: everything of the plugin's own UI off (its menu, its on-screen display, its sounds, every hotkey),
-    // the Vulkan bridge (the D3D12 passthrough draws nothing on RDNA3 in our tests), no frame reuse (crash/hang in our
-    // tests), one layer of wilsjo2 processing, the plugin's log kept between sessions
+    // the Vulkan bridge (the D3D12 passthrough draws nothing on RDNA3 in our tests), frame reuse off at every start
+    // (0.1.0's Bidirectional crashed/hung in our tests; 0.1.1's Unidirectional is offered in the panel), one layer of wilsjo2 processing, the plugin's log kept between sessions
     // [DlssNr] MochiLab may hold, for isolating a crash only: "osd" (keep the plugin's OSD at its default), "keys"
     // (its F5/F6/Ctrl+F10/Ctrl+F11 hotkeys at their defaults), "menukey" (End). Normal use: everything silenced
     {
@@ -728,7 +732,12 @@ std::optional<std::filesystem::path> PrepareBeforeLoad()
                 (g_labReuse ? "Frame Reuse ACTIVADO (en Present) " : "") + "- solo para la prueba aislada");
     IniSet("D3D12Passthrough", "Enabled", g_labD3d12 ? "1" : "0");
     IniSet("Layer1", "Processing", "wilsjo2");
+    // Frame reuse starts off in every session (a crash or hang with it on must not come back at the next start); the
+    // panel turns it on for the session. The laboratory mode keeps its own Bidirectional test at Present
     IniSet("Layer1", "FrameReuse", g_labReuse ? "1" : "0");
+    IniSet("Layer1", "FrameReuseMode", g_labReuse ? "0" : "2");
+    // 0.1.1: Mochizuki's own Anti-Latency does what ILION's Low Latency (LatencyFleX 2, Anti-Lag 2) already does: off
+    IniSet("AntiLatency", "Enabled", "0");
     IniSet("Log", "ClearOnStart", "0");
     // The Optimized networks at Quality (the only level RDNA3 runs)
     IniSet("CC_SMALL_FP8_OPTIMIZED", "Layers", "0");
@@ -756,14 +765,66 @@ std::optional<std::filesystem::path> PrepareBeforeLoad()
     LogLine("ajustes: modelo=" + std::string(kModels[s.model].ini) + " posicion=" +
             (s.placement == 1 ? "antes del escalado" : s.placement == 2 ? "Present" : "despues del escalado") +
             " escala=" + F(s.workingScale) + " intensidad=" + F(s.intensity) + " NR=" + (s.enabled ? "on" : "off") +
-            " | ruta forzada: puente Vulkan; frame reuse off");
+            " | ruta forzada: puente Vulkan; reutilizacion de cuadros off al iniciar; Anti-Latency de Mochizuki off");
     std::atexit([] { LogLine("==== FIN DE SESION (cierre limpio)"); });
     return folder / L"dlssnr-amd.asi";
+}
+
+// The plugin's C++ runtime can fault in its last cleanup (std::cerr's flush, in its static destructors) once the game has
+// already called ExitProcess; its author knows it and stops its own watch before. The game takes it for a crash of its own.
+// Only that case is handled: an access violation inside the plugin with the process already exiting. The exit is finished
+// there, as the game asked for
+static std::uintptr_t g_moduleEnd = 0;
+static wchar_t g_exitLog[MAX_PATH] {};
+
+static LONG CALLBACK ExitFaultHandler(EXCEPTION_POINTERS* info)
+{
+    using PFN_InProgress = BOOLEAN(NTAPI*)();
+    using PFN_NtTerminate = LONG(NTAPI*)(HANDLE, LONG);
+    static const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    static const auto inProgress = (PFN_InProgress) GetProcAddress(ntdll, "RtlDllShutdownInProgress");
+    static const auto terminate = (PFN_NtTerminate) GetProcAddress(ntdll, "NtTerminateProcess");
+
+    if (info->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || inProgress == nullptr ||
+        terminate == nullptr || !inProgress())
+        return EXCEPTION_CONTINUE_SEARCH;
+
+    const auto at = (std::uintptr_t) info->ExceptionRecord->ExceptionAddress;
+    if (at < (std::uintptr_t) g_module.load() || at >= g_moduleEnd)
+        return EXCEPTION_CONTINUE_SEARCH;
+
+    // Written without the log's lock: a thread that the exit ended may have kept it
+    const auto file = CreateFileW(g_exitLog, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char line[256];
+        const int n = snprintf(line, sizeof line,
+                               "[%04d-%02d-%02d %02d:%02d:%02d] ==== FIN DE SESION (cierre limpio; fallo conocido de la "
+                               "limpieza final de Mochizuki evitado, +%llX)\r\n",
+                               t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+                               (unsigned long long) (at - (std::uintptr_t) g_module.load()));
+        DWORD written = 0;
+        WriteFile(file, line, (DWORD) n, &written, nullptr);
+        CloseHandle(file);
+    }
+    terminate(GetCurrentProcess(), 0);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 void NoteLoaded(void* module)
 {
     g_module = module;
+    if (module != nullptr && g_moduleEnd == 0)
+    {
+        const auto base = (std::uintptr_t) module;
+        const auto nt = (const IMAGE_NT_HEADERS*) (base + ((const IMAGE_DOS_HEADER*) module)->e_lfanew);
+        g_moduleEnd = base + nt->OptionalHeader.SizeOfImage;
+        wcsncpy_s(g_exitLog, g_logPath.c_str(), _TRUNCATE);
+        AddVectoredExceptionHandler(1, ExitFaultHandler);
+    }
     LogLine(module ? "dlssnr-amd.asi cargado por ILION" : "ERROR: dlssnr-amd.asi no se pudo cargar");
 }
 
@@ -797,6 +858,10 @@ Settings Read()
     s.spatialWork = IniFloat("Layer1", "SpatialWorkX", 90.0f);
     const std::string residency = IniGet("Network", "Residency", "offload");
     s.residency = residency == "auto" ? 0 : residency == "resident" ? 1 : residency == "minimal" ? 3 : 2;
+    // Frame reuse (0.1.1): ILION offers its Unidirectional modes only (no picture delay); Bidirectional reads as off
+    const int mode = IniInt("Layer1", "FrameReuseMode", 2);
+    s.reuse = !IniBool("Layer1", "FrameReuse", false) ? 0 : mode == 2 ? 1 : mode == 1 ? 2 : 0;
+    s.reuseFrames = std::clamp(IniInt("Layer1", "FrameReuseFrames", 1), 1, 7);
     return s;
 }
 
@@ -806,10 +871,11 @@ void Write(const Settings& s)
         char d[512];
         std::snprintf(d, sizeof d,
                       "NR=%s modelo=%s posicion=%s escala=%.2f pasadas=%d estilo=%d intensidad=%.2f compresion=%s(%.0f/%.0f) "
-                      "residencia=%d",
+                      "residencia=%d reutilizacion=%d(%d)",
                       s.enabled ? "on" : "off", kModels[s.model].ini,
                       s.placement == 0 ? "despues" : s.placement == 2 ? "present" : "antes", s.workingScale, s.passes,
-                      s.style, s.intensity, s.spatial ? "si" : "no", s.spatialCenter, s.spatialWork, s.residency);
+                      s.style, s.intensity, s.spatial ? "si" : "no", s.spatialCenter, s.spatialWork, s.residency, s.reuse,
+                      s.reuseFrames);
         if (g_lastWritten != d)
         {
             if (!g_lastWritten.empty())
@@ -844,7 +910,14 @@ void Write(const Settings& s)
     IniSet("Layer1", "SpatialCenterY", F(s.spatialCenter));
     IniSet("Layer1", "SpatialWorkX", F(s.spatialWork));
     IniSet("Layer1", "SpatialWorkY", F(s.spatialWork));
-    IniSet("Layer1", "FrameReuse", g_labReuse ? "1" : "0");
+    if (g_labReuse)
+        IniSet("Layer1", "FrameReuse", "1");
+    else
+    {
+        IniSet("Layer1", "FrameReuse", s.reuse != 0 ? "1" : "0");
+        IniSet("Layer1", "FrameReuseMode", s.reuse == 2 ? "1" : "2"); // 1 Unidirectional split, 2 Unidirectional whole
+        IniSet("Layer1", "FrameReuseFrames", std::to_string(std::clamp(s.reuseFrames, 1, 7)));
+    }
     const char* residency[] = { "auto", "resident", "offload", "minimal" };
     IniSet("Network", "Residency", residency[std::clamp(s.residency, 0, 3)]);
 }
@@ -929,13 +1002,13 @@ Status PollRaw()
         g_lastScan = GetTickCount64();
         g_page = FindPageGuarded(mod);
         if (g_page)
-            LogLine("pagina de estado de Mochizuki encontrada (formato 19)");
+            LogLine("pagina de estado de Mochizuki encontrada (formato " + std::to_string(g_page->version) + ")");
         else if (g_pageFault)
             LogLine("AVISO: fallo al buscar la pagina de estado; lectura desactivada en esta sesion (Mochizuki sigue funcionando)");
     }
     if (!g_page)
     {
-        out.statusMode = g_foreignVersion ? "formato " + std::to_string(g_foreignVersion) + " no compatible (ILION conoce el 19)"
+        out.statusMode = g_foreignVersion ? "formato " + std::to_string(g_foreignVersion) + " no compatible (ILION conoce el 19 y el 20)"
                                           : "buscando";
         return out;
     }
@@ -948,7 +1021,7 @@ Status PollRaw()
         out.statusMode = "error de lectura: desactivada en esta sesion";
         return out;
     }
-    if (s.magic != kMagic || s.version != kVersion)
+    if (s.magic != kMagic || !KnownVersion(s.version))
     {
         g_page = nullptr; // gone or replaced: searched again
         out.statusMode = "buscando";
@@ -995,6 +1068,14 @@ Status PollRaw()
         char note[193] {};
         std::memcpy(note, l.note, sizeof l.note);
         out.note = note;
+        if (fresh && l.reuse)
+        {
+            char reuse[161] {};
+            std::memcpy(reuse, l.reuse_note, sizeof l.reuse_note);
+            out.reuseNote = reuse;
+            if (l.reuse == 1 && l.reuse_share >= 0.0f)
+                out.reuseShare = std::min(l.reuse_share, 1.0f);
+        }
         break;
     }
     if (s.vram_known)
@@ -1019,21 +1100,27 @@ Rates RatesNow()
     {
         std::lock_guard lock(g_ratesMutex);
         const auto now = GetTickCount64();
-        const uint64_t ev = g_evaluates.load(), pr = g_presents.load();
+        const uint64_t ev = g_evaluates.load(), pr = g_presents.load(), fg = State::Instance().dlssgFgEvaluations;
         if (g_rates.at == 0)
         {
             g_rates.at = now;
             g_rates.evaluates = ev;
             g_rates.presents = pr;
+            g_rates.fgFrames = fg;
         }
         else if (now - g_rates.at >= 1000)
         {
             const float s = (now - g_rates.at) / 1000.0f;
-            g_rates.baseFps = (ev - g_rates.evaluates) / s;
             g_rates.presentedFps = (pr - g_rates.presents) / s;
+            // With Ray Reconstruction OpenRR takes the game's evaluate and ILION's upscaler sees none: the game's frames
+            // are then the real frames of its DLSSG or, without frame generation, its presents
+            g_rates.baseFps = ev != g_rates.evaluates  ? (ev - g_rates.evaluates) / s
+                              : fg > g_rates.fgFrames ? (fg - g_rates.fgFrames) / s
+                                                      : g_rates.presentedFps;
             g_rates.at = now;
             g_rates.evaluates = ev;
             g_rates.presents = pr;
+            g_rates.fgFrames = fg;
         }
         r.baseFps = g_rates.baseFps;
         r.presentedFps = g_rates.presentedFps;
@@ -1053,9 +1140,10 @@ void Tick()
     if (now - g_lastLog < 1000)
         return;
     const auto st = Poll();
-    // Network runs a second: the plugin runs its network once per upscaler evaluate on which the layer ran (no frame
-    // reuse, no cadence option in this setup), times its passes - derived from ILION's own evaluate count
-    const float nrPerSec = st.valid && st.layerState == 1 ? rates.baseFps * (float) std::max(1u, st.passes) : 0.0f;
+    // Network runs a second: once per game frame on which the layer ran (with frame reuse, the share of them the plugin
+    // measured), times its passes - derived from ILION's own frame count
+    const float nrPerSec =
+        st.valid && st.layerState == 1 ? rates.baseFps * st.reuseShare * (float) std::max(1u, st.passes) : 0.0f;
     char line[768];
     if (!st.valid)
         std::snprintf(line, sizeof line, "estado: pagina de Mochizuki %s | fps_base(medido)=%.0f present_juego(medido)=%.0f ram=%uMiB",

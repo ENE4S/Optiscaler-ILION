@@ -1566,6 +1566,8 @@ inline constexpr Translation kSpanish[] = {
 
     // Bottom bar
     { "Open Wiki", "Abrir Wiki" },
+    { "Haven't seen TOCHKA?", "¿No has visto TOCHKA?" },
+    { "Opens canaldeene.com in your default browser", "Abre canaldeene.com en tu navegador predeterminado" },
     { "Save Settings", "Guardar ajustes" },
     { "Close", "Cerrar" },
     { "Click to open the OptiScaler Wiki page\nin your default browser\n\n"
@@ -1635,7 +1637,6 @@ inline constexpr Translation kSpanish[] = {
       "Veredicto: SIN DATOS (ningún dispatch de escalado en el último segundo)" },
     { "Executing DLL: %s", "DLL que ejecuta: %s" },
     { "Context created by: %s", "Contexto creado por: %s" },
-    { "unknown", "desconocido" },
     { "the same dll", "la misma dll" },
     { "A DIFFERENT DLL", "OTRA DLL DISTINTA" },
     { "Compute dispatches: %u by this dll, %u by others", "Dispatch de cómputo: %u de esta dll, %u de otros" },
@@ -1657,7 +1658,6 @@ inline constexpr Translation kSpanish[] = {
     { "magenta (Lite)", "magenta (Lite)" },
     { "white (other dll)", "blanco (otra dll)" },
     { "yellow, top only (not verified)", "amarillo, solo arriba (no verificado)" },
-    { "none", "ninguno" },
     { "written to the upscaler output", "escrito en la salida del escalador" },
     { "skipped, dispatch failed", "omitido, el dispatch falló" },
     { "skipped, no command list or output", "omitido, sin lista de comandos o sin salida" },
@@ -2559,6 +2559,10 @@ inline constexpr Translation kSpanish[] = {
     { "Game's", "Del juego" },
     { "Game's present mode: %s", "Modo de presentación del juego: %s" },
     { "Overrides the game's Vulkan present mode, the game recreates its swapchain to apply it.\n\nImmediate: no V-Sync, tears.\nMailbox: no tearing, newest frame replaces the queued one.\nFIFO: V-Sync.\nFIFO Relaxed: V-Sync, tears when below the refresh rate.\nFIFO Latest Ready: V-Sync, shows the newest ready frame at each refresh.\n\nMailbox and FIFO Latest Ready can drop generated frames above the refresh rate.\nOnly modes the display supports are listed.", "Sustituye el modo de presentación Vulkan del juego; el juego vuelve a crear su swapchain para aplicarlo.\n\nImmediate: sin V-Sync, con tearing.\nMailbox: sin tearing, el fotograma más nuevo sustituye al de la cola.\nFIFO: V-Sync.\nFIFO Relaxed: V-Sync, con tearing por debajo de la frecuencia.\nFIFO Latest Ready: V-Sync, muestra el último fotograma listo en cada refresco.\n\nMailbox y FIFO Latest Ready pueden descartar fotogramas generados por encima de la frecuencia.\nSolo aparecen los modos que admite la pantalla." },
+    { "Natural D10 (default): Natural sharpening.\nB50-E1: Natural, blended with a model taught by DLSS M, fewer dark outlines.\nCrisp D10 p50: Stronger.\nGT-16-Rich: Recovers more fine detail and texture, try 0.32 sharpness.", "Natural D10 (por defecto): nitidez natural.\nB50-E1: natural, mezclado con un modelo entrenado con DLSS M; menos contornos oscuros.\nCrisp D10 p50: más intenso.\nGT-16-Rich: recupera más detalle fino y textura; prueba con una nitidez de 0.32." }, // ILION 1.5.4
+    { "Copy##PresentMode", "Copia##PresentMode" }, // ILION 1.5.4
+    { "Copy: %u images shown, %u used by the game", "Copia: %u imágenes en pantalla, %u en el juego" }, // ILION 1.5.4
+    { "This mode's swapchain has more images than the game can take. The game renders to its own\nones and each frame is copied when presented. Has a small performance impact.", "El swapchain de este modo tiene más imágenes de las que admite el juego. El juego dibuja en las\nsuyas y cada fotograma se copia al presentarse. Afecta un poco al rendimiento." }, // ILION 1.5.4
     { "FSR (AMD SDK dll, uses the driver's FSR 4)", "FSR (dll del SDK de AMD, usa el FSR 4 del driver)" },
     { "Driver / RenderQueue / GpuRender: not measurable without the driver's latency reports", "Driver / RenderQueue / GpuRender: no medibles sin los informes de latencia del driver" },
     { "Driver / Queue / GPU", "Driver / Cola / GPU" },

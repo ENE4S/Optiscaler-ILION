@@ -159,6 +159,58 @@ static ImVec2 Measure(ImFont* f, float size, const char* t)
     return ImVec2(px.x / S, px.y / S);
 }
 
+// ILION 1.5.5: TOCHKA's logo and a link to canaldeene.com, centred between two edges of the top strip (units of the
+// prototype). Without room for the sentence, smaller letters, then the
+// name alone, then the logo alone; the tooltip says the rest. Returns its left edge.
+// Reads the mouse over its own rectangle, as the SPUTNIK key: the notices area lies over this part of the strip
+static float TochkaLink(float left, float right, float midY, float side, float size, const ImVec4& colour, const ImVec4& hoverColour)
+{
+    const char* full = Tr("Haven't seen TOCHKA?");
+    const char* text = full;
+    const auto fits = [&]() { return right - left >= side + 8 + Measure(fUi, size, text).x; };
+    if (!fits())
+        size -= 2.f;
+    if (!fits())
+    {
+        text = "TOCHKA";
+        size += 2.f;
+    }
+    const ImVec2 t = Measure(fUi, size, text);
+    const bool sentence = fits();
+    const float width = sentence ? side + 8 + t.x : side;
+    if (right - left < width)
+        return right;
+
+    const ImVec2 a(left + (right - left - width) * 0.5f, midY - side * 0.5f), b(a.x + width, a.y + side);
+    const ImRect box(P(a), P(b));
+    const bool hov = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                     box.Contains(ImGui::GetIO().MousePos) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+
+    IlionTochka::DrawLogo(ImGui::GetWindowDrawList(), P(a), P(a.x + side, b.y), hov ? 1.0f : 0.92f);
+    if (sentence)
+    {
+        const ImVec2 tp(a.x + side + 8, midY - t.y * 0.5f);
+        Text(fUi, size, tp, hov ? hoverColour : colour, text);
+        if (hov)
+            ImGui::GetWindowDrawList()->AddLine(P(tp.x, tp.y + t.y), P(tp.x + t.x, tp.y + t.y), Col(hoverColour), 1.f);
+    }
+    if (hov)
+    {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::PushFont(fUi, U(16.f));
+        if (sentence && text == full)
+            ImGui::SetTooltip("%s", Tr("Opens canaldeene.com in your default browser"));
+        else
+            ImGui::SetTooltip("%s\n%s", full, Tr("Opens canaldeene.com in your default browser"));
+        ImGui::PopFont();
+        // Pressed and released on it without dragging: moving the window from here doesn't open the page
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && box.Contains(ImGui::GetIO().MouseClickedPos[0]) &&
+            !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left))
+            ImGui::GetPlatformIO().Platform_OpenInShellFn(ImGui::GetCurrentContext(), IlionTochka::kUrl);
+    }
+    return a.x;
+}
+
 // ILION v1.4.1: the driver of the primary GPU as its maker numbers it, read once from its display class key (read only):
 // AMD's Adrenalin version (RadeonSoftwareVersion), NVIDIA's from DriverVersion (32.0.15.8157 -> 581.57), Intel's
 // DriverVersion as it is. Empty when it can't be read
@@ -2390,6 +2442,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         };
         if (barKey("##SputnikClose", "X", SW - 56, Tr("Close")))
             CloseMainMenu(io);
+        TochkaLink(22 + Measure(fBrand, 34.f, "ILION - SPUTNIK").x + 20, SW - 212, 29, 36, 19.f, sand, ImVec4(1.f, 1.f, 1.f, 1.f)); // ILION 1.5.5
 
         // Performance bar: only what ILION measures; "--" when there is no measurement
         {
@@ -2668,8 +2721,10 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 facts.push_back({ { std::string(Lx("Driver ", "Driver ", "Driver ", "Драйвер ")), pal::Text2 }, { gpuHeader.driver, pal::Text } });
             const float factsRight = CW - 16 - fw - 20;
             const float versionEnd = 16 + brandW + 10 + Measure(fUi, 13.f, (std::string("v") + BuildInfo::IlionVersion()).c_str()).x;
+            float factsLeft = factsRight;
             if (!facts.empty() && HeaderFacts(fUi, 15.f, factsRight, 20, 19, 39, facts, false) > versionEnd + 20)
-                HeaderFacts(fUi, 15.f, factsRight, 20, 19, 39, facts, true);
+                factsLeft = HeaderFacts(fUi, 15.f, factsRight, 20, 19, 39, facts, true);
+            TochkaLink(versionEnd + 8, factsLeft - 8, 29, 30, 15.f, pal::Yellow, pal::Text); // ILION 1.5.5
 
             At(CW - 16 - fw, 9);
             if (Button("##CompactToFull", toFull, ImVec2(fw, 40), false, pal::Green, 15.f))
@@ -3395,10 +3450,16 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             }
         }
 
+        // ILION 1.5.5: TOCHKA, in the middle of the free part of the strip; at its right end while there are notices
+        const float stripLeft = 20 + side + brandW + 22 + Measure(fUi, 16.f, (std::string("v") + BuildInfo::IlionVersion()).c_str()).x + 20;
+        const float stripRight = x1 - 240 - 16 - (Measure(fBrand, 13.f, "SPUTNIK").x + 18) - 20;
+        const bool notices = state.nvngxIniDetected || (ctx.versionStatus.completed && ctx.versionStatus.updateAvailable && !ctx.versionStatus.latestTag.empty());
+        const float tochkaX = TochkaLink(notices ? stripRight - 250 : stripLeft, stripRight, 38, 40, 19.f, pal::Yellow, pal::Text);
+
         // Update and config notices of the classic header, in the free part of the strip
         PushContentStyle();
         ImGui::PushFont(fUi, U(15.f));
-        if (BeginArea("##ShellNotices", ImVec2(x0 + 360, 6), ImVec2(x1 - 250, 74)))
+        if (BeginArea("##ShellNotices", ImVec2(x0 + 360, 6), ImVec2(notices ? tochkaX - 12 : x1 - 250, 74)))
             RenderMainMenuHeaderMessages(ctx);
         ImGui::EndChild();
 

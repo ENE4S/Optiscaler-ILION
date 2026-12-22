@@ -3,6 +3,7 @@
 #include <with_dx12/vk_xefg_diagnostics.h>
 
 #include "Streamline_Hooks.h"
+#include "Vulkan_Hooks.h"
 
 #include <Util.h>
 #include <Config.h>
@@ -822,6 +823,59 @@ sl::Result StreamlineHooks::hkslSetD3DDevice(void* d3dDevice)
     LOG_FUNC();
     auto result = o_slSetD3DDevice(d3dDevice);
     return result;
+}
+
+bool StreamlineHooks::nvngxUpgrade()
+{
+    if (State::Instance().activeFgInput != FGInput::NvngxFG)
+        return false;
+
+    const auto& option = Config::Instance()->NvngxFGUpgradeSwapchain;
+    if (option.has_value())
+        return option.value();
+
+    return static_cast<bool>(State::Instance().gameQuirks & GameQuirk::NvngxSwapchainUpgrade);
+}
+
+// Nothing calls the detour, Detours just needs one. What matters is the trampoline it leaves in o_slUpgradeInterface,
+// it goes around the hooks that other plugins put on slUpgradeInterface after Opti
+static decltype(&slUpgradeInterface) o_slUpgradeInterface = nullptr;
+static std::mutex slUpgradeMutex;
+
+static sl::Result hkslUpgradeInterface(void** baseInterface) { return o_slUpgradeInterface(baseInterface); }
+
+IDXGIFactory2* StreamlineHooks::upgradeFactory(IDXGIFactory* factory)
+{
+    if (factory == nullptr)
+        return nullptr;
+
+    // The reference is moved into the proxy and replaced in place, so give it one of its own
+    factory->AddRef();
+    void* object = factory;
+    sl::Result result {};
+    {
+        std::scoped_lock lock(slUpgradeMutex);
+        if (o_slUpgradeInterface == nullptr)
+        {
+            factory->Release();
+            return nullptr;
+        }
+
+        result = o_slUpgradeInterface(&object);
+    }
+
+    if (result != sl::Result::eOk || object == nullptr || object == factory)
+    {
+        LOG_WARN("Nvngx FG: slUpgradeInterface on the factory: {}", magic_enum::enum_name(result));
+        factory->Release();
+        return nullptr;
+    }
+
+    IDXGIFactory2* proxy = nullptr;
+    const auto hr = static_cast<IUnknown*>(object)->QueryInterface(IID_PPV_ARGS(&proxy));
+    static_cast<IUnknown*>(object)->Release();
+
+    return SUCCEEDED(hr) ? proxy : nullptr;
 }
 
 void StreamlineHooks::streamlineLogCallback_sl1(sl1::LogType type, const char* msg)
@@ -2258,6 +2312,16 @@ void StreamlineHooks::hkcommon_slSetParameters_sl1(void* params)
         o_common_slSetParameters_sl1(params);
 }
 
+// Streamline's vkQueuePresentKHR returns the result of this one instead of the present's, the game would never see that
+// its swapchain has to be recreated
+VkResult StreamlineHooks::hkcommon_slHookVkAfterPresent()
+{
+    const auto result = o_common_slHookVkAfterPresent != nullptr ? o_common_slHookVkAfterPresent() : VK_SUCCESS;
+    const auto request = VulkanHooks::TakeRecreateRequest();
+
+    return result == VK_SUCCESS ? request : result;
+}
+
 void* StreamlineHooks::hkcommon_slGetPluginFunction(PFN_slGetPluginFunction original, const char* functionName,
                                                     void* caller)
 {
@@ -2274,6 +2338,12 @@ void* StreamlineHooks::hkcommon_slGetPluginFunction(PFN_slGetPluginFunction orig
     {
         o_common_slSetParameters_sl1 = (PFN_slSetParameters_sl1) original(functionName);
         return &hkcommon_slSetParameters_sl1;
+    }
+
+    if (strcmp(functionName, "slHookVkAfterPresent") == 0)
+    {
+        o_common_slHookVkAfterPresent = (PFN_slHookVkAfterPresent) original(functionName);
+        return o_common_slHookVkAfterPresent != nullptr ? (void*) &hkcommon_slHookVkAfterPresent : nullptr;
     }
 
     return original(functionName);
@@ -2357,6 +2427,9 @@ void StreamlineHooks::unhookInterposer()
     if (o_slSetConstants)
         DetourDetach(&(PVOID&) o_slSetConstants, hkslSetConstants);
 
+    if (o_slUpgradeInterface)
+        DetourDetach(&(PVOID&) o_slUpgradeInterface, hkslUpgradeInterface);
+
     if (o_slEvaluateFeature)
         DetourDetach(&(PVOID&) o_slEvaluateFeature, hkslEvaluateFeature);
 
@@ -2393,6 +2466,10 @@ void StreamlineHooks::unhookInterposer()
         o_slSetTagForFrame = nullptr;
         o_slEvaluateFeature = nullptr;
         o_slSetConstants = nullptr;
+        {
+            std::scoped_lock lock(slUpgradeMutex);
+            o_slUpgradeInterface = nullptr;
+        }
         o_slSetTag_sl1 = nullptr;
         o_slSetConstants_interposer_sl1 = nullptr;
         o_slEvaluateFeature_sl1 = nullptr;
@@ -2418,6 +2495,10 @@ void StreamlineHooks::forgetInterposer()
     o_slEvaluateFeature_sl1 = nullptr;
     o_slGetNativeInterface = nullptr;
     o_slSetD3DDevice = nullptr;
+    {
+        std::scoped_lock lock(slUpgradeMutex);
+        o_slUpgradeInterface = nullptr;
+    }
     o_slGetNewFrameToken = nullptr;
     o_slIsFeatureSupported = nullptr;
     o_slIsFeatureLoaded = nullptr;
@@ -2501,6 +2582,12 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
                 KernelBaseProxy::GetProcAddress_()(slInterposer, "slGetNativeInterface"));
             o_slSetD3DDevice = reinterpret_cast<decltype(&slSetD3DDevice)>(
                 KernelBaseProxy::GetProcAddress_()(slInterposer, "slSetD3DDevice"));
+            if (nvngxUpgrade())
+            {
+                std::scoped_lock lock(slUpgradeMutex);
+                o_slUpgradeInterface = reinterpret_cast<decltype(&slUpgradeInterface)>(
+                    KernelBaseProxy::GetProcAddress_()(slInterposer, "slUpgradeInterface"));
+            }
             o_slGetNewFrameToken = reinterpret_cast<decltype(&slGetNewFrameToken)>(
                 KernelBaseProxy::GetProcAddress_()(slInterposer, "slGetNewFrameToken")); // Not hooked
 
@@ -2549,6 +2636,9 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
                         DetourAttach(&(PVOID&) o_slSetConstants, hkslSetConstants);
                 }
 
+                if (o_slUpgradeInterface != nullptr)
+                    DetourAttach(&(PVOID&) o_slUpgradeInterface, hkslUpgradeInterface);
+
                 if (State::Instance().activeFgInput == FGInput::DLSSG)
                 {
                     if (o_slIsFeatureSupported != nullptr)
@@ -2594,6 +2684,10 @@ void StreamlineHooks::hookInterposer(HMODULE slInterposer)
                     o_slSetConstants = nullptr;
                     o_slGetNativeInterface = nullptr;
                     o_slSetD3DDevice = nullptr;
+                    {
+                        std::scoped_lock lock(slUpgradeMutex);
+                        o_slUpgradeInterface = nullptr;
+                    }
                     o_slIsFeatureSupported = nullptr;
                     o_slIsFeatureLoaded = nullptr;
                     o_slGetFeatureRequirements = nullptr;
@@ -2858,6 +2952,7 @@ void StreamlineHooks::clearPluginPointersInRange(uintptr_t base, size_t size)
     clear(systemCaps, "systemCaps");
     clear(systemCapsSl15, "systemCapsSl15");
     clear(o_common_slSetParameters_sl1, "o_common_slSetParameters_sl1");
+    clear(o_common_slHookVkAfterPresent, "o_common_slHookVkAfterPresent");
 }
 
 // Caller holds pluginMutex(plugin)

@@ -455,7 +455,7 @@ class Config
     CustomOptional<int> BabaNeuralDebugView { 0 };         // 0 = normal, 1 = sharpening map, 2 = residual map
 
     // OptiSharpen
-    // 0 = Natural D10, 1 = B50-E1, 2 = Crisp D10 p50 (fp32 on Dx11, fp16 packed on Dx12 / Vulkan)
+    // 0 = Natural D10, 1 = B50-E1, 2 = Crisp D10 p50, 3 = GT-16-Rich (fp32 on Dx11, fp16 packed on Dx12 / Vulkan)
     CustomOptional<int> OptiSharpenModel { 0 };
     CustomOptional<int> OptiSharpenDebugView { 0 }; // 0 = normal, 1 = sharpening map, 2 = change magnitude
 
@@ -930,6 +930,8 @@ class Config
     // https://github.com/artur-graniszewski/dlss-enabler-main/blob/a92464d468eb0d91ae17befa66c6bf6229f20b9f/Utils/DlssgProxy.cpp#L1033
     CustomOptional<uint32_t> NvngxFGDispatchFlags { 0x10000000 }; // IGNORE_UI_TEXTURE
     CustomOptional<bool> NvngxFGShowDebug { false };
+    // Create the game's DX12 swapchain through Streamline when using FGInput=NvngxFG, auto = per-game quirk
+    CustomOptional<bool, NoDefault> NvngxFGUpgradeSwapchain;
 
     // fakenvapi
     CustomOptional<bool, SoftDefault> UseFakenvapi { true };

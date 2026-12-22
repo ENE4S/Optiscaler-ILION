@@ -1,4 +1,5 @@
 #pragma once
+#include <vector>
 // ILION experiment: what the external d4r DLSS backend is really doing, from evidence only.
 //
 // Nothing here talks to d4r or changes it. The sources are:
@@ -353,14 +354,14 @@ class LogReader
                     seek.QuadPart = LONGLONG(offset_);
                     if (SetFilePointerEx(file, seek, nullptr, FILE_BEGIN))
                     {
-                        char buffer[65536];
+                        std::vector<char> buffer(65536);   // ILION 1.5.4: on the heap, not 64 KB of stack
                         // Bounded work per poll: the rest is read at the next one
                         for (int chunk = 0; chunk < 64; ++chunk)
                         {
                             DWORD got = 0;
-                            if (!ReadFile(file, buffer, sizeof buffer, &got, nullptr) || got == 0)
+                            if (!ReadFile(file, buffer.data(), DWORD(buffer.size()), &got, nullptr) || got == 0)
                                 break;
-                            feeder_.Feed(buffer, got, evidence_);
+                            feeder_.Feed(buffer.data(), got, evidence_);
                             offset_ += got;
                         }
                     }

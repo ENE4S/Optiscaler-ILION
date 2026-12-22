@@ -7,6 +7,11 @@
 
 #include <magic_enum.hpp>
 
+#include <mutex>
+#include <span>
+#include <unordered_map>
+#include <unordered_set>
+
 static void fgLogCallback(uint32_t type, const wchar_t* message)
 {
     auto message_str = wstring_to_string(std::wstring(message));
@@ -95,27 +100,251 @@ static VkImageInfo GetImageInfo(VkImage image, VkImageView view, VkFormat format
     return { view, image, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 }, format, width, height };
 }
 
-// FFX imports its swapchain functions from vulkan-1.dll. Overlays like RTSS hook those and the driver's functions
-// behind them, and don't expect the real swapchain created inside the game's swapchain call, or presents from FFX's
-// threads on queues they never saw. FFX calls the driver directly, the game's swapchain still goes through them.
-static void BypassOverlayHooks(HMODULE ffxModule)
-{
-    static bool vulkanImports = false;
+static PFN_vkCreateImage o_FfxCreateImage = nullptr;
 
-    auto file = [](PVOID, HMODULE, LPCSTR pszFile) -> BOOL
+// HACK: Part of FSRFG_Vk::FfxFormat, the UNORM views it leads to need mutable images and FFX doesn't create them so.
+// Applies to the storage images with an sRGB format that the FFX dll creates through its vkCreateImage import, which
+// are the swapchain's replacement images and interpolation outputs. Everything else is passed through
+static VkResult VKAPI_CALL FfxCreateImage(VkDevice device, const VkImageCreateInfo* pCreateInfo,
+                                          const VkAllocationCallbacks* pAllocator, VkImage* pImage)
+{
+    if (pCreateInfo == nullptr || !(pCreateInfo->usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
+        IFGFeature_Vk::WithoutSrgb(pCreateInfo->format) == pCreateInfo->format)
     {
-        vulkanImports = pszFile != nullptr && _stricmp(pszFile, "vulkan-1.dll") == 0;
+        return o_FfxCreateImage(device, pCreateInfo, pAllocator, pImage);
+    }
+
+    // Drivers can keep the compression when they know the formats
+    const VkFormat formats[] = { pCreateInfo->format, IFGFeature_Vk::WithoutSrgb(pCreateInfo->format) };
+
+    VkImageFormatListCreateInfo formatList { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
+    formatList.pNext = pCreateInfo->pNext;
+    formatList.viewFormatCount = 2;
+    formatList.pViewFormats = formats;
+
+    auto createInfo = *pCreateInfo;
+    createInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    createInfo.pNext = &formatList;
+
+    return o_FfxCreateImage(device, &createInfo, pAllocator, pImage);
+}
+
+// HACK: FFX keeps the Vulkan objects of its UI composition, which is a part of every present even with FG off, and of
+// its debug pacing lines in static variables. On another device it first destroys them using the old device, that
+// crashes when the game has destroyed it already (e.g. Path of Exile 2 switching Vulkan -> DX12 -> Vulkan). It also
+// never remembers the new device, so it would do that again on every present.
+// Objects that the FFX dll creates straight into its static data are tracked through its imports. They are destroyed
+// and cleared before their device is, together with the static device handles, so FFX starts over on the next one.
+namespace FfxStaticObjects
+{
+struct Object
+{
+    VkDevice device = VK_NULL_HANDLE;
+    const VkAllocationCallbacks* allocator = nullptr;
+    void (*destroy)(VkDevice device, void* address, const VkAllocationCallbacks* allocator) = nullptr;
+};
+
+static std::mutex _mutex;
+static std::unordered_set<HMODULE> _modules;
+static std::unordered_map<void*, Object> _objects;
+
+static void Track(void* address, const Object& object)
+{
+    MEMORY_BASIC_INFORMATION info {};
+    if (VirtualQuery(address, &info, sizeof(info)) == 0)
+        return;
+
+    std::scoped_lock lock(_mutex);
+
+    // Locals and heap objects are cleaned up by FFX
+    if (_modules.contains((HMODULE) info.AllocationBase))
+        _objects[address] = object;
+}
+
+// All of the tracked vkCreate* and vkAllocateMemory have the same parameters
+template <typename CreateInfo, typename Handle, auto Destroy> struct Create
+{
+    inline static VkResult(VKAPI_PTR* original)(VkDevice, const CreateInfo*, const VkAllocationCallbacks*,
+                                                Handle*) = nullptr;
+
+    static void DestroyObject(VkDevice device, void* address, const VkAllocationCallbacks* allocator)
+    {
+        Destroy(device, *(Handle*) address, allocator);
+    }
+
+    static VkResult VKAPI_CALL Hook(VkDevice device, const CreateInfo* pCreateInfo,
+                                    const VkAllocationCallbacks* pAllocator, Handle* pHandle)
+    {
+        auto result = original(device, pCreateInfo, pAllocator, pHandle);
+
+        if (result == VK_SUCCESS)
+        {
+            Track(pHandle, { device, pAllocator, &DestroyObject });
+        }
+
+        return result;
+    }
+};
+
+static PFN_vkCreateGraphicsPipelines o_CreateGraphicsPipelines = nullptr;
+static PFN_vkAllocateDescriptorSets o_AllocateDescriptorSets = nullptr;
+
+static VkResult VKAPI_CALL CreateGraphicsPipelines(VkDevice device, VkPipelineCache pipelineCache,
+                                                   uint32_t createInfoCount,
+                                                   const VkGraphicsPipelineCreateInfo* pCreateInfos,
+                                                   const VkAllocationCallbacks* pAllocator, VkPipeline* pPipelines)
+{
+    auto result =
+        o_CreateGraphicsPipelines(device, pipelineCache, createInfoCount, pCreateInfos, pAllocator, pPipelines);
+
+    for (uint32_t i = 0; result == VK_SUCCESS && i < createInfoCount; i++)
+    {
+        Track(&pPipelines[i],
+              { device, pAllocator, [](VkDevice device, void* address, const VkAllocationCallbacks* allocator)
+                { vkDestroyPipeline(device, *(VkPipeline*) address, allocator); } });
+    }
+
+    return result;
+}
+
+static VkResult VKAPI_CALL AllocateDescriptorSets(VkDevice device, const VkDescriptorSetAllocateInfo* pAllocateInfo,
+                                                  VkDescriptorSet* pDescriptorSets)
+{
+    auto result = o_AllocateDescriptorSets(device, pAllocateInfo, pDescriptorSets);
+
+    // Freed with their pool
+    for (uint32_t i = 0; result == VK_SUCCESS && i < pAllocateInfo->descriptorSetCount; i++)
+        Track(&pDescriptorSets[i], { device });
+
+    return result;
+}
+
+struct Import
+{
+    const char* name;
+    PVOID hook;
+    PVOID* original;
+};
+
+template <typename T> static Import MakeImport(const char* name)
+{
+    return { name, (PVOID) &T::Hook, (PVOID*) &T::original };
+}
+
+static const Import _imports[] = {
+    MakeImport<Create<VkDescriptorPoolCreateInfo, VkDescriptorPool, &vkDestroyDescriptorPool>>(
+        "vkCreateDescriptorPool"),
+    MakeImport<Create<VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayout, &vkDestroyDescriptorSetLayout>>(
+        "vkCreateDescriptorSetLayout"),
+    MakeImport<Create<VkPipelineLayoutCreateInfo, VkPipelineLayout, &vkDestroyPipelineLayout>>(
+        "vkCreatePipelineLayout"),
+    MakeImport<Create<VkRenderPassCreateInfo, VkRenderPass, &vkDestroyRenderPass>>("vkCreateRenderPass"),
+    MakeImport<Create<VkImageViewCreateInfo, VkImageView, &vkDestroyImageView>>("vkCreateImageView"),
+    MakeImport<Create<VkFramebufferCreateInfo, VkFramebuffer, &vkDestroyFramebuffer>>("vkCreateFramebuffer"),
+    MakeImport<Create<VkBufferCreateInfo, VkBuffer, &vkDestroyBuffer>>("vkCreateBuffer"),
+    MakeImport<Create<VkMemoryAllocateInfo, VkDeviceMemory, &vkFreeMemory>>("vkAllocateMemory"),
+    { "vkCreateGraphicsPipelines", (PVOID) &CreateGraphicsPipelines, (PVOID*) &o_CreateGraphicsPipelines },
+    { "vkAllocateDescriptorSets", (PVOID) &AllocateDescriptorSets, (PVOID*) &o_AllocateDescriptorSets },
+};
+
+// The device handles FFX compares against, it only takes a new one when they are null
+static void ClearDeviceHandles(HMODULE module, VkDevice device)
+{
+    auto base = (std::byte*) module;
+    auto ntHeaders = (PIMAGE_NT_HEADERS) (base + ((PIMAGE_DOS_HEADER) base)->e_lfanew);
+    auto section = IMAGE_FIRST_SECTION(ntHeaders);
+
+    for (WORD i = 0; i < ntHeaders->FileHeader.NumberOfSections; i++, section++)
+    {
+        if (!(section->Characteristics & IMAGE_SCN_MEM_WRITE))
+            continue;
+
+        std::span data((VkDevice*) (base + section->VirtualAddress), section->Misc.VirtualSize / sizeof(VkDevice));
+        std::ranges::replace(data, device, (VkDevice) VK_NULL_HANDLE);
+    }
+}
+
+// The swapchain has to be destroyed before, its threads use the objects
+static void Release(VkDevice device)
+{
+    std::scoped_lock lock(_mutex);
+
+    auto released = std::erase_if(_objects,
+                                  [device](const auto& entry)
+                                  {
+                                      auto& [address, object] = entry;
+
+                                      if (object.device != device)
+                                          return false;
+
+                                      // Null when FFX destroyed it itself
+                                      if (object.destroy != nullptr && *(void**) address != nullptr)
+                                          object.destroy(device, address, object.allocator);
+
+                                      *(void**) address = nullptr;
+                                      return true;
+                                  });
+
+    for (auto module : _modules)
+        ClearDeviceHandles(module, device);
+
+    LOG_DEBUG("Released {} static objects of FFX", released);
+}
+} // namespace FfxStaticObjects
+
+// Redirects FFX's imports from vulkan-1.dll.
+// Overlays like RTSS hook its swapchain functions and the driver's functions behind them, and don't expect the real
+// swapchain created inside the game's swapchain call, or presents from FFX's threads on queues they never saw. The
+// SDK's FFX calls the driver directly, the game's swapchain still goes through them.
+static void RedirectVulkanImports(HMODULE ffxModule, bool driver)
+{
+    struct Context
+    {
+        bool driver = false;
+        bool vulkanImports = false;
+    };
+
+    Context context { driver };
+
+    {
+        std::scoped_lock lock(FfxStaticObjects::_mutex);
+        FfxStaticObjects::_modules.insert(ffxModule);
+    }
+
+    auto file = [](PVOID pContext, HMODULE, LPCSTR pszFile) -> BOOL
+    {
+        ((Context*) pContext)->vulkanImports = pszFile != nullptr && _stricmp(pszFile, "vulkan-1.dll") == 0;
         return TRUE;
     };
 
-    auto func = [](PVOID, DWORD, LPCSTR pszFunc, PVOID* ppvFunc) -> BOOL
+    auto func = [](PVOID pContext, DWORD, LPCSTR pszFunc, PVOID* ppvFunc) -> BOOL
     {
-        if (!vulkanImports || pszFunc == nullptr || ppvFunc == nullptr)
+        auto context = (Context*) pContext;
+
+        if (!context->vulkanImports || pszFunc == nullptr || ppvFunc == nullptr)
             return TRUE;
 
-        auto deviceFunc = (PVOID) VulkanHooks::OriginalSwapchainFunction(pszFunc);
+        PVOID hook = nullptr;
+        PVOID* original = nullptr;
 
-        if (deviceFunc == nullptr || *ppvFunc == deviceFunc)
+        if (auto tracked = std::ranges::find_if(FfxStaticObjects::_imports, [&](const FfxStaticObjects::Import& entry)
+                                                { return std::strcmp(pszFunc, entry.name) == 0; });
+            tracked != std::end(FfxStaticObjects::_imports))
+        {
+            hook = tracked->hook;
+            original = tracked->original;
+        }
+        else if (!context->driver && std::strcmp(pszFunc, "vkCreateImage") == 0)
+        {
+            hook = (PVOID) &FfxCreateImage;
+            original = (PVOID*) &o_FfxCreateImage;
+        }
+        else if (!context->driver)
+        {
+            hook = (PVOID) VulkanHooks::OriginalSwapchainFunction(pszFunc);
+        }
+
+        if (hook == nullptr || *ppvFunc == hook)
             return TRUE;
 
         DWORD oldProtect = 0;
@@ -125,14 +354,17 @@ static void BypassOverlayHooks(HMODULE ffxModule)
             return TRUE;
         }
 
-        *ppvFunc = deviceFunc;
+        if (original != nullptr)
+            *original = *ppvFunc;
+
+        *ppvFunc = hook;
         VirtualProtect(ppvFunc, sizeof(PVOID), oldProtect, &oldProtect);
-        LOG_DEBUG("FFX's {} goes to the driver", pszFunc);
+        LOG_DEBUG("FFX's {} goes to {}", pszFunc, original != nullptr ? "Opti" : "the driver");
 
         return TRUE;
     };
 
-    DetourEnumerateImportsEx(ffxModule, nullptr, file, func);
+    DetourEnumerateImportsEx(ffxModule, &context, file, func);
 }
 
 // The ones FFX's getRealSwapchainCreateInfo accepts
@@ -288,12 +520,12 @@ bool FSRFG_Vk::CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* 
     desc.presentQueue = queueInfo(presentQueue);
     desc.imageAcquireQueue = queueInfo(acquireQueue);
 
+    // A plugin's FG has no dll of its own to patch
+    if (_ffxSwapchain->dll != nullptr)
+        RedirectVulkanImports(_ffxSwapchain->dll, UsesDriver());
+
     if (!UsesDriver())
     {
-        // A plugin's FG has no dll of its own to patch
-        if (_ffxSwapchain->dll != nullptr)
-            BypassOverlayHooks(_ffxSwapchain->dll);
-
         // Logs why the swapchain can't be created, SDK 2.x takes it without a context
         if (_ffxSwapchain->vkBackendV2)
         {
@@ -487,6 +719,16 @@ bool FSRFG_Vk::Shutdown()
     return true;
 }
 
+void FSRFG_Vk::OnDeviceDestroyed()
+{
+    Shutdown();
+    _retiredSwapchain = VK_NULL_HANDLE;
+
+    FfxStaticObjects::Release(_device);
+
+    IFGFeature_Vk::OnDeviceDestroyed();
+}
+
 void FSRFG_Vk::CreateContext()
 {
     auto& state = State::Instance();
@@ -517,7 +759,7 @@ void FSRFG_Vk::CreateContext()
     createFg.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
     createFg.header.pNext = &backendDesc.header;
     createFg.displaySize = { _swapchainExtent.width, _swapchainExtent.height };
-    createFg.backBufferFormat = ffxApiGetSurfaceFormatVK(_swapchainFormat);
+    createFg.backBufferFormat = ffxApiGetSurfaceFormatVK(FfxFormat());
 
     if (_constants.displayWidth != 0 && _constants.displayHeight != 0)
         createFg.maxRenderSize = { _constants.displayWidth, _constants.displayHeight };
@@ -680,6 +922,8 @@ bool FSRFG_Vk::IsDriverVersionSelected()
 }
 
 bool FSRFG_Vk::UsesDriver() const { return _ffxSwapchain == FSR4DriverProviderVk::FgSwapchainModule(); }
+
+VkFormat FSRFG_Vk::FfxFormat() const { return UsesDriver() ? _swapchainFormat : WithoutSrgb(_swapchainFormat); }
 
 void FSRFG_Vk::DestroyFGContext()
 {
@@ -889,10 +1133,10 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
     {
         // FFX only accepts a few formats close to the swapchain's, converting avoids that.
         // The HUD shaders change and read our copy.
-        if (hudless->format != _swapchainFormat || HudCutoffThreshold().has_value() || state.fgHudlessCompare)
+        if (hudless->format != FfxFormat() || HudCutoffThreshold().has_value() || state.fgHudlessCompare)
         {
             // Already copied by SetResource in the right format, no need for another one
-            if (auto own = OwnCopy(*hudless, (int) fIndex); own != nullptr && hudless->format == _swapchainFormat)
+            if (auto own = OwnCopy(*hudless, (int) fIndex); own != nullptr && hudless->format == FfxFormat())
             {
                 DestroyCopy(_hudlessCopies[fIndex]);
                 _hudlessTarget[fIndex] = *own;
@@ -900,7 +1144,7 @@ VkSemaphore FSRFG_Vk::Dispatch(const VkPresentInfoKHR* pPresentInfo)
             }
             else
             {
-                _hudlessInCopy[fIndex] = CopyImage(cmdBuffer, *hudless, _hudlessCopies[fIndex], _swapchainFormat);
+                _hudlessInCopy[fIndex] = CopyImage(cmdBuffer, *hudless, _hudlessCopies[fIndex], FfxFormat());
                 _hudlessTarget[fIndex] = _hudlessCopies[fIndex];
             }
 
@@ -1042,6 +1286,15 @@ ffxReturnCode_t FSRFG_Vk::DispatchCallback(ffxDispatchDescFrameGeneration* param
 
     DispatchHudShaders(params);
 
+    // HACK: The swapchain describes its images as sRGB, see FfxFormat
+    params->presentColor.description.format = ffxApiGetSurfaceFormatVK(FfxFormat());
+
+    for (auto& output : params->outputs)
+    {
+        if (output.resource != nullptr)
+            output.description.format = params->presentColor.description.format;
+    }
+
     return _ffx->Dispatch(&_fgContext, &params->header);
 }
 
@@ -1063,7 +1316,7 @@ void FSRFG_Vk::DispatchHudShaders(ffxDispatchDescFrameGeneration* params)
     const auto hudlessLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 
     auto presentImage = (VkImage) params->presentColor.resource;
-    auto presentInfo = GetImageInfo(presentImage, PresentView(presentImage), _swapchainFormat,
+    auto presentInfo = GetImageInfo(presentImage, PresentView(presentImage), FfxFormat(),
                                     params->presentColor.description.width, params->presentColor.description.height);
     auto presentLayout = GetLayout(params->presentColor.state);
 
@@ -1099,7 +1352,7 @@ VkImageView FSRFG_Vk::PresentView(VkImage image)
     VkImageViewCreateInfo viewInfo { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     viewInfo.image = image;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = _swapchainFormat;
+    viewInfo.format = FfxFormat();
     viewInfo.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 
     VkImageView view = VK_NULL_HANDLE;

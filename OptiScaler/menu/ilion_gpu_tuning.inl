@@ -1058,7 +1058,7 @@ static void DrawGpuTuning()
     {
         dialogStatus();
         ImGui::BeginDisabled(pending || deleteConfirm || renameProfile);
-        if (ImGui::BeginTable("##GpuStoredProfiles", 3, Grid | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY, Sz(680, 44 + 29 * (std::clamp)(static_cast<int>(state.profiles.size()), 2, 8))))
+        if (ImGui::BeginTable("##GpuStoredProfiles", 3, Grid | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY, Sz(680, 44.0f + 29.0f * (float) (std::clamp)(static_cast<int>(state.profiles.size()), 2, 8))))
         {
             ImGui::TableSetupColumn(Lx("Name", "Nombre", "Nome", "\320\230\320\274\321\217"));
             ImGui::TableSetupColumn(Lx("Type", "Tipo", "Tipo", "\320\242\320\270\320\277"));

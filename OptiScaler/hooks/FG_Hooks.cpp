@@ -20,12 +20,15 @@
 #include <misc/IdentifyGpu.h>
 #include <hooks/Reflex_Hooks.h>
 #include <low_latency/input/input_common.h>
+#include <low_latency/low_latency_tech/ll_latencyflex2.h>
 #include <menu/menu_overlay_dx.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <wrapped/wrapped_swapchain.h>
+#include <upscalers/IFeature_Dx11.h>
 
 #include <d3d12.h>
 #include <detours/detours.h>
+#include <wrl/client.h>
 
 #define XEFG_RESOURCE_REF_LIMIT 1
 
@@ -121,6 +124,10 @@ static void SetFGQueues(ID3D12CommandQueue* cq, ID3D12CommandQueue* presentQueue
     LOG_INFO("FG output: {}, FG queue: {:X}, present queue: {:X}, state queue: {:X}",
              (int) State::Instance().activeFgOutput, (size_t) cq, (size_t) presentQueue,
              (size_t) State::Instance().currentCommandQueue);
+
+    // Its work doesn't belong to a game frame
+    if (presentQueue != cq)
+        LatencyFlex2::notify_out_of_band(presentQueue);
 
     std::scoped_lock lock(resizeFenceMutex);
 
@@ -315,6 +322,16 @@ void FGHooks::ReleaseUnusableFGSwapchain(HWND hwnd, IUnknown* pDevice)
 
     // Other hooks can still hold its references
     DiscardKeptFGSwapchain(swapchain);
+}
+
+void FGHooks::ReleaseKeptFGSwapchain()
+{
+    if (auto swapchain = State::Instance().currentFGSwapchain;
+        swapchain != nullptr && _releasedFGSwapchain == swapchain)
+    {
+        LOG_INFO("Releasing kept FG swapchain {:X}, the game switches to Vulkan", (size_t) swapchain);
+        DiscardKeptFGSwapchain(swapchain);
+    }
 }
 
 void FGHooks::DiscardKeptFGSwapchain(IUnknown* swapchain)
@@ -1698,20 +1715,28 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
             if (state.swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 && state.currentD3D11Device != nullptr)
             {
-                ID3D11DeviceContext* context = nullptr;
-                state.currentD3D11Device->GetImmediateContext(&context);
+                // The current feature can be a native D3D12 upscaler on an interop swapchain. Only a D3D11
+                // feature (Dx11wDx12 ones included) takes the immediate context.
+                if (auto dx11Feature = dynamic_cast<IFeature_Dx11*>(currentFeature))
+                {
+                    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+                    state.currentD3D11Device->GetImmediateContext(context.GetAddressOf());
 
-                if (upscalerTimeOpt = currentFeature->ReadUpscalerTime(context); upscalerTimeOpt.has_value())
-                    currentFeature->ReadDetailedGpuTimes(context, state.detailedGpuTimes);
-
-                context->Release();
+                    if (context)
+                    {
+                        upscalerTimeOpt = dx11Feature->ReadUpscalerTime(context.Get());
+                        if (upscalerTimeOpt.has_value())
+                            dx11Feature->ReadDetailedGpuTimes(context.Get(), state.detailedGpuTimes);
+                    }
+                }
             }
             else if (state.swapchainInteropApi == SwapchainInteropApi::None && currentCommandQueue != nullptr)
             {
-                if (upscalerTimeOpt = currentFeature->ReadUpscalerTime(currentCommandQueue);
-                    upscalerTimeOpt.has_value())
+                if (currentFeature->Api() == API::DX12 && !currentFeature->IsWithDx12())
                 {
-                    currentFeature->ReadDetailedGpuTimes(currentCommandQueue, state.detailedGpuTimes);
+                    upscalerTimeOpt = currentFeature->ReadUpscalerTime(currentCommandQueue);
+                    if (upscalerTimeOpt.has_value())
+                        currentFeature->ReadDetailedGpuTimes(currentCommandQueue, state.detailedGpuTimes);
                 }
 
                 if (auto fgGpuTime = fg->ReadGpuTime(currentCommandQueue))

@@ -24,6 +24,7 @@
 #include <misc/FrameLimit.h>
 #include <misc/DeferredRelease.h>
 #include "Reflex_Hooks.h"
+#include "ExactSwapchain_Vk.h"
 
 #include <spoofing/Vulkan_Spoofing.h>
 #include <hudfix/Hudfix_Vk.h>
@@ -116,6 +117,49 @@ static VkDevice _fifoLatestReadyDevice = VK_NULL_HANDLE;
 
 // The game's swapchain, its presents ask the game to recreate it when the present mode override changes
 static VkSwapchainKHR _gameSwapchain = VK_NULL_HANDLE;
+
+// Presents that asked for it since the swapchain was created
+static std::atomic<uint32_t> _recreateRequests = 0;
+
+// The result that asked for it in the thread's last game present, see TakeRecreateRequest
+static thread_local VkResult _recreateResult = VK_SUCCESS;
+
+// Suboptimal presents of the FG output's swapchain in a row, and how many times the game was asked to recreate it
+static uint32_t _suboptimalPresents = 0;
+static uint32_t _goodPresents = 0;
+static uint32_t _suboptimalRecreates = 0;
+
+// The frames of a suboptimal swapchain can stay off the screen until it's recreated (Wine, after window changes like
+// the ones at launch). True when the game should be asked for it, but not forever when a new one doesn't help
+static bool NeedsSuboptimalRecreate(VkResult result)
+{
+    constexpr uint32_t PresentsToRecreate = 30;
+    constexpr uint32_t PresentsToForget = 300;
+    constexpr uint32_t MaxRecreates = 3;
+
+    if (result != VK_SUBOPTIMAL_KHR)
+    {
+        _suboptimalPresents = 0;
+
+        // The first presents of a new swapchain are fine even when it turns suboptimal after
+        if (result == VK_SUCCESS && ++_goodPresents >= PresentsToForget)
+            _suboptimalRecreates = 0;
+
+        return false;
+    }
+
+    _goodPresents = 0;
+
+    if (++_suboptimalPresents < PresentsToRecreate || _suboptimalRecreates >= MaxRecreates)
+        return false;
+
+    _suboptimalPresents = 0;
+    _suboptimalRecreates++;
+    return true;
+}
+
+// Games that didn't recreate it after this many suboptimal presents ignore those
+static constexpr uint32_t SuboptimalRequests = 30;
 
 // dxvk/vkd3d-proton's devices with their physical device, for the present modes of their swapchains' surfaces
 static std::mutex _dxgiMutex;
@@ -285,7 +329,57 @@ static VkResult FGOutputQueuePresent(VkQueue queue, const VkPresentInfoKHR* pPre
 {
     MenuCommon::FGOutputPresent();
     Lfx2Device::vk_driver_present();
+    ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     return o_QueuePresentKHR(queue, pPresentInfo);
+}
+
+// The FG output's or the driver's images of the game's swapchain, the ones below ExactSwapchain_Vk
+static VkResult GetOutputImages(VkDevice device, VkSwapchainKHR swapchain, uint32_t* pSwapchainImageCount,
+                                VkImage* pSwapchainImages)
+{
+    auto fg = State::Instance().currentVkFG;
+
+    if (fg == nullptr || !fg->OwnsSwapchain(swapchain))
+        return o_GetSwapchainImagesKHR(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+
+    ScopedFGCall fgCall {};
+
+    // A count above the swapchain's is legal, Streamline's proxy swapchain then
+    // leaves null images in the array and the game's vkCreateImageView crashes the driver
+    if (pSwapchainImages != nullptr && pSwapchainImageCount != nullptr)
+    {
+        uint32_t available = 0;
+
+        if (fg->GetSwapchainImages(device, swapchain, &available, nullptr) == VK_SUCCESS &&
+            *pSwapchainImageCount > available)
+        {
+            LOG_DEBUG("Clamping the requested swapchain image count {} to {}", *pSwapchainImageCount, available);
+            *pSwapchainImageCount = available;
+        }
+    }
+
+    return fg->GetSwapchainImages(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+}
+
+static std::vector<VkImage> GetOutputImages(VkDevice device, VkSwapchainKHR swapchain)
+{
+    uint32_t count = 0;
+    std::vector<VkImage> images;
+    auto result = GetOutputImages(device, swapchain, &count, nullptr);
+
+    if (result == VK_SUCCESS)
+    {
+        images.resize(count);
+        result = GetOutputImages(device, swapchain, &count, images.data());
+    }
+
+    if (result != VK_SUCCESS)
+    {
+        LOG_ERROR("vkGetSwapchainImagesKHR error: {}", (int) result);
+        return {};
+    }
+
+    return images;
 }
 
 // The present has no device, the handles are matched on their own like the menu's
@@ -519,7 +613,9 @@ static bool IsDxgiBackedCaller(void* returnAddress)
 
 // The game's low latency calls go to the low latency inputs, nullptr for the other functions. dxvk and vkd3d-proton
 // use them for the D3D games' own, those are the D3D inputs.
-static PFN_vkVoidFunction LowLatencyInputHook(const char* pName, PFN_vkVoidFunction orgFunc, void* returnAddress)
+// fromDevice: orgFunc is from vkGetDeviceProcAddr, which only returns what the device has enabled
+static PFN_vkVoidFunction LowLatencyInputHook(const char* pName, PFN_vkVoidFunction orgFunc, void* returnAddress,
+                                              bool fromDevice)
 {
     if (pName == nullptr || State::Instance().vulkanSkipHooks)
         return nullptr;
@@ -552,7 +648,11 @@ static PFN_vkVoidFunction LowLatencyInputHook(const char* pName, PFN_vkVoidFunct
         return hook(VulkanHooks::o_vkQueueNotifyOutOfBandNV, &InputReflexVk::QueueNotifyOutOfBand);
 
     if (std::strcmp(pName, "vkAntiLagUpdateAMD") == 0)
-        return hook(VulkanHooks::o_vkAntiLagUpdateAMD, &InputAntiLagVk::AntiLagUpdate);
+    {
+        // Wine's vkGetInstanceProcAddr returns it even when the device doesn't have VK_AMD_anti_lag, calling it crashes
+        PFN_vkAntiLagUpdateAMD notCaptured = nullptr;
+        return hook(fromDevice ? VulkanHooks::o_vkAntiLagUpdateAMD : notCaptured, &InputAntiLagVk::AntiLagUpdate);
+    }
 
     return nullptr;
 }
@@ -679,7 +779,7 @@ static IFGFeature_Vk* CreateFGFeature()
             Config::Instance()->FGNvngxReplacement.set_volatile_value(FGNvngxReplacement::None);
             state.activeFgNvngx = Config::Instance()->FGNvngxReplacement.value_or_default();
         }
-        else if (StreamlineProxy::InitWithVulkan())
+        else if (DLSSG_Vk::InitStreamline())
             state.currentVkFG = new DLSSG_Vk();
         else
             LOG_ERROR("Can't init Streamline, DLSSG won't be available");
@@ -977,7 +1077,10 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
     if (device != VK_NULL_HANDLE)
     {
         MenuOverlayVk::ReleaseDevice(device);
-        DeferredRelease::ReleaseOwner((uint64_t) device);
+        ExactSwapchain_Vk::ReleaseDevice(device);
+
+        if (auto fg = State::Instance().currentVkFG; fg != nullptr && fg->Device() == device)
+            fg->OnDeviceDestroyed();
 
         {
             std::scoped_lock lock(_hookedDevicesMutex);
@@ -1006,6 +1109,10 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
         FfxApiVkDeviceDestroyed(device);
         FSR2VkDeviceDestroyed(device);
         XeSSVkDeviceDestroyed(device);
+
+        // After everything that can still enqueue its objects, they would be destroyed on a later device with the same
+        // address
+        DeferredRelease::ReleaseOwner((uint64_t) device);
 
         {
             std::scoped_lock lock(_dxgiMutex);
@@ -1259,6 +1366,10 @@ static VkResult hkvkCreateDevice(VkPhysicalDevice physicalDevice, const VkDevice
         }
     }
 
+    // The previous device's, the AntiLag output would call it with this one
+    if (result == VK_SUCCESS && gameDevice && !antiLagFeatureEnabled)
+        VulkanHooks::o_vkAntiLagUpdateAMD = nullptr;
+
     // The driver's VK_NV_low_latency2, only there when the device has it enabled
     if (result == VK_SUCCESS && o_vkGetDeviceProcAddr && !State::Instance().vulkanSkipHooks &&
         !State::Instance().creatingD3DDevice && timelineSemaphoresEnabled)
@@ -1316,6 +1427,8 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
 
     LOG_FUNC();
 
+    _recreateResult = VK_SUCCESS;
+
     // Upscaler GPU time computation
     if (auto vkFeature = dynamic_cast<IFeature_Vk*>(State::Instance().currentFeature); vkFeature != nullptr)
     {
@@ -1364,6 +1477,13 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     {
         LOG_ERROR("QueuePresent: false!");
         return VK_ERROR_OUT_OF_DATE_KHR;
+    }
+
+    // After the menu, which renders to the image the game has. The FG output gets the swapchain's.
+    if (!dxgiBacked)
+    {
+        if (auto copyResult = ExactSwapchain_Vk::Present(queue, localPresentInfo); copyResult != VK_SUCCESS)
+            return copyResult;
     }
 
     ReflexHooks::update(false, true);
@@ -1509,13 +1629,32 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
         FrameLimit::sleep(fgPresent && fg->IsActive() && !fg->IsPaused());
 
     // A changed present mode override needs a new swapchain. Out of date from acquire crashes Enshrouded,
-    // suboptimal after the present doesn't
-    if (State::Instance().vkPresentModeChanged && result == VK_SUCCESS && !dxgiBacked &&
+    // suboptimal after the present doesn't. Path of Exile 2 ignores suboptimal, out of date from the present makes it
+    // recreate the swapchain. Streamline loses both, StreamlineHooks passes them on.
+    if (State::Instance().vkPresentModeChanged && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
+        !dxgiBacked &&
         std::find(localPresentInfo.pSwapchains, localPresentInfo.pSwapchains + localPresentInfo.swapchainCount,
                   _gameSwapchain) != localPresentInfo.pSwapchains + localPresentInfo.swapchainCount)
     {
-        LOG_TRACE("Present mode override changed, asking the game to recreate its swapchain");
-        result = VK_SUBOPTIMAL_KHR;
+        if (++_recreateRequests % SuboptimalRequests == 0)
+        {
+            LOG_INFO("The game ignores suboptimal presents, returning out of date to get its swapchain recreated");
+            result = VK_ERROR_OUT_OF_DATE_KHR;
+        }
+        else
+        {
+            LOG_TRACE("Present mode override changed, asking the game to recreate its swapchain");
+            result = VK_SUBOPTIMAL_KHR;
+        }
+
+        _recreateResult = result;
+    }
+    else if (fgPresent && NeedsSuboptimalRecreate(result))
+    {
+        LOG_INFO("The FG swapchain stays suboptimal, returning out of date to get it recreated, request {}",
+                 _suboptimalRecreates);
+        result = VK_ERROR_OUT_OF_DATE_KHR;
+        _recreateResult = result;
     }
 
     // Same for dxvk/vkd3d-proton, they recreate their swapchain on suboptimal
@@ -1533,12 +1672,12 @@ VALIDATE_HOOK(hkvkCreateSwapchainKHR, PFN_vkCreateSwapchainKHR)
 static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR* pCreateInfo,
                                        const VkAllocationCallbacks* pAllocator, VkSwapchainKHR* pSwapchain)
 {
+    ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
+
     if (FromFGOutput(_ReturnAddress()))
         return o_CreateSwapchainKHR(device, pCreateInfo, pAllocator, pSwapchain);
 
     LOG_FUNC();
-
-    ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
 
     // Overlays and probes use tiny swapchains, they get no menu, FG or tracking like on DXGI
     // A recreate keeps its chain, oldSwapchain can be an FG handle
@@ -1564,18 +1703,39 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
     // dxvk/vkd3d-proton swapchains get the menu on the DXGI swapchain
     const bool dxgiBacked = IsDxgiBackedCaller(_ReturnAddress());
 
-    // Menu blur copies the swapchain image
+    const bool gameSwapchain = pCreateInfo != nullptr && !State::Instance().vulkanSkipHooks && !dxgiBacked;
+    const bool exactImageCount = gameSwapchain && (State::Instance().gameQuirks & GameQuirk::ExactSwapchainImageCount);
+
     VkSwapchainCreateInfoKHR localCreateInfo {};
-    if (pCreateInfo != nullptr && Config::Instance()->OverlayMenu.value_or_default() &&
-        !State::Instance().vulkanSkipHooks && !dxgiBacked && _PD != VK_NULL_HANDLE &&
-        (pCreateInfo->imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0)
+
+    if (gameSwapchain && _PD != VK_NULL_HANDLE)
     {
+        VkImageUsageFlags usage = 0;
+
+        // Menu blur copies the swapchain image
+        if (Config::Instance()->OverlayMenu.value_or_default())
+            usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+
+        // Menu is drawn on a UNORM copy of sRGB images and copied back
+        if (Config::Instance()->OverlayMenu.value_or_default() &&
+            IFGFeature_Vk::WithoutSrgb(pCreateInfo->imageFormat) != pCreateInfo->imageFormat)
+        {
+            usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        }
+
+        // ExactSwapchain_Vk copies to the swapchain's images when there are too many of them
+        if (exactImageCount)
+            usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+        usage &= ~pCreateInfo->imageUsage;
+
         VkSurfaceCapabilitiesKHR surfaceCaps {};
-        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_PD, pCreateInfo->surface, &surfaceCaps) == VK_SUCCESS &&
-            (surfaceCaps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0)
+        if (usage != 0 &&
+            vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_PD, pCreateInfo->surface, &surfaceCaps) == VK_SUCCESS &&
+            (usage & surfaceCaps.supportedUsageFlags) != 0)
         {
             localCreateInfo = *pCreateInfo;
-            localCreateInfo.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            localCreateInfo.imageUsage |= usage & surfaceCaps.supportedUsageFlags;
             pCreateInfo = &localCreateInfo;
         }
     }
@@ -1762,6 +1922,10 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
         }
     }
 
+    // Before the menu asks for the images
+    if (result == VK_SUCCESS && exactImageCount && *pSwapchain != VK_NULL_HANDLE)
+        ExactSwapchain_Vk::Created(device, *pCreateInfo, *pSwapchain, GetOutputImages(device, *pSwapchain));
+
     if (result == VK_SUCCESS && lowLatencySwapchain)
         VulkanHooks::SetLowLatencySwapchain(*pSwapchain);
 
@@ -1785,6 +1949,7 @@ static VkResult hkvkCreateSwapchainKHR(VkDevice device, const VkSwapchainCreateI
 
         _gameSwapchain = *pSwapchain;
         State::Instance().vkPresentModeChanged = false;
+        _recreateRequests = 0;
         Lfx2Device::vk_swapchain_changed();
 
         auto hwnd = VulkanHooks::SurfaceWindow(pCreateInfo->surface);
@@ -1811,6 +1976,7 @@ static void hkvkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, c
     {
         VulkanHooks::ForgetLowLatencySwapchain(swapchain);
         MenuOverlayVk::DestroySwapchain(device, swapchain);
+        ExactSwapchain_Vk::Destroyed(device, swapchain);
 
         std::scoped_lock lock(_dxgiMutex);
         _dxgiSwapchains.erase(swapchain);
@@ -1835,48 +2001,45 @@ VALIDATE_HOOK(hkvkGetSwapchainImagesKHR, PFN_vkGetSwapchainImagesKHR)
 static VkResult hkvkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain, uint32_t* pSwapchainImageCount,
                                           VkImage* pSwapchainImages)
 {
+    if (FromFGOutput(_ReturnAddress()))
+        return o_GetSwapchainImagesKHR(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+
+    auto exactResult = ExactSwapchain_Vk::GetImages(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+    const auto result = exactResult.has_value()
+                            ? exactResult.value()
+                            : GetOutputImages(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+
     if (auto fg = State::Instance().currentVkFG;
-        fg != nullptr && fg->OwnsSwapchain(swapchain) && !FromFGOutput(_ReturnAddress()))
+        fg != nullptr && fg->OwnsSwapchain(swapchain) && result == VK_SUCCESS && pSwapchainImages != nullptr)
     {
-        ScopedFGCall fgCall {};
-
-        // A count above the swapchain's is legal, Streamline's proxy swapchain then
-        // leaves null images in the array and the game's vkCreateImageView crashes the driver
-        if (pSwapchainImages != nullptr && pSwapchainImageCount != nullptr)
-        {
-            uint32_t available = 0;
-
-            if (fg->GetSwapchainImages(device, swapchain, &available, nullptr) == VK_SUCCESS &&
-                *pSwapchainImageCount > available)
-            {
-                LOG_DEBUG("Clamping the requested swapchain image count {} to {}", *pSwapchainImageCount, available);
-                *pSwapchainImageCount = available;
-            }
-        }
-
-        auto result = fg->GetSwapchainImages(device, swapchain, pSwapchainImageCount, pSwapchainImages);
-
-        if (result == VK_SUCCESS && pSwapchainImages != nullptr)
-            Hudfix_Vk::AddSwapchainImages(pSwapchainImages, *pSwapchainImageCount);
-
-        return result;
+        Hudfix_Vk::AddSwapchainImages(pSwapchainImages, *pSwapchainImageCount);
     }
 
-    return o_GetSwapchainImagesKHR(device, swapchain, pSwapchainImageCount, pSwapchainImages);
+    return result;
 }
 
 VALIDATE_HOOK(hkvkAcquireNextImageKHR, PFN_vkAcquireNextImageKHR)
 static VkResult hkvkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
                                         VkSemaphore semaphore, VkFence fence, uint32_t* pImageIndex)
 {
-    if (auto fg = State::Instance().currentVkFG;
-        fg != nullptr && fg->OwnsSwapchain(swapchain) && !FromFGOutput(_ReturnAddress()))
-    {
-        ScopedFGCall fgCall {};
-        return fg->AcquireNextImage(device, swapchain, timeout, semaphore, fence, pImageIndex);
-    }
+    if (FromFGOutput(_ReturnAddress()))
+        return o_AcquireNextImageKHR(device, swapchain, timeout, semaphore, fence, pImageIndex);
 
-    return o_AcquireNextImageKHR(device, swapchain, timeout, semaphore, fence, pImageIndex);
+    auto acquire = [&]()
+    {
+        if (auto fg = State::Instance().currentVkFG; fg != nullptr && fg->OwnsSwapchain(swapchain))
+        {
+            ScopedFGCall fgCall {};
+            return fg->AcquireNextImage(device, swapchain, timeout, semaphore, fence, pImageIndex);
+        }
+
+        return o_AcquireNextImageKHR(device, swapchain, timeout, semaphore, fence, pImageIndex);
+    };
+
+    if (auto result = ExactSwapchain_Vk::Acquire(device, swapchain, timeout, pImageIndex, acquire))
+        return *result;
+
+    return acquire();
 }
 
 // RDR2 acquires with this one, the FG output's swapchain only has the plain acquire. The device mask is for device
@@ -1885,16 +2048,28 @@ VALIDATE_HOOK(hkvkAcquireNextImage2KHR, PFN_vkAcquireNextImage2KHR)
 static VkResult hkvkAcquireNextImage2KHR(VkDevice device, const VkAcquireNextImageInfoKHR* pAcquireInfo,
                                          uint32_t* pImageIndex)
 {
-    if (auto fg = State::Instance().currentVkFG; fg != nullptr && pAcquireInfo != nullptr &&
-                                                 fg->OwnsSwapchain(pAcquireInfo->swapchain) &&
-                                                 !FromFGOutput(_ReturnAddress()))
+    if (pAcquireInfo == nullptr || FromFGOutput(_ReturnAddress()))
+        return o_AcquireNextImage2KHR(device, pAcquireInfo, pImageIndex);
+
+    auto acquire = [&]()
     {
-        ScopedFGCall fgCall {};
-        return fg->AcquireNextImage(device, pAcquireInfo->swapchain, pAcquireInfo->timeout, pAcquireInfo->semaphore,
-                                    pAcquireInfo->fence, pImageIndex);
+        if (auto fg = State::Instance().currentVkFG; fg != nullptr && fg->OwnsSwapchain(pAcquireInfo->swapchain))
+        {
+            ScopedFGCall fgCall {};
+            return fg->AcquireNextImage(device, pAcquireInfo->swapchain, pAcquireInfo->timeout, pAcquireInfo->semaphore,
+                                        pAcquireInfo->fence, pImageIndex);
+        }
+
+        return o_AcquireNextImage2KHR(device, pAcquireInfo, pImageIndex);
+    };
+
+    if (auto result =
+            ExactSwapchain_Vk::Acquire(device, pAcquireInfo->swapchain, pAcquireInfo->timeout, pImageIndex, acquire))
+    {
+        return *result;
     }
 
-    return o_AcquireNextImage2KHR(device, pAcquireInfo, pImageIndex);
+    return acquire();
 }
 
 VALIDATE_HOOK(hkvkSetHdrMetadataEXT, PFN_vkSetHdrMetadataEXT)
@@ -2006,7 +2181,7 @@ PFN_vkVoidFunction hkvkGetInstanceProcAddr(VkInstance instance, const char* pNam
     if (auto direct = StreamlineSwapchainFunction(pName, _ReturnAddress()))
         return direct;
 
-    if (auto lowLatencyInput = LowLatencyInputHook(pName, orgFunc, _ReturnAddress()))
+    if (auto lowLatencyInput = LowLatencyInputHook(pName, orgFunc, _ReturnAddress(), false))
         return lowLatencyInput;
 
     auto result = VulkanSpoofing::hkvkGetInstanceProcAddr(orgFunc, pName);
@@ -2080,7 +2255,7 @@ PFN_vkVoidFunction hkvkGetDeviceProcAddr(VkDevice device, const char* pName)
     if (auto direct = StreamlineSwapchainFunction(pName, _ReturnAddress()))
         return direct;
 
-    if (auto lowLatencyInput = LowLatencyInputHook(pName, orgFunc, _ReturnAddress()))
+    if (auto lowLatencyInput = LowLatencyInputHook(pName, orgFunc, _ReturnAddress(), true))
         return lowLatencyInput;
 
     auto result = VulkanSpoofing::hkvkGetDeviceProcAddr(orgFunc, pName);
@@ -2138,6 +2313,8 @@ bool VulkanHooks::Lfx2Capable()
 }
 
 bool VulkanHooks::InFGCall() { return _inFGCall; }
+
+VkResult VulkanHooks::TakeRecreateRequest() { return std::exchange(_recreateResult, VK_SUCCESS); }
 
 PFN_vkVoidFunction VulkanHooks::GetDeviceProcAddr(VkDevice device, const char* pName)
 {

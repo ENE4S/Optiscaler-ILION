@@ -83,12 +83,19 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     // Keep that exact absolute path distinct from game-facing NGX interception.
     if (State::Instance().dlssExternalBackend)
     {
-        wchar_t corePath[32768] {};
-        const auto length = GetEnvironmentVariableW(L"D4R_NGX_CORE", corePath, 32768);
-        if (length && length < 32768 &&
-            Util::ToLower(std::filesystem::path(libName).lexically_normal().wstring()) ==
-                Util::ToLower(std::filesystem::path(corePath).lexically_normal().wstring()))
-            return nullptr;
+        // ILION 1.5.4: the path goes on the heap. A 64 KB array here made every LoadLibrary through this hook ask 64 KB
+        // of stack, even with this branch off, and small-stack threads (WinHTTP's, which Kerosene starts) overflowed
+        const auto needed = GetEnvironmentVariableW(L"D4R_NGX_CORE", nullptr, 0);
+        if (needed > 1 && needed <= 32768)
+        {
+            std::wstring corePath(needed, L'\0');
+            const auto length = GetEnvironmentVariableW(L"D4R_NGX_CORE", corePath.data(), needed);
+            corePath.resize(length < needed ? length : 0);
+            if (!corePath.empty() &&
+                Util::ToLower(std::filesystem::path(libName).lexically_normal().wstring()) ==
+                    Util::ToLower(std::filesystem::path(corePath).lexically_normal().wstring()))
+                return nullptr;
+        }
     }
 
 #ifdef LOG_LIB_OPERATIONS

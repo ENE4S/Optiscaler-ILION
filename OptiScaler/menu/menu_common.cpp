@@ -53,6 +53,7 @@
 
 #include <nvapi/fakenvapi.h>
 #include <hooks/Reflex_Hooks.h>
+#include <hooks/ExactSwapchain_Vk.h> // ILION 1.5.4
 
 #include <BuildInfo.h>
 #include <version_check.h>
@@ -60,6 +61,7 @@
 #include <imgui/imgui_internal.h>
 #include "ilion_visual_panel.h"
 #include "ilion_theme.h"
+#include "ilion_tochka.h"
 #include "ilion_info.h"
 #include "ilion_d4r_panel.h"
 #include <shaders/image_adjust/ImageAdjust_Common.h>
@@ -893,6 +895,11 @@ static UpscalerStatus StatusOf(const IlionUpscalers::Entry* entry, IFeature* fea
                 FfxApiProxy::SrDiagDescribeModule(active.module, &activePath);
 
             status.active = IlionUpscalers::SamePath(activePath, path);
+
+            // ILION: the default FSR 4 is the AMD driver's, called directly: the dll that ran the last upscale is then
+            // the driver's, not the default one
+            if (entry == nullptr && FfxApiProxy::DriverRunsAsChosen(active.module))
+                status.active = true;
 
             // An FSR 4 dll also offers FSR 3.1: it is FSR 4 that runs only when the provider created is a 4.x one
             if (entry == nullptr || entry->family == IlionUpscalers::Family::Fsr4)
@@ -16188,13 +16195,15 @@ void MenuCommon::RenderActiveImageSettings(RenderMenuContext& ctx)
 
         if (selectedMode == 4)
         {
-            const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50" };
-            int optiModel = std::clamp(config->OptiSharpenModel.value_or_default(), 0, 2);
+            const char* optiModels[] = { "Natural D10", "B50-E1", "Crisp D10 p50", "GT-16-Rich" };
+            int optiModel =
+                std::clamp(config->OptiSharpenModel.value_or_default(), 0, IM_ARRAYSIZE(optiModels) - 1);
             if (ImGui::Combo(TrL("OptiSharpen model"), &optiModel, optiModels, IM_ARRAYSIZE(optiModels)))
                 config->OptiSharpenModel = optiModel;
             ShowTooltip("Natural D10 (default): Natural sharpening.\n"
                         "B50-E1: Natural, blended with a model taught by DLSS M, fewer dark outlines.\n"
-                        "Crisp D10 p50: Stronger.");
+                        "Crisp D10 p50: Stronger.\n"
+                        "GT-16-Rich: Recovers more fine detail and texture, try 0.32 sharpness.");
         }
 
         ShowTooltip("Select the sharpening filter to apply.\n\n"
@@ -18652,7 +18661,28 @@ void MenuCommon::RenderVsyncSettings(RenderMenuContext& ctx)
             const char* preview = forced.has_value() ? VulkanHooks::PresentModeName(forced.value()) : Tr("Game's");
             bool changed = false;
 
-            if (ImGui::BeginCombo(TrL("Present Mode"), preview))
+            // ILION 1.5.4 (upstream): images are copied when the mode needs more of them than the game takes
+            const auto copyStatus = ExactSwapchain_Vk::GetStatus();
+            const auto comboPos = ImGui::GetCursorScreenPos();
+            const float comboWidth = ImGui::CalcItemWidth();
+            auto comboDrawList = ImGui::GetWindowDrawList(); // The popup's is the current one while the combo is open
+
+            const bool comboOpen = ImGui::BeginCombo(TrL("Present Mode"), preview);
+
+            // Dimmed tag in the combo itself, left of its arrow
+            if (copyStatus.has_value())
+            {
+                const char* tag = Tr("Copy##PresentMode");
+                const char* tagEnd = strstr(tag, "##");
+                auto& style = ImGui::GetStyle();
+
+                const ImVec2 tagPos(comboPos.x + comboWidth - ImGui::GetFrameHeight() - style.FramePadding.x -
+                                        ImGui::CalcTextSize(tag, tagEnd).x,
+                                    comboPos.y + style.FramePadding.y);
+                comboDrawList->AddText(tagPos, ImGui::GetColorU32(ImGuiCol_TextDisabled), tag, tagEnd);
+            }
+
+            if (comboOpen)
             {
                 if (ImGui::Selectable(Tr("Game's"), !forced.has_value()))
                 {
@@ -18685,6 +18715,14 @@ void MenuCommon::RenderVsyncSettings(RenderMenuContext& ctx)
                         "FIFO Latest Ready: V-Sync, shows the newest ready frame at each refresh.\n\n"
                         "Mailbox and FIFO Latest Ready can drop generated frames above the refresh rate.\n"
                         "Only modes the display supports are listed.");
+
+            if (copyStatus.has_value())
+            {
+                ImGui::TextDisabled(Tr("Copy: %u images shown, %u used by the game"), copyStatus->swapchainImages,
+                                    copyStatus->gameImages);
+                ShowTooltip("This mode's swapchain has more images than the game can take. The game renders to its own\n"
+                            "ones and each frame is copied when presented. Has a small performance impact.");
+            }
 
             if (state.vkGamePresentMode >= 0)
                 ImGui::Text(Tr("Game's present mode: %s"), VulkanHooks::PresentModeName(state.vkGamePresentMode));
@@ -21808,6 +21846,8 @@ void MenuCommon::RenderNeuralRendering(RenderMenuContext& ctx)
         else if (st.valid && st.layerState == 1)
         {
             line = NrL("Processing.", "Procesando.", "Processando.", "Обработка.");
+            if (!st.reuseNote.empty())
+                line += " " + st.reuseNote; // frame reuse (Mochizuki 0.1.1): what it does or why it does not run
             colour = IlionTheme::LampGreen;
         }
         else if (st.valid && st.layerState == 3 && !st.note.empty())
@@ -21871,7 +21911,8 @@ void MenuCommon::RenderNeuralRendering(RenderMenuContext& ctx)
         const ImVec4 green = IlionTheme::LampGreen, amberC = IlionTheme::LampAmber, cyan = IlionTheme::InfoBlue;
         const ImVec4 red = IlionTheme::ShellPal::Red;
         const ImVec4 dim = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-        const float nrPerSec = st.valid && st.layerState == 1 ? rates.baseFps * (float) std::max(1u, st.passes) : 0.0f;
+        const float nrPerSec =
+            st.valid && st.layerState == 1 ? rates.baseFps * st.reuseShare * (float) std::max(1u, st.passes) : 0.0f;
         row(NrL("Base FPS", "FPS base", "FPS base", "Базовый FPS"), StrFmt("%.0f", rates.baseFps), &green);
         row(NrL("Game presents", "Present del juego", "Present do jogo", "Present игры"), StrFmt("%.0f", rates.presentedFps));
         row(NrL("Inferences", "Inferencias", "Inferências", "Инференсы"),
@@ -22141,6 +22182,29 @@ void MenuCommon::RenderNeuralRendering(RenderMenuContext& ctx)
             slider("##NrWork", NrL("Compressed", "Comprimida", "Comprimida", "Сжатая"), &s.spatialWork, 25.f, 100.f, "%.0f%%",
                    NrL("The compressed image's size, percent of the image.", "Tamaño de la imagen comprimida, en % de la imagen.",
                        "Tamanho da imagem comprimida, em % da imagem.", "Размер сжатого изображения, % изображения."));
+            ImGui::EndDisabled();
+            // ILION 1.5.5 (Mochizuki 0.1.1): frame reuse, its Unidirectional modes (no picture delay). Off at every start
+            const char* reuses[] = { NrL("Off", "Apagada", "Desligada", "Выкл."),
+                                     NrL("On, whole network", "Activa, red completa", "Ativa, rede completa", "Вкл., вся сеть"),
+                                     NrL("On, network split", "Activa, red repartida", "Ativa, rede dividida", "Вкл., сеть разделена") };
+            next(false);
+            combo("##NrReuse", NrL("Frame reuse", "Reutilización de cuadros", "Reutilização de quadros", "Повтор кадров"), &s.reuse,
+                  reuses, 3,
+                  NrL("The network runs on part of the frames; the ones in between are rebuilt from the last NR frame and the "
+                      "game's motion vectors. Faster, with no picture delay; less exact in fast motion. Off at every start.",
+                      "La red corre en parte de los cuadros; los intermedios se rehacen con el último cuadro de NR y los vectores "
+                      "de movimiento del juego. Más rápido, sin retraso de imagen; menos exacto en movimientos rápidos. Se apaga "
+                      "en cada inicio.",
+                      "A rede roda em parte dos quadros; os intermediários são refeitos com o último quadro de NR e os vetores "
+                      "de movimento do jogo. Mais rápido, sem atraso de imagem; menos exato em movimentos rápidos. Desliga a "
+                      "cada início.",
+                      "Сеть работает на части кадров; промежуточные восстанавливаются из последнего кадра NR и векторов "
+                      "движения игры. Быстрее, без задержки изображения; менее точно в быстром движении. Выключается при "
+                      "каждом запуске."));
+            ImGui::BeginDisabled(s.reuse == 0);
+            next(true);
+            sliderInt("##NrReuseFrames", NrL("Reused frames", "Cuadros reutilizados", "Quadros reutilizados", "Повторных кадров"),
+                      &s.reuseFrames, 1, 7);
             ImGui::EndDisabled();
             ImGui::EndTable();
         }

@@ -702,7 +702,13 @@ void LoadAsiPlugins()
 
     LOG_DEBUG(L"Checking {} for *.asi", folderPath);
 
-    if (!std::filesystem::exists(pluginPath))
+    // ILION 1.5.5: a manual install may have no plugins folder, and Neural Rendering (loaded below, from its own folder)
+    // must not depend on it
+    std::error_code folderError;
+    if (!std::filesystem::exists(pluginPath, folderError) && DlssNr::Mochi::Chosen())
+        std::filesystem::create_directories(pluginPath, folderError);
+
+    if (!std::filesystem::exists(pluginPath, folderError))
         return;
 
     // ILION 1.5.1: no XeMFG variant in the ini (auto) and the Clasica folder installed: Clasica, as the 1.4.1.2 ini had it.
@@ -2040,6 +2046,15 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
 
     if (quirks & GameQuirk::PadToMaxUpscaleSize)
         stringQuirks.push_back("Keep DLSS/XeSS at the max FFX upscale size");
+
+    if (quirks & GameQuirk::ExactSwapchainImageCount)
+        stringQuirks.push_back("Limit Vulkan swapchains to the image count the game asked for");
+
+    if (quirks & GameQuirk::NvngxSwapchainUpgrade)
+        stringQuirks.push_back("Create the game's swapchain through Streamline");
+
+    if (quirks & GameQuirk::ReleaseDlssMemoryWithFeature)
+        stringQuirks.push_back("Release DLSS memory before Streamline shuts down");
 
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)

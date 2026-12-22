@@ -247,18 +247,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             if (FGXeFGInterpolationCount.has_value() && FGXeFGInterpolationCount.value() < 1)
                 FGXeFGInterpolationCount.reset();
 
-            FGXeFGDynamicMFG.set_from_config(std::nullopt); // ILION 1.5.0: every dynamic MFG starts off; the value saved by an earlier session is ignored (the user turns it on)
-            FGXeFGFramerateTargetDMFG.set_from_config(readFloat("XeFG", "FramerateTargetDMFG"));
-            if (FGXeFGFramerateTargetDMFG.has_value() && FGXeFGFramerateTargetDMFG.value() < 10.0f)
-                FGXeFGFramerateTargetDMFG.reset();
-
-            FGXeFGRoundingDMFG.set_from_config(readInt("XeFG", "RoundingDMFG"));
-            if (FGXeFGRoundingDMFG.has_value() && (FGXeFGRoundingDMFG.value() < 0 || FGXeFGRoundingDMFG.value() > 2))
-                FGXeFGRoundingDMFG.reset();
-
-            FGXeFGDynamicAllow1X.set_from_config(readBool("XeFG", "DynamicAllow1X"));
-            FGXeFGTargetAsCapDMFG.set_from_config(readBool("XeFG", "TargetAsCapDMFG"));
-
             FGXeFGOverrideInterpolationCount.set_from_config(readInt("XeFG", "OverrideInterpolationCount"));
             if (FGXeFGOverrideInterpolationCount.has_value() &&
                 (FGXeFGOverrideInterpolationCount.value() < 0 || FGXeFGOverrideInterpolationCount.value() > 5))
@@ -504,6 +492,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
 
             NvngxFGDispatchFlags.set_from_config(readUInt("NvngxFG", "DispatchFlags"));
             NvngxFGShowDebug.set_from_config(readBool("NvngxFG", "ShowDebug"));
+            NvngxFGUpgradeSwapchain.set_from_config(readBool("NvngxFG", "UpgradeSwapchain"));
 
             // Older configs keep it in [NvngxFG], it only applied with DLSSG via Nvngx as FG Input
             if (FGInput.value_or_default() == FGInput::NvngxFG)
@@ -681,7 +670,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
                 BabaNeuralDebugView.set_from_config(std::clamp(setting.value(), 0, 2));
 
             if (auto setting = readInt("CAS", "OptiSharpenModel"); setting.has_value())
-                OptiSharpenModel.set_from_config(std::clamp(setting.value(), 0, 2));
+                OptiSharpenModel.set_from_config(std::clamp(setting.value(), 0, 3));
 
             if (auto setting = readInt("CAS", "OptiSharpenDebugView"); setting.has_value())
                 OptiSharpenDebugView.set_from_config(std::clamp(setting.value(), 0, 2));
@@ -1670,14 +1659,6 @@ bool Config::SaveIni()
 
         ini.SetValue("XeFG", "InterpolationCount",
                      GetIntValue(Instance()->FGXeFGInterpolationCount.value_for_config()).c_str());
-        ini.SetValue("XeFG", "DynamicMFG", GetBoolValue(Instance()->FGXeFGDynamicMFG.value_for_config()).c_str());
-        ini.SetValue("XeFG", "FramerateTargetDMFG",
-                     GetFloatValue(Instance()->FGXeFGFramerateTargetDMFG.value_for_config()).c_str());
-        ini.SetValue("XeFG", "RoundingDMFG", GetIntValue(Instance()->FGXeFGRoundingDMFG.value_for_config()).c_str());
-        ini.SetValue("XeFG", "DynamicAllow1X",
-                     GetBoolValue(Instance()->FGXeFGDynamicAllow1X.value_for_config()).c_str());
-        ini.SetValue("XeFG", "TargetAsCapDMFG",
-                     GetBoolValue(Instance()->FGXeFGTargetAsCapDMFG.value_for_config()).c_str());
         ini.SetValue("XeFG", "OverrideInterpolationCount",
                      GetIntValue(Instance()->FGXeFGOverrideInterpolationCount.value_for_config()).c_str());
         ini.SetValue("XeFG", "IgnoreInitChecks",
@@ -1952,6 +1933,8 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
         ini.SetValue("NvngxFG", "DispatchFlags",
                      GetIntValue(Instance()->NvngxFGDispatchFlags.value_for_config(), true).c_str());
         ini.SetValue("NvngxFG", "ShowDebug", GetBoolValue(Instance()->NvngxFGShowDebug.value_for_config()).c_str());
+        ini.SetValue("NvngxFG", "UpgradeSwapchain",
+                     GetBoolValue(Instance()->NvngxFGUpgradeSwapchain.value_for_config()).c_str());
     }
 
     // Sharpness

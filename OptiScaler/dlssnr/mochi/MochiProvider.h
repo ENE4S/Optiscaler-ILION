@@ -68,6 +68,10 @@ struct Settings
     bool spatial = false;
     float spatialCenter = 80.0f, spatialWork = 90.0f;
     int residency = 2; // networks not running: 0 auto, 1 resident, 2 offload (RAM), 3 minimal (rebuilt)
+    // Frame reuse (Mochizuki 0.1.1, Unidirectional: no picture delay): 0 off, 1 the network whole on its frame, 2 the
+    // network split over the frames. Off at every start
+    int reuse = 0;
+    int reuseFrames = 1; // frames rebuilt after each NR frame, 1-7
 };
 Settings Read();
 void Write(const Settings& s);
@@ -95,6 +99,8 @@ struct Status
     std::string state;
     unsigned layerState = 0; // the layer's last run: 0 none lately, 1 ran, 2 building its network, 3 skipped (note)
     std::string note;        // why the layer was skipped, or what it waits for
+    std::string reuseNote;   // 0.1.1 frame reuse: why it does not run, or what it does ("" none)
+    float reuseShare = 1.0f; // share of the game's frames the network ran on lately (1 without frame reuse)
     unsigned vramNrMiB = 0, vramProcessMiB = 0, vramBudgetMiB = 0;
 };
 Status Poll();

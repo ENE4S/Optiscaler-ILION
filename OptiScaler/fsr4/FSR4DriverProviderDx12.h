@@ -40,6 +40,9 @@ class FSR4DriverProviderDx12
     static ffxReturnCode_t Configure(ffxContext* context, const ffxConfigureDescHeader* desc);
     static ffxReturnCode_t Query(ffxContext* context, ffxQueryDescHeader* desc);
     static ffxReturnCode_t Dispatch(ffxContext* context, const ffxDispatchDescHeader* desc);
+
+    // ILION: the driver's own dispatch function, for the diagnostics that say which dll upscales
+    static void* DispatchFunction();
 };
 
 // AMD driver extension interfaces Opti gives to the game and the FFX SDK

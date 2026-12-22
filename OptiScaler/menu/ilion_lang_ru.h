@@ -1202,6 +1202,8 @@ inline constexpr Translation kRussian[] = {
     { "System", "Система" },
     { "Hooks / Config", "Хуки / конфигурация" },
     { "Open Wiki", "Открыть Wiki" },
+    { "Haven't seen TOCHKA?", "Ещё не видели TOCHKA?" },
+    { "Opens canaldeene.com in your default browser", "Открывает canaldeene.com в браузере по умолчанию" },
     { "Save Settings", "Сохранить настройки" },
     { "Close", "Закрыть" },
     { "Click to open the OptiScaler Wiki page\nin your default browser\n\nCompatibility list with known game issues\nand workarounds, FG options explained\nand other useful info", "Нажмите, чтобы открыть страницу Wiki OptiScaler\nв браузере по умолчанию\n\nСписок совместимости с известными проблемами игр\nи обходными путями, объяснения параметров FG\nи другая полезная информация" },
@@ -1912,6 +1914,10 @@ inline constexpr Translation kRussian[] = {
     { "Game's", "Игры" },
     { "Game's present mode: %s", "Режим вывода игры: %s" },
     { "Overrides the game's Vulkan present mode, the game recreates its swapchain to apply it.\n\nImmediate: no V-Sync, tears.\nMailbox: no tearing, newest frame replaces the queued one.\nFIFO: V-Sync.\nFIFO Relaxed: V-Sync, tears when below the refresh rate.\nFIFO Latest Ready: V-Sync, shows the newest ready frame at each refresh.\n\nMailbox and FIFO Latest Ready can drop generated frames above the refresh rate.\nOnly modes the display supports are listed.", "Заменяет режим вывода Vulkan игры; игра пересоздаёт swapchain, чтобы применить его.\n\nImmediate: без V-Sync, с разрывами.\nMailbox: без разрывов, новый кадр заменяет кадр в очереди.\nFIFO: V-Sync.\nFIFO Relaxed: V-Sync, разрывы ниже частоты обновления.\nFIFO Latest Ready: V-Sync, показывает последний готовый кадр при каждом обновлении.\n\nMailbox и FIFO Latest Ready могут отбрасывать сгенерированные кадры выше частоты обновления.\nПоказаны только режимы, которые поддерживает экран." },
+    { "Natural D10 (default): Natural sharpening.\nB50-E1: Natural, blended with a model taught by DLSS M, fewer dark outlines.\nCrisp D10 p50: Stronger.\nGT-16-Rich: Recovers more fine detail and texture, try 0.32 sharpness.", "Natural D10 (по умолчанию): естественная резкость.\nB50-E1: естественная, с добавлением модели, обученной на DLSS M; меньше тёмных контуров.\nCrisp D10 p50: сильнее.\nGT-16-Rich: лучше восстанавливает мелкие детали и текстуры, попробуйте резкость 0.32." }, // ILION 1.5.4
+    { "Copy##PresentMode", "Копия##PresentMode" }, // ILION 1.5.4
+    { "Copy: %u images shown, %u used by the game", "Копия: %u изображений на экране, %u в игре" }, // ILION 1.5.4
+    { "This mode's swapchain has more images than the game can take. The game renders to its own\nones and each frame is copied when presented. Has a small performance impact.", "В swapchain этого режима больше изображений, чем поддерживает игра. Игра рисует в свои,\nи каждый кадр копируется при выводе. Немного снижает производительность." }, // ILION 1.5.4
     { "FSR (AMD SDK dll, uses the driver's FSR 4)", "FSR (dll SDK AMD, использует FSR 4 драйвера)" },
     { "Driver / RenderQueue / GpuRender: not measurable without the driver's latency reports", "Driver / RenderQueue / GpuRender: не измеряются без отчётов о задержке драйвера" },
     { "Driver / Queue / GPU", "Драйвер / Очередь / GPU" },

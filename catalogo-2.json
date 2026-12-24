@@ -1,6 +1,6 @@
 {
  "formato": 2,
- "fecha": "2026-12-22",
+ "fecha": "2026-12-23",
  "mods": [
   {
    "id": "xmx",
@@ -12,13 +12,13 @@
    "version": "build-10",
    "sha256": "838dcc6c2f9b367b5b98a5731c07b90c7f610ddde7da1422a0595680cc4157b0",
    "paquete": "dlssg-to-xefg-10.zip",
-   "descripcion": "XeFG con el modelo XMX portado, hasta ×6, como reemplazo de DLSS FG.",
+   "descripcion": "DLSS FG → Intel XeFG con el modelo XMX portado, hasta ×6. Solo DirectX 12.",
    "para": [
     "*"
    ],
    "api": "DX12",
    "dependencias": "Su propia libxess_fg de Intel (1.3.1 o 1.3.4) en su carpeta; Setup la coloca.",
-   "conflictos": "Una sola implementación de DLSS FG activa; con XMX no se cargan las variantes XeMFG.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx. Con XMX no se cargan las variantes XeMFG.",
    "fuente": "github.com/realdody/dlssg-to-xefg-xmx",
    "recomendado": [
     "rdna3"
@@ -34,18 +34,41 @@
    "version": "build-6",
    "sha256": "8edb7357ec92e22bd4cc4415e943504893ad22b405450a60bb060a6e4496ed5a",
    "paquete": "dlssg-to-xefg-6.zip",
-   "descripcion": "El original de DLSS FG → Intel XeFG, hasta ×6. Necesita ILION 1.4.1.2.",
+   "descripcion": "El original de DLSS FG → Intel XeFG, hasta ×6. DirectX 12, y Vulkan con ILION 1.5.6 o posterior.",
    "para": [
     "*"
    ],
    "api": "DX12 · Vulkan",
    "dependencias": "libxess_fg 1.3.1 o 1.3.4 (la 1.3.1 ya va en la base).",
-   "conflictos": "Una sola implementación de DLSS FG activa.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
    "fuente": "github.com/FakeMichau/dlssg-to-xefg"
+  },
+  {
+   "id": "noexcuse-fg",
+   "nombre": "NoExcuse-FG",
+   "autor": "versodv",
+   "categoria": "externo",
+   "estado": "experimental",
+   "receta": "NoExcuse-FG",
+   "version": "v1.5.9.4",
+   "sha256": "a98ec029852d80937510eb0695326a78224c956236d9e4a470aec2fd595bf547",
+   "paquete": "noexcuse-fg-v1.5.9.4-release.zip",
+   "descripcion": "Generación de fotogramas FSR 4 ML en Radeon RX 6000, RX 7000 y RX 9000, de ×2 a ×6. Solo DirectX 12. Creado por versodv: se descarga sin modificar de su GitHub oficial, con su permiso. Licencia de uso personal y no comercial, incluida en la instalación.",
+   "para": [
+    "rdna4",
+    "rdna3",
+    "rdna2"
+   ],
+   "api": "DX12",
+   "dependencias": "ILION 1.5.6 o posterior. En RX 6000 y RX 7000, Setup prepara una vez sus shaders en tu PC con el compilador de Microsoft (alrededor de un minuto).",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
+   "fuente": "github.com/versodv/noexcuse-fg",
+   "setupMinimo": "0.4.8"
   },
   {
    "id": "artur",
    "nombre": "Multi Frame Generation Enabler (Artur)",
+   "titulo": "Enabler (DLSS Enabler, de Artur)",
    "autor": "Artur Graniszewski",
    "categoria": "externo",
    "estado": "estable",
@@ -53,18 +76,19 @@
    "version": "ilion-componentes-1",
    "sha256": "9b240643d5d6ab466b66ec321cc7fc5a9d182e3ea93647cbe93e20e7955fe7c2",
    "paquete": "ILION-extras-1.zip",
-   "descripcion": "La DLL de DLSS Enabler que usa ILION: FG y MFG (×3 probado) en GPU sin DLSS FG nativo.",
+   "descripcion": "La DLL de DLSS Enabler que usa ILION, en GPU sin DLSS FG nativo. En el menú: «Enabler» y «FFX + Enabler». Solo DirectX 12.",
    "para": [
     "*"
    ],
    "api": "DX12",
    "dependencias": "FidelityFX de la base.",
-   "conflictos": "Una sola implementación de DLSS FG activa.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
    "fuente": "github.com/ENE4S/Optiscaler-ILION (ilion-componentes-1, DLSS Enabler 4.10.0.18, MIT)"
   },
   {
    "id": "mfg-unlocker",
    "nombre": "MFG-Unlocker",
+   "titulo": "MFG-Unlocker (dashdogy)",
    "autor": "dashdogy",
    "categoria": "externo",
    "estado": "estable",
@@ -72,7 +96,7 @@
    "version": "v1.7.0",
    "sha256": "5bd19d03288e1ece1d0bb2030ac072b36758045028da192044dcaad73fd901dd",
    "paquete": "MFGUnlocker-v1.7.0.zip",
-   "descripcion": "Variante XeMFG para la salida XeFG de ILION, hasta ×6. Se elige en Plugins › XeMfgVariant.",
+   "descripcion": "Variante XeMFG para la salida XeFG de ILION, hasta ×6. Se elige en Frame Generation › Variante de XeMFG.",
    "para": [
     "*"
    ],
@@ -84,6 +108,7 @@
   {
    "id": "mfg-unlocker-172",
    "nombre": "MFG-Unlocker 1.7.2",
+   "titulo": "MFG-Unlocker 1.7.2 (dashdogy)",
    "autor": "dashdogy",
    "categoria": "variante",
    "estado": "experimental",
@@ -103,6 +128,7 @@
   {
    "id": "anr",
    "nombre": "Apex Neural Rendering FG (ANR)",
+   "titulo": "ANR FG (Apex Neural Rendering)",
    "autor": "Apex Compute",
    "categoria": "externo",
    "estado": "experimental",
@@ -110,13 +136,13 @@
    "version": "FG-V.B20",
    "sha256": "750885d982b0e58e815004da698999f3b85f20c84a28c33cc15ae54e555f70ae",
    "paquete": "anr-fg-V.B20-addon.zip",
-   "descripcion": "Generación de fotogramas neuronal (beta), hasta ×6, como reemplazo de DLSS FG. No es el Neural Rendering de escalado.",
+   "descripcion": "Generación de fotogramas neuronal (beta), hasta ×6. Solo DirectX 12. No es el Neural Rendering de imagen.",
    "para": [
     "*"
    ],
    "api": "DX12",
    "dependencias": "Ninguna externa. ILION 1.4.1.1 o posterior.",
-   "conflictos": "Una sola implementación de DLSS FG activa.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
    "fuente": "github.com/apex-compute/ANR"
   },
   {
@@ -167,20 +193,21 @@
   {
    "id": "fg-lite",
    "nombre": "FG Lite (HelixSR 2.0.0)",
+   "titulo": "NVIDIA FG Lite (HelixSR)",
    "autor": "lonewolf0622",
    "categoria": "externo",
-   "estado": "sin verificar",
+   "estado": "experimental",
    "receta": "FG Lite (HelixSR 2.0.0)",
    "version": "v2.0.0",
    "sha256": "0d60686eddbb0abd680b27d12a088344b212464ebf0a2dc18d10387e1c817f52",
    "paquete": "HelixSR-2.0.0.zip",
-   "descripcion": "Frame Generation de NVIDIA reconstruida con shaders normales. Solo AMD. Se construye en tu PC (varios minutos).",
+   "descripcion": "Frame Generation de NVIDIA reconstruida con shaders normales, ×2. Solo AMD, DirectX 12. Se construye en tu PC (varios minutos).",
    "para": [
     "amd"
    ],
    "api": "DX12",
    "dependencias": "DLL de NVIDIA que descarga el setup de HelixSR.",
-   "conflictos": "Una sola implementación de DLSS FG activa.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
    "fuente": "github.com/lonewolf0622/HelixSR"
   },
   {
@@ -241,10 +268,11 @@
   {
    "id": "nukem",
    "nombre": "Nukem · dlssg-to-fsr3 0.130",
+   "titulo": "Nukem's (dlssg-to-fsr3 0.130)",
    "autor": "Nukem9 · OptiScaler",
    "categoria": "integrado",
    "estado": "estable",
-   "descripcion": "Va en la base congelada (OptiScaler\\dlssg_to_fsr3_amd_is_better.dll).",
+   "descripcion": "DLSS FG → FSR 3, ×2. Se instala con ILION (OptiScaler\\dlssg_to_fsr3_amd_is_better.dll). DirectX 12 y Vulkan.",
    "para": [
     "*"
    ],
@@ -310,7 +338,7 @@
    "autor": "comunidad",
    "categoria": "integrado",
    "estado": "paquete local",
-   "descripcion": "Variantes XeMFG Clásica y WMMA (y OptiPatcher oficial v0.42): se instalan con ILION; se eligen en Plugins › XeMfgVariant.",
+   "descripcion": "Variantes XeMFG Clásica y WMMA (y OptiPatcher oficial v0.42): se instalan con ILION; se eligen en Frame Generation › Variante de XeMFG.",
    "para": [
     "*"
    ],
@@ -378,6 +406,7 @@
   {
    "id": "openrr",
    "nombre": "OpenRR-ASI (Ray Reconstruction)",
+   "titulo": "OpenRR · OtterRR (Ray Reconstruction)",
    "autor": "TheAutomatic",
    "categoria": "externo",
    "estado": "experimental",
@@ -490,6 +519,71 @@
    "Neural Rendering do ILION em Radeon RX 7000 e RX 9000 (DLSSNR-AMD de Mochizuki). IMPORTANTE: precisa do arquivo oficial da NVIDIA nvngx_dlssnr.dll, versão 310.9.16, que você deve ter antes (vem com os jogos que trazem DLSS Neural Rendering). O Setup não o baixa nem o inclui: procura-o nos seus jogos ou pede-o. Vem desligado e com escala ×0.75: ativa-se em ILION › Melhorias › Neural Rendering ou com F6.",
    "Neural Rendering ILION на Radeon RX 7000 и RX 9000 (DLSSNR-AMD от Mochizuki). ВАЖНО: нужен официальный файл NVIDIA nvngx_dlssnr.dll версии 310.9.16, который у вас должен быть заранее (есть в играх с DLSS Neural Rendering). Setup его не скачивает и не включает: ищет его в ваших играх или запрашивает. По умолчанию выключен, масштаб ×0.75: включается в ILION › Графика › Neural Rendering или клавишей F6.",
    "ILION's Neural Rendering on Radeon RX 7000 and RX 9000 (Mochizuki's DLSSNR-AMD). IMPORTANT: it needs NVIDIA's official file nvngx_dlssnr.dll, version 310.9.16, which you must already have (it comes with games that have DLSS Neural Rendering). Setup neither downloads nor includes it: it looks for it in your games or asks for it. It comes off and at ×0.75 scale: turn it on in ILION › Image › Neural Rendering or with F6."
+  ],
+  "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.": [
+   "Nenhum: você pode ter vários e o ILION usa só o que você escolher em Frame Generation › Substituto do Nvngx para FG.",
+   "Нет: можно установить несколько, ILION использует только выбранный в «Генерация кадров › Замена Nvngx для FG».",
+   "None: you can have several and ILION only uses the one you choose in Frame Generation › FG Nvngx Replacement."
+  ],
+  "DLSS FG → Intel XeFG con el modelo XMX portado, hasta ×6. Solo DirectX 12.": [
+   "DLSS FG → Intel XeFG com o modelo XMX portado, até ×6. Só DirectX 12.",
+   "DLSS FG → Intel XeFG с портированной моделью XMX, до ×6. Только DirectX 12.",
+   "DLSS FG → Intel XeFG with the ported XMX model, up to ×6. DirectX 12 only."
+  ],
+  "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx. Con XMX no se cargan las variantes XeMFG.": [
+   "Nenhum: você pode ter vários e o ILION usa só o que você escolher em Frame Generation › Substituto do Nvngx para FG. Com XMX as variantes XeMFG não são carregadas.",
+   "Нет: можно установить несколько, ILION использует только выбранный в «Генерация кадров › Замена Nvngx для FG». С XMX варианты XeMFG не загружаются.",
+   "None: you can have several and ILION only uses the one you choose in Frame Generation › FG Nvngx Replacement. With XMX the XeMFG variants aren't loaded."
+  ],
+  "El original de DLSS FG → Intel XeFG, hasta ×6. DirectX 12, y Vulkan con ILION 1.5.6 o posterior.": [
+   "O original de DLSS FG → Intel XeFG, até ×6. DirectX 12, e Vulkan com o ILION 1.5.6 ou posterior.",
+   "Оригинальный DLSS FG → Intel XeFG, до ×6. DirectX 12, а также Vulkan с ILION 1.5.6 или новее.",
+   "The original DLSS FG → Intel XeFG, up to ×6. DirectX 12, and Vulkan with ILION 1.5.6 or later."
+  ],
+  "La DLL de DLSS Enabler que usa ILION, en GPU sin DLSS FG nativo. En el menú: «Enabler» y «FFX + Enabler». Solo DirectX 12.": [
+   "A DLL do DLSS Enabler que o ILION usa, em GPUs sem DLSS FG nativo. No menu: «Enabler» e «FFX + Enabler». Só DirectX 12.",
+   "DLL DLSS Enabler, которую использует ILION, для GPU без родного DLSS FG. В меню: «Enabler» и «FFX + Enabler». Только DirectX 12.",
+   "The DLSS Enabler DLL ILION uses, on GPUs without native DLSS FG. In the menu: «Enabler» and «FFX + Enabler». DirectX 12 only."
+  ],
+  "Enabler (DLSS Enabler, de Artur)": [
+   "Enabler (DLSS Enabler, de Artur)",
+   "Enabler (DLSS Enabler, автор Artur)",
+   "Enabler (DLSS Enabler, by Artur)"
+  ],
+  "Variante XeMFG para la salida XeFG de ILION, hasta ×6. Se elige en Frame Generation › Variante de XeMFG.": [
+   "Variante XeMFG para a saída XeFG do ILION, até ×6. É escolhida em Frame Generation › Variante do XeMFG.",
+   "Вариант XeMFG для вывода XeFG в ILION, до ×6. Выбирается в «Генерация кадров › Вариант XeMFG».",
+   "XeMFG variant for ILION's XeFG output, up to ×6. Chosen in Frame Generation › XeMFG variant."
+  ],
+  "Generación de fotogramas neuronal (beta), hasta ×6. Solo DirectX 12. No es el Neural Rendering de imagen.": [
+   "Geração de quadros neural (beta), até ×6. Só DirectX 12. Não é o Neural Rendering de imagem.",
+   "Нейронная генерация кадров (бета), до ×6. Только DirectX 12. Это не Neural Rendering изображения.",
+   "Neural frame generation (beta), up to ×6. DirectX 12 only. It isn't the image Neural Rendering."
+  ],
+  "Frame Generation de NVIDIA reconstruida con shaders normales, ×2. Solo AMD, DirectX 12. Se construye en tu PC (varios minutos).": [
+   "Frame Generation da NVIDIA reconstruída com shaders normais, ×2. Só AMD, DirectX 12. É construída no seu PC (vários minutos).",
+   "Frame Generation от NVIDIA, воссозданная на обычных шейдерах, ×2. Только AMD, DirectX 12. Собирается на вашем ПК (несколько минут).",
+   "NVIDIA's Frame Generation rebuilt with ordinary shaders, ×2. AMD only, DirectX 12. Built on your PC (several minutes)."
+  ],
+  "DLSS FG → FSR 3, ×2. Se instala con ILION (OptiScaler\\dlssg_to_fsr3_amd_is_better.dll). DirectX 12 y Vulkan.": [
+   "DLSS FG → FSR 3, ×2. É instalado com o ILION (OptiScaler\\dlssg_to_fsr3_amd_is_better.dll). DirectX 12 e Vulkan.",
+   "DLSS FG → FSR 3, ×2. Устанавливается с ILION (OptiScaler\\dlssg_to_fsr3_amd_is_better.dll). DirectX 12 и Vulkan.",
+   "DLSS FG → FSR 3, ×2. Installed with ILION (OptiScaler\\dlssg_to_fsr3_amd_is_better.dll). DirectX 12 and Vulkan."
+  ],
+  "Variantes XeMFG Clásica y WMMA (y OptiPatcher oficial v0.42): se instalan con ILION; se eligen en Frame Generation › Variante de XeMFG.": [
+   "Variantes XeMFG Clássica e WMMA (e o OptiPatcher oficial v0.42): são instaladas com o ILION; são escolhidas em Frame Generation › Variante do XeMFG.",
+   "Варианты XeMFG Классический и WMMA (и официальный OptiPatcher v0.42): устанавливаются с ILION; выбираются в «Генерация кадров › Вариант XeMFG».",
+   "XeMFG Classic and WMMA variants (and official OptiPatcher v0.42): installed with ILION; chosen in Frame Generation › XeMFG variant."
+  ],
+  "Generación de fotogramas FSR 4 ML en Radeon RX 6000, RX 7000 y RX 9000, de ×2 a ×6. Solo DirectX 12. Creado por versodv: se descarga sin modificar de su GitHub oficial, con su permiso. Licencia de uso personal y no comercial, incluida en la instalación.": [
+   "Geração de quadros FSR 4 ML em Radeon RX 6000, RX 7000 e RX 9000, de ×2 a ×6. Só DirectX 12. Criado por versodv: é baixado sem modificações do seu GitHub oficial, com a permissão dele. Licença de uso pessoal e não comercial, incluída na instalação.",
+   "Генерация кадров FSR 4 ML на Radeon RX 6000, RX 7000 и RX 9000, от ×2 до ×6. Только DirectX 12. Автор — versodv: загружается без изменений с его официального GitHub, с его разрешения. Лицензия для личного некоммерческого использования входит в установку.",
+   "FSR 4 ML frame generation on Radeon RX 6000, RX 7000 and RX 9000, from ×2 to ×6. DirectX 12 only. Made by versodv: downloaded unmodified from their official GitHub, with their permission. Personal, non-commercial license, included in the installation."
+  ],
+  "ILION 1.5.6 o posterior. En RX 6000 y RX 7000, Setup prepara una vez sus shaders en tu PC con el compilador de Microsoft (alrededor de un minuto).": [
+   "ILION 1.5.6 ou posterior. Em RX 6000 e RX 7000, o Setup prepara uma vez os shaders no seu PC com o compilador da Microsoft (cerca de um minuto).",
+   "ILION 1.5.6 или новее. На RX 6000 и RX 7000 Setup один раз готовит шейдеры на вашем ПК компилятором Microsoft (около минуты).",
+   "ILION 1.5.6 or later. On RX 6000 and RX 7000, Setup prepares its shaders once on your PC with Microsoft's compiler (about a minute)."
   ]
  }
 }

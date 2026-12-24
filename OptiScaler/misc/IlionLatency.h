@@ -8,6 +8,10 @@
 //   end of the GPU work       a GPU timestamp written on the present queue right before Present, converted to the CPU
 //                             clock with GetClockCalibration
 //   on screen                 DXGI frame statistics: the refresh in which that Present was shown (flip model only)
+// With frame generation the frame followed is the game's own, never a generated one. Streamline names the game frame each
+// present belongs to (OUT_OF_BAND_PRESENT_START, on the thread that presents): the generated frames of a game frame come
+// first and the game's own is the last present with its number, known once the next number is presented. So the time the
+// generator holds the real frame is in the figure. A generator that names no frame gives no figure.
 // The total is simulation start -> screen of one frame; CPU, GPU and screen are its consecutive parts. A part that
 // can't be measured for a frame is left out with its reason, never filled in. Works only while the overlay shows the
 // block, otherwise every call returns at once.
@@ -20,6 +24,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <mutex>
+#include <utility>
 
 #include <Config.h>
 #include <misc/IlionOverlay.h>
@@ -73,6 +78,7 @@ enum class Missing : int
     Composed,        // DXGI gives no frame statistics
     RefreshNotSeen,  // the frame was shown between two reads of the statistics
     RefreshBeforeGpu, // the refresh DXGI reports comes before the end of the GPU work: no screen time
+    FrameUnknown,     // frame generation runs and nothing tells which present is the game's own frame
     Tearing           // tearing Present not composed: the image changes during scanout, the refresh time is not when it
                       // appeared, so the figure ends at the end of the GPU work
 };
@@ -99,6 +105,7 @@ namespace detail
 constexpr uint32_t kSimulationStart = 0; // SIMULATION_START
 constexpr uint32_t kPresentStart = 4;    // PRESENT_START
 constexpr uint32_t kInputSample = 6;     // INPUT_SAMPLE
+constexpr uint32_t kOutOfBandPresentStart = 11; // OUT_OF_BAND_PRESENT_START
 constexpr int kSlots = 8;                // GPU timestamps in flight
 constexpr size_t kFrames = 32;           // frames followed until they reach the screen
 constexpr size_t kSamples = 64;          // samples the means are taken from
@@ -113,6 +120,8 @@ struct Marker
 struct Frame
 {
     bool open = false;
+    uint64_t id = 0;        // game frame this present belongs to, as Streamline named it; 0 not named
+    bool confirmed = false; // known to be the game's own frame, not a generated one
     uint64_t input = 0;
     uint64_t simulation = 0;
     uint64_t present = 0;
@@ -159,12 +168,18 @@ inline uint64_t presentingFrame = 0;
 inline std::array<Frame, kFrames> frames {};
 inline size_t frameNext = 0;
 inline int current = -1; // frame of the Present being made
+inline int last = -1;    // frame of the Present before it
+inline thread_local uint64_t outOfBandFrame = 0; // game frame of this thread's next Present
+inline uint64_t totalFrames = 0; // simulation start -> end of the GPU work of every real frame measured, since the start
+inline double totalMs = 0.0;
+inline uint64_t screenFrames = 0; // of them, the ones DXGI told the refresh of
+inline double screenMs = 0.0, screenGpuMs = 0.0; // the same frames: simulation start -> screen, and -> end of the GPU work
 inline Gpu gpu;
 inline std::array<Sample, kSamples> samples {};
 inline size_t sampleNext = 0;
-inline std::array<uint32_t, 9> missingCount {}; // per Missing, frames of the current second
+inline std::array<uint32_t, 10> missingCount {}; // per Missing, frames of the current second
 inline Missing lastMissing = Missing::NoFrames;
-inline std::array<uint32_t, 9> lastCounts {}; // missingCount of the last whole second
+inline std::array<uint32_t, 10> lastCounts {}; // missingCount of the last whole second
 inline uint64_t missingSince = 0;
 inline uint64_t settleUntil = 0; // frames presented before this are dropped (reducer change)
 inline int reducer = -1;
@@ -326,6 +341,8 @@ inline void CloseFrame(Frame& frame)
     {
         sample.gpu = QpcToMs((int64_t) (frame.gpuEnd - frame.present));
         sample.toGpu = QpcToMs((int64_t) (frame.gpuEnd - frame.simulation));
+        totalFrames++;
+        totalMs += sample.toGpu;
     }
 
     if (frame.screen != 0)
@@ -335,7 +352,12 @@ inline void CloseFrame(Frame& frame)
         sample.afterPresent = QpcToMs((int64_t) (frame.screen - frame.present));
 
         if (frame.gpuEnd != 0)
+        {
             sample.display = QpcToMs((int64_t) (frame.screen - frame.gpuEnd));
+            screenFrames++;
+            screenMs += sample.system;
+            screenGpuMs += sample.toGpu;
+        }
 
         // The game's input sample, on its own: it isn't part of the total
         if (frame.input != 0 && frame.input <= frame.screen)
@@ -407,6 +429,30 @@ inline void OnMarker(uint32_t type, uint64_t frameId)
         presentingFrame = frameId;
 }
 
+// Streamline is about to present a frame, generated or not, that belongs to this game frame. Same thread as the Present
+inline void OnOutOfBandMarker(uint32_t type, uint64_t frameId)
+{
+    if (type == detail::kOutOfBandPresentStart)
+        detail::outOfBandFrame = frameId;
+}
+
+// Real frames measured from simulation start to the end of their GPU work, and the sum of those times. Always the same
+// two ends, with and without frame generation: the difference of two reads gives the mean of what lies between them
+struct Totals
+{
+    uint64_t frames = 0;
+    double ms = 0.0;
+    uint64_t screenFrames = 0; // the part of them seen on screen, with both ends of those same frames
+    double screenMs = 0.0, screenGpuMs = 0.0;
+    int presentation = -1;
+};
+
+inline Totals ReadTotals()
+{
+    std::scoped_lock guard(detail::lock);
+    return { detail::totalFrames, detail::totalMs, detail::screenFrames, detail::screenMs, detail::screenGpuMs, detail::presentation };
+}
+
 // Takes the marker time when the hooked call returns, whatever path it returns by
 struct MarkerScope
 {
@@ -415,17 +461,37 @@ struct MarkerScope
     ~MarkerScope() { OnMarker(type, frameId); }
 };
 
-// Right before a DirectX 12 Present. Frames generated by frame generation aren't followed, only real ones.
-inline void BeforePresent(ID3D12CommandQueue* queue, bool interpolated, bool tearing)
+// Right before a DirectX 12 Present. generating: frame generation runs, so this can be a generated frame. Every present
+// is followed until it is known whether it is the game's own frame, the generated ones are dropped then.
+inline void BeforePresent(ID3D12CommandQueue* queue, bool generating, bool tearing)
 {
     using namespace detail;
 
     current = -1;
+    const uint64_t id = std::exchange(outOfBandFrame, 0);
 
-    if (queue == nullptr || interpolated || !Enabled())
+    if (queue == nullptr || !Enabled())
         return;
 
     std::scoped_lock guard(lock);
+
+    // Nothing tells which frame this is: not followed, and it settles nothing about the ones before it
+    if (id == 0 && generating)
+    {
+        Note(Missing::FrameUnknown);
+        return;
+    }
+
+    // Another present of the same game frame: the one before it was a generated frame
+    if (last >= 0 && id != 0 && frames[last].id == id)
+        frames[last].open = false;
+
+    // A new game frame: the last present of each one before it was the real frame
+    for (auto& frame : frames)
+    {
+        if (frame.open && frame.id != id)
+            frame.confirmed = true;
+    }
 
     const int index = (int) frameNext;
     frameNext = (frameNext + 1) % kFrames;
@@ -441,10 +507,15 @@ inline void BeforePresent(ID3D12CommandQueue* queue, bool interpolated, bool tea
     frame = Frame {};
     frame.open = true;
     frame.tearing = tearing;
+    frame.id = id;
+    frame.confirmed = id == 0; // without frame generation nor names every present is the game's
+    last = index;
 
-    // The frame that sent PRESENT_START last, used once: a second Present without a new marker gets no start time
-    const auto& marker = markers[presentingFrame % markers.size()];
-    if (presentingFrame != 0 && marker.frameId == presentingFrame)
+    // The game frame Streamline named; else the one that sent PRESENT_START last, used once: a second Present without a
+    // new marker gets no start time
+    const uint64_t started = id != 0 ? id : presentingFrame;
+    const auto& marker = markers[started % markers.size()];
+    if (started != 0 && marker.frameId == started)
     {
         frame.input = marker.input;
         frame.simulation = marker.simulation;
@@ -601,7 +672,7 @@ inline void AfterPresent(IDXGISwapChain* swapChain, HRESULT result)
         }
 
         // Closed once its GPU timestamp is in and its screen time is known or can't be known
-        if (!frame.gpuPending && (frame.screenDone || !haveStats))
+        if (frame.confirmed && !frame.gpuPending && (frame.screenDone || !haveStats))
             CloseFrame(frame);
     }
 

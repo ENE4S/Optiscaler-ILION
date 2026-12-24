@@ -35,7 +35,7 @@ enum class AppliedSource
 {
     None,
     Own,       // ILION's own output: what it applies
-    Measured,  // the game's DLSSG: presents per real frame counted at the wrapped swapchain
+    Measured,  // frames that went out per real frame, both counted
     Reported,  // unused: Streamline's numFramesActuallyPresented is a count since the game's last query (reported)
     Requested, // only what was asked for: not confirmed
 };
@@ -65,10 +65,12 @@ struct Status
     bool backendError = false;   // the DLSSG replacement reports it can't generate (XeMFG XMX: its XeFG context failed)
     bool ilionDrives = false;    // the game's DLSSG: ILION Dynamic picks its count (eOn)
     const char* ilionRefused = nullptr; // the game's DLSSG: why ILION Dynamic stopped, nullptr when it didn't
+    bool notPresented = false;   // external provider: it generates, but the presents are only the game's own frames
+    float generatedFps = 0.0f;   // external provider: frames it generated per second (evaluations it completed), 0 unknown
     float baseFps = 0.0f;
     bool baseMeasured = false;
     float finalFps = 0.0f;
-    bool finalMeasured = false; // else estimated as base x multiplier
+    bool finalMeasured = false; // else there is no figure (0): never base x multiplier
     Limiter limiter = Limiter::None;
     float limitFps = 0.0f;   // final frames per second the limiter holds, 0 none
 };
@@ -106,6 +108,28 @@ bool ExternalGenerating(int* multiplier = nullptr);
 // A present of ILION's wrapped swapchain (the game's present path when ILION has no FG output). Counted to measure the
 // multiplier the game's DLSSG really applies: presents per DLSSG evaluation
 void NoteWrappedPresent();
+
+// ILION's own output (XeFG, FSR FG, its DLSSG): a present of the game (one real frame), frames its Vulkan output
+// presented, and frames XeFG's SDK says it sent to its presenter. Counted to measure the base and final FPS and the
+// multiplier, instead of calculating one from the others
+void NoteOwnRealFrame();
+void NoteOwnOutput(int frames);
+void NoteOwnSent(int frames);
+
+// The figures shown, in the log every 5 s while something generates. shownFps: the rate of the overlay
+void LogMetrics(double shownFps);
+
+// An evaluation of an external provider (ILION answers Streamline for it): whether it generated the frame. Generated is
+// not presented: what reaches the screen is only counted at the presents
+void NoteExternalEvaluation(bool generated);
+
+// The game's DLSSG runs on Vulkan. Its presents are counted at vkQueuePresentKHR and its evaluations at the Vulkan NGX
+// entry point, with the same rules as D3D12. ILION's controller and target cap don't run there: never offered as on
+void NoteVulkanEvaluation();
+bool ExternalOnVulkan();
+
+// External provider: asked to generate, but the wrapped swapchain only sees one present per real frame
+bool ExternalNotPresented();
 
 // The multiplier the game's DLSSG applies and where that comes from (0 when it doesn't generate): measured at the
 // presents, else the one asked for. requested: the one asked for

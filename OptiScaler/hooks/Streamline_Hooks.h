@@ -249,6 +249,7 @@ class StreamlineHooks
         size_t imageSize;
         std::wstring path;               // NT path of the mapped file (GetMappedFileNameW)
         uint8_t patchBytes[kPatchBytes]; // bytes at target right after attaching, to detect a fresh image
+        uint8_t cleanBytes[kPatchBytes]; // bytes at target before attaching
     };
 
     inline static PluginHookSlot pluginSlots[(size_t) SlPlugin::Count][kMaxPluginInstances];

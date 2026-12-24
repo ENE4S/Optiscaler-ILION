@@ -61,6 +61,12 @@ NVSDK_NGX_Result Nvngx_DllProxy::D3D12_Init_Ext(unsigned long long InApplication
     if (ngx.D3D12_Init_Ext == nullptr)
         return ngx.D3D12_Init(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion);
 
+    if (runtimeInitExt)
+    {
+        return ((PFN_D3D12_Init_Ext) ngx.D3D12_Init_Ext)(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion,
+                                                         InFeatureInfo);
+    }
+
     NVNGX_Parameters initParams(API::DX12, false);
     SetFeatureInitParameters(&initParams, InFeatureInfo);
 

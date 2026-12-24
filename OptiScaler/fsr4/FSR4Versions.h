@@ -289,6 +289,8 @@ class FSR4Versions
     }
 
 
+  public:
+    // ILION: also for the check of the external DLSSG providers
     static std::string Sha256(const std::wstring& dllPath)
     {
         MappedFile file;
@@ -319,6 +321,7 @@ class FSR4Versions
         return hex;
     }
 
+  private:
     // Hashing tens of megabytes per dll, kept away from the thread that draws the menu
     static void StartHashing(const std::vector<Entry>& entries)
     {

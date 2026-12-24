@@ -16,6 +16,7 @@
 #include <resource_tracking/ResTrack_Dx12.h>
 
 #include <misc/FrameLimit.h>
+#include <misc/IlionDynamicMfg.h>
 
 #include <misc/IdentifyGpu.h>
 #include <hooks/Reflex_Hooks.h>
@@ -1698,6 +1699,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
         _lastFGFrameTime = now;
         state.lastFGFrameTime = ftDelta;
+        IlionDynamicMfg::NoteOwnRealFrame();
 
         LOG_DEBUG("flags: {:X}, Frametime: {}", Flags, ftDelta);
 
@@ -1754,6 +1756,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
                     State::Instance().frameTimeMutex.lock();
                     State::Instance().upscaleTimes.push_back(upscalerTime);
                     State::Instance().upscaleTimes.pop_front();
+                    State::Instance().upscaleTimeTick.store(GetTickCount64());
                     State::Instance().frameTimeMutex.unlock();
                 }
             }
@@ -1885,6 +1888,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
             XEFG_SWAPCHAIN_RESULT_SUCCESS)
         {
             InputCommon::xefg_present_status(xefgFrameId, status.framesPresented);
+            IlionDynamicMfg::NoteOwnSent((int) status.framesPresented);
         }
     }
 

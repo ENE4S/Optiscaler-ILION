@@ -775,6 +775,8 @@ static std::string CurrentFgId()
             return "nvngx_anr";
         case FGNvngxReplacement::FakeMichauXeFG:
             return "nvngx_fakemichau";
+        case FGNvngxReplacement::Custom:
+            return "dlssg_juego"; // un proveedor externo no está en el catálogo
         default:
             return "dlssg_nativo";
         }
@@ -1205,6 +1207,11 @@ static void SaveManaged(CSimpleIniA& ini, const char* section, IFeature* feature
     ini.SetValue(section, "fg_entrada", OptStr(config->FGInput).c_str());
     ini.SetValue(section, "fg_salida", OptStr(config->FGOutput).c_str());
     ini.SetValue(section, "fg_nvngx", OptStr(config->FGNvngxReplacement).c_str());
+    // Un proveedor externo se guarda con el nombre de su carpeta
+    if (config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::Custom)
+        ini.SetValue(section, "fg_nvngx_externo", State::Instance().fgNvngxCustom.c_str());
+    else
+        ini.Delete(section, "fg_nvngx_externo");
     ini.SetValue(section, "xefg_multiplicador_fijo", OptStr(config->FGXeFGInterpolationCount).c_str());
     ini.SetValue(section, "dlssg_multiplicador_fijo", OptStr(config->FGDLSSGOverrideInterpolationCount).c_str());
     ini.SetValue(section, "dlssg_salida_multiplicador_fijo", OptStr(config->FGDLSSGInterpolationCount).c_str());
@@ -1302,7 +1309,19 @@ static void LoadManaged(const CSimpleIniA& ini, const char* section, bool withFg
         SetFrom(config->FGEnabled, ini.GetValue(section, "fg_activado", nullptr), ParseBool);
         SetFrom(config->FGInput, ini.GetValue(section, "fg_entrada", nullptr), ParseEnum<FGInput>);
         SetFrom(config->FGOutput, ini.GetValue(section, "fg_salida", nullptr), ParseEnum<FGOutput>);
+        const auto previousNvngx = config->FGNvngxReplacement;
         SetFrom(config->FGNvngxReplacement, ini.GetValue(section, "fg_nvngx", nullptr), ParseEnum<FGNvngxReplacement>);
+        if (config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::Custom)
+        {
+            // Sin su carpeta en este equipo se queda el reemplazo que había
+            const std::string external = ini.GetValue(section, "fg_nvngx_externo", "");
+            if (!external.empty() && CustomProviders::Has(external, CustomProviders::Kind::Dlssg))
+                State::Instance().fgNvngxCustom = external;
+            else
+                config->FGNvngxReplacement = previousNvngx;
+        }
+        else
+            State::Instance().fgNvngxCustom.clear();
         SetFrom(config->FGXeFGInterpolationCount, ini.GetValue(section, "xefg_multiplicador_fijo", nullptr), ParseInt);
         SetFrom(config->FGDLSSGOverrideInterpolationCount, ini.GetValue(section, "dlssg_multiplicador_fijo", nullptr), ParseInt);
         SetFrom(config->FGDLSSGInterpolationCount, ini.GetValue(section, "dlssg_salida_multiplicador_fijo", nullptr), ParseInt);
@@ -1450,6 +1469,8 @@ static FgBackend FgBackendNow()
             return { "ANR FG (Apex)", true, b.route };
         case FGNvngxReplacement::FakeMichauXeFG:
             return { "DLSSG-XeFG (FakeMichau)", true, b.route };
+        case FGNvngxReplacement::Custom:
+            return { NvngxFgName(state.activeFgNvngx), true, b.route };
         default:
             // Sin reemplazo: el DLSSG oficial solo en una GPU NVIDIA; en otra, no se sabe quién genera
             if (IdentifyGpu::getPrimaryGpu().vendorId == VendorId::Nvidia)
@@ -3041,7 +3062,8 @@ static Shown ShownFigures(bool generating, const IlionDynamicMfg::Status& status
     static double sumBase = 0.0, sumFinal = 0.0, minBase = 1.0e9;
     static int samples = 0;
     const double base = live.mean;
-    const double final = generating && status.finalFps > 0.0f ? status.finalFps : live.mean;
+    // Con FG, solo los contados al salir: sin esa cuenta no hay cifra (nunca los reales en su lugar)
+    const double final = !generating ? live.mean : status.finalMeasured ? (double) status.finalFps : 0.0;
     if (base > 0.0)
     {
         sumBase += base;
@@ -3642,7 +3664,11 @@ template <typename Ctx> static void ActiveMonitor(Ctx& ctx, float logHeight, boo
                shown.base > 0.0 ? IlionTheme::FpsBand(shown.baseMin) : IlionTheme::ShellPal::Dim,
                shown.base <= 0.0 ? std::string("sin datos") : shown.limited ? std::string("sujetos por un límite") : StrFmt("mín. %.0f (0,5 s)", shown.baseMin));
         figure(1, "FPS FINALES", shown.final > 0.0 ? StrFmt("%.0f", shown.final) : "—", IlionTheme::ShellPal::Text,
-               !generating ? std::string("sin FG") : status.multiplier > 1 ? StrFmt("con FG %dX", status.multiplier) : std::string("con FG"));
+               !generating ? std::string("sin FG") : status.multiplier > 1 ? StrFmt("con FG %dX (%s)", status.multiplier,
+                                                                              status.appliedSource == IlionDynamicMfg::AppliedSource::Measured ? "medido"
+                                                                              : status.appliedSource == IlionDynamicMfg::AppliedSource::Own    ? "aplicado"
+                                                                                                                                               : "pedido")
+                                                                     : std::string("con FG"));
         figure(2, "MONITOR", hz > 0.0 ? StrFmt("%.0f", hz) : "—", IlionTheme::ShellPal::Text2, "Hz · referencia");
         figure(3, "FRAME TIME", shown.frameMs > 0.0 ? StrFmt("%.1f", shown.frameMs) : "—", IlionTheme::ShellPal::Text, "ms presentados");
         ImGui::EndTable();

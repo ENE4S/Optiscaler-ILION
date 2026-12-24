@@ -42,6 +42,10 @@ void Nvngx_Arturs::LoadLibraries()
     {
         ngx.LoadExports("DLSSG_NVSDK_NGX_");
 
+        // ILION 1.5.6 Beta 8: not offered on Vulkan. Its generator (seen with 4.10.0.18) makes a buffer of 0 bytes there
+        // and the game crashes in AMD's driver on the first generated frame. Without Init the provider counts as DX12 only
+        ngx.VULKAN_Init = nullptr;
+
         QueryVersions();
 
         LOG_INFO("Artur's initialized");

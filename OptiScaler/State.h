@@ -469,11 +469,20 @@ class State
     inline static thread_local bool creatingD3DDevice = false;
     // Per thread, set while vkCreateInstance runs, layers load dlls from inside it
     inline static thread_local bool creatingVulkanInstance = false;
-    bool vulkanSkipHooks = false;
+    // ILION 1.5.6 Beta 9: per thread, like creatingD3DDevice. Shared, a GPU query on another thread left the game's own
+    // Vulkan device without hooks (no Vulkan menu, no counts)
+    inline static thread_local bool vulkanSkipHooks = false;
     VkInstance VulkanInstance = nullptr;
 
     // Framegraph
     std::deque<double> upscaleTimes;
+    std::atomic<uint64_t> upscaleTimeTick { 0 }; // ILION: when the last upscaler time was read, 0 never
+    // ILION: the upscaler's GPU time is being measured now; without it the last value would stay on the screen
+    bool UpscalerTimed() const
+    {
+        const uint64_t tick = upscaleTimeTick.load();
+        return tick != 0 && GetTickCount64() - tick < 1000 && !upscaleTimes.empty() && upscaleTimes.back() > 0.0;
+    }
     std::deque<double> frameTimes;
     std::vector<DetailedGpuTime> detailedGpuTimes;
     double lastFGFrameTime = 0.0;

@@ -13,8 +13,24 @@
 #include <hooks/Vulkan_Hooks.h>
 #include <framegen/ffx/FSRFG_Vk.h>
 #include <fsr4/FSR4DriverProviderVk.h>
+#include <misc/DeferredRelease.h>
 
 using Microsoft::WRL::ComPtr;
+
+// ILION 1.5.6 Beta 8: FFX can still have work in flight, so its context goes later. On Vulkan nothing keeps the device
+// alive (DX12's handle holds a reference): a game that destroyed it before then, as when it closes, crashed inside FFX.
+// Tied to the device there, what is left goes right before it
+template <typename T> static void DestroyLater(std::unique_ptr<T> object, VkDevice vkDevice)
+{
+    if (object == nullptr)
+        return;
+
+    if (vkDevice == VK_NULL_HANDLE)
+        Util::DelayedDestroy(std::move(object));
+    else
+        // A raw pointer: an entry dropped because its device is already gone has to leak, not to be destroyed
+        DeferredRelease::Enqueue([raw = object.release()]() { delete raw; }, (uint64_t) vkDevice);
+}
 
 bool Nvngx_FFX::Init()
 {
@@ -139,7 +155,7 @@ NVSDK_NGX_Result Nvngx_FFX::D3D12_ReleaseFeature(NVSDK_NGX_Handle* InHandle)
         return NVSDK_NGX_Result_FAIL_InvalidParameter;
 
     // FFX can still have work in flight, the destructor releases the context and then the device
-    Util::DelayedDestroy(std::unique_ptr<Nvngx_FFX_Handle>(InOurHandle));
+    DestroyLater(std::unique_ptr<Nvngx_FFX_Handle>(InOurHandle), InOurHandle->vkDevice);
 
     return NVSDK_NGX_Result_Success;
 }
@@ -550,7 +566,7 @@ NVSDK_NGX_Result Nvngx_FFX::Evaluate(const Nvngx_FFX_Api& api, ffxApiHeader* bac
             InOurHandle->swapchainHeight = outputFfx.description.height;
         }
 
-        Util::DelayedDestroy(std::move(InOurHandle->fgContext));
+        DestroyLater(std::move(InOurHandle->fgContext), InOurHandle->vkDevice);
     }
 
     State::Instance().fgChanged = false;

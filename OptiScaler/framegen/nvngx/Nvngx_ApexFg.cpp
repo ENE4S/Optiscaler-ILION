@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Nvngx_ApexFg.h"
 
+#include <hooks/SetupApi_Hooks.h>
 #include <proxies/Ntdll_Proxy.h>
 
 #include <fstream>
@@ -104,6 +105,17 @@ void Nvngx_ApexFg::LoadLibraries()
     // the layer out; the game's own ReShade is untouched. ANR FG is DirectX 12 only in ILION: no Vulkan game is affected
     SetEnvironmentVariableW(L"DISABLE_VK_LAYER_reshade_1", L"1");
 
+    // The overlays' and recorders' global layers join it too, for nothing: they draw on and capture the game's own
+    // DirectX 12 swapchain. RivaTuner's crashed in ANR's vkCreateInstance (RTSSVkLayer64.dll, Cyberpunk, 2026-12-23).
+    // Each variable is the one the layer's manifest names
+    SetEnvironmentVariableW(L"DISABLE_RTSS_LAYER", L"1");
+    SetEnvironmentVariableW(L"DISABLE_VULKAN_OBS_CAPTURE", L"1");
+    SetEnvironmentVariableW(L"DISABLE_VK_LAYER_VALVE_steam_overlay_1", L"1");
+    SetEnvironmentVariableW(L"EOS_OVERLAY_DISABLE_VULKAN_WIN64", L"1");
+
+    // Its Vulkan driver must see every GPU, also under Steam's overlay with a controller
+    SetupApiHooks::Hook();
+
     // The loader's own LoadLibrary, as for XeMFG XMX: its file name is the one of NVIDIA's DLSSG, not one to redirect
     HMODULE module = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
     if (module == nullptr)
@@ -140,4 +152,111 @@ void Nvngx_ApexFg::LoadLibraries()
         LOG_WARN("ANR FG: optional NVSDK_NGX_D3D12 entry points not exported: {}", missing);
 
     LOG_INFO("ANR FG: loaded {}", wstring_to_string(path.wstring()));
+}
+
+// keptMutex held
+void Nvngx_ApexFg::ReleaseKept()
+{
+    if (keptHandle == nullptr)
+        return;
+
+    const auto result = Nvngx_DllProxy::D3D12_ReleaseFeature(keptHandle);
+    LOG_INFO("ANR FG: kept feature released: {:X}", (UINT) result);
+    keptHandle = nullptr;
+}
+
+NVSDK_NGX_Result Nvngx_ApexFg::D3D12_CreateFeature(ID3D12GraphicsCommandList* InCmdList, NVSDK_NGX_Feature InFeatureID,
+                                                   NVSDK_NGX_Parameter* InParameters, NVSDK_NGX_Handle** OutHandle)
+{
+    if (InCmdList == nullptr || InParameters == nullptr || OutHandle == nullptr)
+        return Nvngx_DllProxy::D3D12_CreateFeature(InCmdList, InFeatureID, InParameters, OutHandle);
+
+    CreateKey key;
+    for (auto name : { "Width", "Height", "DLSSG.BackbufferFormat", "DLSSG.NativeBackbufferFormat", "DLSSG.RenderWidth",
+                       "DLSSG.RenderHeight", "DLSSG.DynamicResolution", "DLSSG.CreateFlags", "DLSSG.MVecsFormat",
+                       "DLSSG.DepthFormat", "DLSSG.HUDLessFormat", "DLSSG.UIFormat" })
+    {
+        unsigned int value = 0;
+        if (InParameters->Get(name, &value) == NVSDK_NGX_Result_Success)
+            key[name] = value;
+    }
+
+    ID3D12Device* device = nullptr;
+    if (SUCCEEDED(InCmdList->GetDevice(IID_PPV_ARGS(&device))))
+        device->Release();
+
+    std::scoped_lock lock(keptMutex);
+
+    if (keptHandle != nullptr && device == currentDevice && key == currentKey)
+    {
+        *OutHandle = currentHandle = keptHandle;
+        keptHandle = nullptr;
+        resetNext = true;
+        LOG_INFO("ANR FG: its feature of before is used again");
+        return NVSDK_NGX_Result_Success;
+    }
+
+    ReleaseKept();
+
+    const auto result = Nvngx_DllProxy::D3D12_CreateFeature(InCmdList, InFeatureID, InParameters, OutHandle);
+
+    if (result == NVSDK_NGX_Result_Success)
+    {
+        currentHandle = *OutHandle;
+        currentKey = std::move(key);
+        currentDevice = device;
+        resetNext = false;
+    }
+
+    return result;
+}
+
+NVSDK_NGX_Result Nvngx_ApexFg::D3D12_ReleaseFeature(NVSDK_NGX_Handle* InHandle)
+{
+    std::scoped_lock lock(keptMutex);
+
+    if (InHandle == nullptr || InHandle != currentHandle || keptHandle != nullptr)
+        return Nvngx_DllProxy::D3D12_ReleaseFeature(InHandle);
+
+    keptHandle = InHandle;
+    currentHandle = nullptr;
+    LOG_INFO("ANR FG: its feature is kept for the next time");
+    return NVSDK_NGX_Result_Success;
+}
+
+NVSDK_NGX_Result Nvngx_ApexFg::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCmdList,
+                                                     const NVSDK_NGX_Handle* InFeatureHandle,
+                                                     NVSDK_NGX_Parameter* InParameters,
+                                                     PFN_NVSDK_NGX_ProgressCallback InCallback)
+{
+    bool reset = false;
+    {
+        std::scoped_lock lock(keptMutex);
+        reset = std::exchange(resetNext, false);
+    }
+
+    if (!reset || InParameters == nullptr)
+        return Nvngx_DllProxy::D3D12_EvaluateFeature(InCmdList, InFeatureHandle, InParameters, InCallback);
+
+    // The frames it remembers are from before it was replaced
+    unsigned int previous = 0;
+    InParameters->Get("DLSSG.Reset", &previous);
+    InParameters->Set("DLSSG.Reset", 1u);
+    const auto result = Nvngx_DllProxy::D3D12_EvaluateFeature(InCmdList, InFeatureHandle, InParameters, InCallback);
+    InParameters->Set("DLSSG.Reset", previous);
+    return result;
+}
+
+NVSDK_NGX_Result Nvngx_ApexFg::D3D12_Shutdown()
+{
+    std::scoped_lock lock(keptMutex);
+    ReleaseKept();
+    return Nvngx_DllProxy::D3D12_Shutdown();
+}
+
+NVSDK_NGX_Result Nvngx_ApexFg::D3D12_Shutdown1(ID3D12Device* InDevice)
+{
+    std::scoped_lock lock(keptMutex);
+    ReleaseKept();
+    return Nvngx_DllProxy::D3D12_Shutdown1(InDevice);
 }

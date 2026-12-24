@@ -593,7 +593,7 @@ int main()
               "XeMFG XMX hasta 6X, distinto de XeFG");
         // ILION v1.4.1.2: DLSSG-XeFG (FakeMichau), su propio identificador: nunca «DLSSG nativo» ni XeMFG XMX
         const auto* fmx = C::FgImplOf("nvngx_fakemichau");
-        CHECK(fmx != nullptr && std::string(fmx->nvngx) == "FakeMichauXeFG" && std::string(fmx->output) == "DLSSG" && fmx->dx12Only &&
+        CHECK(fmx != nullptr && std::string(fmx->nvngx) == "FakeMichauXeFG" && std::string(fmx->output) == "DLSSG" && !fmx->dx12Only &&
                   std::string(C::NameOf(C::kFgs, "nvngx_fakemichau")) == "DLSSG-XeFG (FakeMichau)" &&
                   C::FgMaxMultiplier("nvngx_fakemichau", "rdna3") == 6 && C::FgEvidence("nvngx_fakemichau", "rdna3") == C::Evidence::Experimental,
               "DLSSG-XeFG (FakeMichau) en el catálogo con su reemplazo, hasta 6X");

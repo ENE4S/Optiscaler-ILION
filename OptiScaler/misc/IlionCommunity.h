@@ -259,8 +259,8 @@ inline const FgImpl kFgImpls[] = {
     { "nvngx_nukem", "FSR 3 FG", "Nukem (dlssg-to-fsr3)", "DLSSG", "Nukems", "nvngx,streamline,optifg,fsr31,fsr30",
       "dlssg_to_fsr3_amd_is_better.dll", false, false },
     { "nvngx_enabler", "FSR 3 FG / MFG", "DLSS Enabler (Artur)", "DLSSG", "Arturs", "nvngx,streamline,optifg,fsr31,fsr30",
-      "dlss-enabler-headless.dll", false, false },
-    { "nvngx_ffx", "FSR 3/4 FG", "FidelityFX por NVNGX", "DLSSG", "FFX", "nvngx,streamline,optifg,fsr31,fsr30", "", true, false },
+      "dlss-enabler-headless.dll", true, false },
+    { "nvngx_ffx", "FSR 3/4 FG", "FidelityFX por NVNGX", "DLSSG", "FFX", "nvngx,streamline,optifg,fsr31,fsr30", "", false, false },
     { "nvngx_combo", "FSR 3/4 FG + Enabler", "FidelityFX + DLSS Enabler", "DLSSG", "Combo", "nvngx,streamline,optifg,fsr31,fsr30",
       "dlss-enabler-headless.dll", true, false },
     { "nvngx_fglite", "NVIDIA FG Lite", "HelixSR 2.0.0", "DLSSG", "HelixSR", "nvngx,streamline,optifg,fsr31,fsr30", "", true, false },
@@ -269,7 +269,7 @@ inline const FgImpl kFgImpls[] = {
     { "nvngx_anr", "ANR FG", "Apex Neural Rendering FG", "DLSSG", "ApexFg", "nvngx,streamline,optifg,fsr31,fsr30", "",
       true, false },
     { "nvngx_fakemichau", "XeFG / XeMFG", "FakeMichau (dlssg-to-xefg)", "DLSSG", "FakeMichauXeFG", "nvngx,streamline,optifg,fsr31,fsr30", "",
-      true, false },
+      false, false },
     { "dlssg_salida", "DLSSG", "Salida DLSSG (v1)", "DLSSG", "", "auto,optifg,streamline,fsr31,fsr30", "", true, false },
 };
 

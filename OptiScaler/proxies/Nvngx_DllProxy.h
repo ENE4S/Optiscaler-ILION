@@ -10,6 +10,10 @@ class Nvngx_DllProxy : public IFGNvngx
   protected:
     NgxFeatureModule ngx;
 
+    // ILION: the dll takes Init_Ext as NVIDIA's runtime (nvngx.dll) does, with the NVSDK_NGX_FeatureCommonInfo, not as
+    // a feature dll does, with NVSDK_NGX_Parameter
+    bool runtimeInitExt = false;
+
     // What PopulateParameters reports before init
     int reportedMaxFakeFrames = 0;
     int reportedAvailable = 1;
@@ -36,6 +40,37 @@ class Nvngx_DllProxy : public IFGNvngx
         ngx.D3D12_EvaluateFeature = (PFN_D3D12_EvaluateFeature) get("NVSDK_NGX_D3D12_EvaluateFeature");
         ngx.D3D12_PopulateParameters_Impl =
             (PFN_D3D12_PopulateParameters_Impl) get("NVSDK_NGX_D3D12_PopulateParameters_Impl");
+    }
+
+    // ILION 1.5.6 Beta 8: the Vulkan entry points, for a replacement that is also offered to Vulkan games (DLSSG-XeFG).
+    // All or none: false leaves Vulkan off and D3D12 as it was
+    bool LoadVulkanExports()
+    {
+        const auto get = [this](const char* name) { return (void*) GetProcAddress(ngx.dll, name); };
+        ngx.VULKAN_Init = (decltype(ngx.VULKAN_Init)) get("NVSDK_NGX_VULKAN_Init");
+        ngx.VULKAN_Init_Ext = (decltype(ngx.VULKAN_Init_Ext)) get("NVSDK_NGX_VULKAN_Init_Ext");
+        ngx.VULKAN_Init_Ext2 = (decltype(ngx.VULKAN_Init_Ext2)) get("NVSDK_NGX_VULKAN_Init_Ext2");
+        ngx.VULKAN_Shutdown = (decltype(ngx.VULKAN_Shutdown)) get("NVSDK_NGX_VULKAN_Shutdown");
+        ngx.VULKAN_Shutdown1 = (decltype(ngx.VULKAN_Shutdown1)) get("NVSDK_NGX_VULKAN_Shutdown1");
+        ngx.VULKAN_GetScratchBufferSize =
+            (decltype(ngx.VULKAN_GetScratchBufferSize)) get("NVSDK_NGX_VULKAN_GetScratchBufferSize");
+        ngx.VULKAN_CreateFeature = (decltype(ngx.VULKAN_CreateFeature)) get("NVSDK_NGX_VULKAN_CreateFeature");
+        ngx.VULKAN_CreateFeature1 = (decltype(ngx.VULKAN_CreateFeature1)) get("NVSDK_NGX_VULKAN_CreateFeature1");
+        ngx.VULKAN_ReleaseFeature = (decltype(ngx.VULKAN_ReleaseFeature)) get("NVSDK_NGX_VULKAN_ReleaseFeature");
+        ngx.VULKAN_GetFeatureRequirements =
+            (decltype(ngx.VULKAN_GetFeatureRequirements)) get("NVSDK_NGX_VULKAN_GetFeatureRequirements");
+        ngx.VULKAN_EvaluateFeature = (decltype(ngx.VULKAN_EvaluateFeature)) get("NVSDK_NGX_VULKAN_EvaluateFeature");
+        ngx.VULKAN_PopulateParameters_Impl =
+            (decltype(ngx.VULKAN_PopulateParameters_Impl)) get("NVSDK_NGX_VULKAN_PopulateParameters_Impl");
+
+        // CreateFeature1 and the Init variants fall back in the calls, the rest are called without asking
+        const bool complete = ngx.VULKAN_Init && ngx.VULKAN_Shutdown && ngx.VULKAN_Shutdown1 &&
+                              ngx.VULKAN_GetScratchBufferSize && ngx.VULKAN_CreateFeature && ngx.VULKAN_ReleaseFeature &&
+                              ngx.VULKAN_GetFeatureRequirements && ngx.VULKAN_EvaluateFeature &&
+                              ngx.VULKAN_PopulateParameters_Impl;
+        if (!complete)
+            ngx.VULKAN_Init = nullptr;
+        return complete;
     }
 
     // Fills reportedMaxFakeFrames, reportedAvailable, antighostingVersion and reportedInterpolationTime from

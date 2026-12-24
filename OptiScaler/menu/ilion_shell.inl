@@ -1238,6 +1238,11 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
                     if (ImGui::Selectable(StrFmt("%dX", count + 1).c_str(),
                                           overrideCount.has_value() && overrideCount.value() == count))
                         IlionDynamicMfg::SetMaxCount(count);
+                if (limit >= 1 && limit < state.dlssgMfgMax.value_or(0))
+                    ImGui::TextDisabled("%s", StrFmt(Lx("%dX is the most this FG makes", "%dX es lo máximo de esta FG",
+                                                        "%dX é o máximo desta FG", "%dX: максимум этой FG"),
+                                                     limit + 1)
+                                                  .c_str());
                 ImGui::EndCombo();
             }
             ImGui::EndDisabled();
@@ -1303,7 +1308,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
 
     // ILION 1.5 beta 8: with the game's DLSSG through Nvngx the output is the replacement chosen, not "NoFG"
     const char* chosenNvngx = config->FGInput.value_or_default() == FGInput::NvngxFG && config->FGOutput.value_or_default() == FGOutput::NoFG
-                                  ? NvngxFgName(config->FGNvngxReplacement.value_or_default())
+                                  ? NvngxFgName(config->FGNvngxReplacement.value_or_default(), true)
                                   : nullptr;
     const std::string chosen = StrFmt("%s / %s", std::string(magic_enum::enum_name(config->FGInput.value_or_default())).c_str(),
                                       chosenNvngx != nullptr ? chosenNvngx
@@ -1343,17 +1348,27 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
             active = StrFmt("%s: %s", fgStatus.name, Lx("error, not generating", "error, no genera", "erro, não gera", "ошибка, не генерирует"));
             activeLed = Led::Red;
         }
+        else if (fgStatus.notPresented)
+        {
+            // ILION 1.5.6: an external provider that generates and nothing of it reaches the screen (counted)
+            active = StrFmt("%s: %s", fgStatus.name, StrFmt(Lx("%dx asked, not shown", "%dx pedido, no se muestra", "%dx pedido, não aparece",
+                                                               "запрошено %dx, не показывается"), fgStatus.requested).c_str());
+            activeLed = Led::Red;
+        }
         else if (fgStatus.gen == IlionDynamicMfg::Gen::Confirmed || fgStatus.gen == IlionDynamicMfg::Gen::Detected)
         {
             const bool confirmed = fgStatus.gen == IlionDynamicMfg::Gen::Confirmed;
             active = StrFmt("%s %dx (%s)", fgStatus.name, fgStatus.multiplier,
-                            confirmed ? Lx("confirmed", "confirmado", "confirmado", "подтверждено")
-                                      : Lx("detected", "detectado", "detectado", "обнаружено"));
+                            confirmed ? Lx("measured", "medido", "medido", "измерено")
+                                      : Lx("asked, not measured", "pedido, sin medir", "pedido, sem medir", "запрошено, не измерено"));
             activeLed = confirmed ? Led::Green : Led::Yellow;
         }
         else if (fgStatus.gen == IlionDynamicMfg::Gen::Unknown)
         {
-            active = StrFmt("%s ?", fgStatus.name);
+            // Turned off here: known, not a doubt
+            active = config->FGDLSSGOverrideInterpolationCount.value_or(-1) == 0
+                         ? std::string(Lx("off", "apagada", "desligada", "выкл."))
+                         : StrFmt("%s ?", fgStatus.name);
         }
     }
 
@@ -1362,6 +1377,20 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
                                  "A escolha ainda não é a carregada: aplica-se quando o OptiScaler recria a FG (em alguns jogos, após reiniciar).",
                                  "Выбор ещё не загружен: применится, когда OptiScaler заново создаст FG (в некоторых играх — после перезапуска).");
 
+    // ILION: Home's FPS of the game's DLSSG through a replacement, the figures IlionDynamicMfg already measures (the ones
+    // of the Dynamic MFG card and the overlay). Without a measurement of both there are no numbers, never an estimate
+    std::string fpsNow;
+    if (homeLayout && externalFg)
+        fpsNow = fgStatus.notPresented
+                     ? StrFmt(Lx("%.0f on screen (%.0f generated, not shown)", "%.0f en pantalla (%.0f generados sin mostrar)",
+                                 "%.0f na tela (%.0f gerados sem mostrar)", "%.0f на экране (%.0f сгенер., не показаны)"),
+                              fgStatus.finalFps, fgStatus.generatedFps)
+                 : fgStatus.baseMeasured && fgStatus.finalMeasured && fgStatus.finalFps >= fgStatus.baseFps
+                     ? StrFmt(Lx("%.0f base, %.0f on screen", "%.0f base, %.0f en pantalla", "%.0f base, %.0f na tela",
+                                 "%.0f база, %.0f на экране"),
+                              fgStatus.baseFps, fgStatus.finalFps) // both counted, no figure calculated from another
+                     : std::string(Lx("not measured yet", "aún sin medir", "ainda sem medir", "ещё не измерено"));
+
     const auto drawStates = [&]()
     {
         row(Led::Off, names[0], chosen);
@@ -1369,6 +1398,8 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
         if (!same && ImGui::IsItemHovered())
             WrappedTooltip("%s", pendingNote);
         row(activeLed, names[2], active);
+        if (!fpsNow.empty())
+            row(fgStatus.finalMeasured ? Led::Green : Led::Off, "FPS:", fpsNow);
 
         // Streamline FG (DLSSG of the game as input): its state, read the same way as its card of the classic menu
         if (state.currentFGSwapchain != nullptr && state.activeFgInput == FGInput::DLSSG)
@@ -1413,6 +1444,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
                                                                                            : Tr("ACTIVATE FG");
             valueWidth = (std::max)(valueWidth, ImGui::CalcTextSize(streamlineNow).x);
         }
+        valueWidth = (std::max)(valueWidth, ImGui::CalcTextSize(fpsNow.c_str()).x);
         const float blockWidth = std::ceil(h + U(6) + labelWidth + U(10) + valueWidth);
         fgHomeStatesWidth = blockWidth;
 
@@ -1796,7 +1828,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         else
         {
             const auto external = GetExternalFgStatus(state.DlssgDetectedInterpolationCount(), state.activeFgNvngx,
-                                                      state.swapchainApi == DX12);
+                                                      state.swapchainApi == DX12 || state.swapchainApi == Vulkan);
             if (external.kind == ExternalFgStatus::Kind::Active)
             {
                 fgText = external.text;
@@ -1903,6 +1935,13 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 f.fgGenerating = true;
                 f.fgEffectiveMultiplier = state.DlssgDetectedInterpolationCount() + 1;
                 f.fgMultiplierReliable = !dynamicMfg;
+                // ILION 1.5.6: the one counted at the presents, or not known
+                {
+                    const auto external = IlionDynamicMfg::Get();
+                    f.fgMultiplierReliable = f.fgMultiplierReliable && external.appliedSource == IlionDynamicMfg::AppliedSource::Measured;
+                    if (f.fgMultiplierReliable)
+                        f.fgEffectiveMultiplier = external.multiplier;
+                }
             }
             if (mfgCost.generating && !mfgCost.unmeasurable && mfgCost.current > 0.0)
                 f.realBaseFps = mfgCost.current;
@@ -2266,6 +2305,8 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                              valid++;
                          }
                      }
+                     if (!state.UpscalerTimed())
+                         valid = 0; // nothing is timing it now: an old value isn't shown
                      // ILION: the figures (factor, share of pixels, the upscaler's time) brighter than their words
                      LabelParts({ { std::string(Lx("Factor", "Factor", "Fator", "Коэффициент")) + " ", pal::Text2 },
                                   { StrFmt("%.2fx", factor), pal::Text },
@@ -2455,7 +2496,10 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             const unsigned outH = upscaling ? feature->TargetHeight() : state.currentSwapchainDesc.BufferDesc.Height;
             const bool generating = fgNow.multiplier > 1 && (fgNow.gen == IlionDynamicMfg::Gen::Confirmed || fgNow.gen == IlionDynamicMfg::Gen::Detected) &&
                                     !fgNow.backendError;
-            const double finalFps = ctx.frameTime > 0.0 ? 1000.0 / ctx.frameTime : 0.0; // presents measured by ILION
+            // Presents measured by ILION; its own FG, what was counted going out (IlionDynamicMfg)
+            const double finalFps = generating && fgNow.own ? (fgNow.finalMeasured ? (double) fgNow.finalFps : 0.0)
+                                    : ctx.frameTime > 0.0   ? 1000.0 / ctx.frameTime
+                                                            : 0.0;
             const std::string cells[6][2] = {
                 { Lx("Resolution", "Resolución", "Resolução", "Разрешение"), outW > 0 ? StrFmt("%ux%u", outW, outH) : std::string("--") },
                 { Lx("Internal", "Interna", "Interna", "Внутреннее"),
@@ -3064,7 +3108,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                                 valid++;
                             }
                         }
-                        if (valid > 0)
+                        if (valid > 0 && state.UpscalerTimed())
                         {
                             ImGui::TextColored(Tone(pal::Text2), "%s", Lx("Upscaler time", "Tiempo del escalador", "Tempo do upscaler", "Время апскейлера"));
                             ImGui::SameLine(0, U(8));
@@ -3282,7 +3326,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                                              "DLSSG do jogo como entrada de FG (carregada)", "DLSSG игры как вход FG (загружен)"),
                                 state.activeFgInput == FGInput::DLSSG ? yes : no);
                     ImGui::Text("%s: %s", Lx("DLSSG frames detected", "Fotogramas DLSSG detectados", "Quadros DLSSG detectados", "Обнаружены кадры DLSSG"),
-                                state.DlssgDetectedInterpolationCount() > 0 ? StrFmt("x%d", state.DlssgDetectedInterpolationCount() + 1).c_str() : no);
+                                state.DlssgDetectedInterpolationCount() > 0 ? DlssgMultiplierText(state.DlssgDetectedInterpolationCount()).c_str() : no);
                 }
                 part(Lx("Neural Rendering: state###DiagNr", "Neural Rendering: estado###DiagNr", "Neural Rendering: estado###DiagNr",
                         "Neural Rendering: состояние###DiagNr"), &dNr, statusTab);
@@ -4032,7 +4076,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             }
 
             float y = m0.y + 204 + ys;
-            if (upscalerOn && valid > 0)
+            if (upscalerOn && valid > 0 && state.UpscalerTimed())
             {
                 Text(fUi, 15.f, ImVec2(m0.x + 18, y), pal::Text2, Lx("Upscaler time", "Tiempo del escalador", "Tempo do upscaler", "Время апскейлера"));
                 const std::string avg = StrFmt("%.2f ms", sum / valid);

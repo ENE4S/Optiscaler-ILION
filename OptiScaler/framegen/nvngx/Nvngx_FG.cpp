@@ -16,6 +16,9 @@
 #include "Nvngx_XeMfgXmx.h"
 #include "Nvngx_ApexFg.h"
 #include "Nvngx_FakeMichau.h"
+#include <misc/CustomProviderManifest.h>
+#include <misc/IlionDynamicMfg.h>
+#include "DlssgOutputGate_Dx12.h"
 #include "Nvngx_Native.h"
 #include "NvngxVkLayouts.h"
 #include "NvngxReprojection_Dx12.h"
@@ -28,6 +31,7 @@
 #include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <misc/VkFgLog.h>
 
 namespace
 {
@@ -485,9 +489,20 @@ ProviderEntry* StartupEntry()
     }
     else
     {
-        entry = CreateEntryLocked(selectedProvider, State::Instance().activeFgNvngxCustom);
+        const auto customName = State::Instance().activeFgNvngxCustom;
+        entry = CreateEntryLocked(selectedProvider, customName);
 
-        // ILION: NVIDIA FG Lite, XeMFG XMX, ANR FG and DLSSG-XeFG are D3D12 replacements that load or stay off: another
+        // ILION: an external provider is told by its own name, with what it lacks
+        const std::string selectedName =
+            selectedProvider == FGNvngxReplacement::Custom ? customName : std::string(ProviderName(selectedProvider));
+        std::string selectedWhy;
+        if (selectedProvider == FGNvngxReplacement::Custom)
+        {
+            if (const auto status = CustomProviderManifest::Check(customName); !status.Usable())
+                selectedWhy = "\n" + CustomProviderManifest::Describe(status) + ".";
+        }
+
+        // ILION: NVIDIA FG Lite, XeMFG XMX, ANR FG and DLSSG-XeFG are replacements that load or stay off: another
         // generator in their place would show under their name
         const bool ilionNoFallback = selectedProvider == FGNvngxReplacement::HelixSR ||
                                      selectedProvider == FGNvngxReplacement::XeMfgXmx ||
@@ -535,22 +550,22 @@ ProviderEntry* StartupEntry()
                 entry = candidate;
                 Config::Instance()->FGNvngxReplacement.set_volatile_value(fallback);
 
-                LOG_WARN("Nvngx FG provider {} is not available, falling back to {}", ProviderName(selectedProvider),
+                LOG_WARN("Nvngx FG provider {} is not available, falling back to {}", selectedName,
                          ProviderName(fallback));
 
                 ImGui::InsertNotification({ ImGuiToastType::Warning, 20000,
-                                            std::format("{} is not available.\nFalling back to {}.",
-                                                        ProviderName(selectedProvider), ProviderName(fallback))
+                                            std::format("{} is not available.{}\nFalling back to {}.", selectedName,
+                                                        selectedWhy, ProviderName(fallback))
                                                 .c_str() });
                 break;
             }
 
             if (entry == nullptr)
             {
-                LOG_ERROR("Nvngx FG provider {} is not available and can't fallback", ProviderName(selectedProvider));
+                LOG_ERROR("Nvngx FG provider {} is not available and can't fallback", selectedName);
                 ImGui::InsertNotification(
                     { ImGuiToastType::Error, 20000,
-                      std::format("{} is not available and can't fallback", ProviderName(selectedProvider)).c_str() });
+                      std::format("{} is not available and can't fallback{}", selectedName, selectedWhy).c_str() });
 
                 Config::Instance()->FGNvngxReplacement.set_volatile_value(FGNvngxReplacement::None);
                 entry = NativeEntry();
@@ -1083,6 +1098,47 @@ bool IsTarget(ProviderEntry* entry, const Target& target)
 }
 
 // Back to the provider in use. The config is the menu's, it takes the rollback on its own thread (TakeRollback).
+// ILION 1.5.6: an external replacement whose answers to Streamline ILION writes (DlssgOutputGate_Dx12.h). When it fails
+// its frames are dropped and the game goes on with its own, instead of an error Streamline doesn't recover from
+bool GatedByIlion(const ProviderEntry* entry)
+{
+    return entry != nullptr && entry->type == FGNvngxReplacement::Custom &&
+           CustomProviderManifest::Get(entry->customName).writeDisableInterpolation;
+}
+
+// The rendered frame for a provider that doesn't hand it to Streamline, whether it generated or not
+void WriteRealByIlion(const ProviderEntry* entry, ID3D12GraphicsCommandList* cmdList, NVSDK_NGX_Parameter* parameters)
+{
+    if (entry == nullptr || entry->type != FGNvngxReplacement::Custom ||
+        !CustomProviderManifest::Get(entry->customName).writeOutputReal)
+        return;
+
+    const int written = DlssgOutputGate_Dx12::WriteReal(cmdList, parameters) ? 1 : 0;
+
+    // The first one and each change, it runs every frame
+    static std::atomic<int> last { -1 };
+    if (last.exchange(written) == written)
+        return;
+
+    if (written)
+        LOG_INFO("{}: ILION hands Streamline the rendered frame (DLSSG.OutputReal)", entry->Name());
+    else
+        LOG_ERROR("{}: ILION can't hand Streamline the rendered frame (DLSSG.OutputReal), old ones may be shown",
+                  entry->Name());
+}
+
+void NotifyFailing(const ProviderEntry* entry, const char* what, NVSDK_NGX_Result result)
+{
+    LOG_ERROR("{} {}: {:X}. Its frames are not shown, the game goes on without them", entry->Name(), what,
+              (UINT) result);
+
+    ImGui::InsertNotification(
+        { ImGuiToastType::Error, 20000,
+          std::format("{} {} ({:X}).\nThe game goes on without generated frames: pick another FG in the menu.",
+                      entry->Name(), what, (UINT) result)
+              .c_str() });
+}
+
 void RollBack(ProviderEntry* to, ProviderEntry* failed, const char* reason)
 {
     if (activeEntry.load() != to)
@@ -1268,7 +1324,10 @@ bool SwitchHandle(const CommandContext& context, ProxyHandle* handle, uint32_t f
         handle->nativeHandle = newNativeHandle;
     }
 
-    Retire(current, oldNativeHandle, context.api, handle->vkDevice);
+    // None when its create failed and the handle was kept (GatedByIlion)
+    if (oldNativeHandle != nullptr)
+        Retire(current, oldNativeHandle, context.api, handle->vkDevice);
+
     generation++;
 
     LOG_INFO("Frame generation handle {} moved from {} to {}", handle->Id, current->Name(), active->Name());
@@ -1425,6 +1484,14 @@ NVSDK_NGX_Result CreateFeature(API api, ID3D12GraphicsCommandList* cmdList, VkCo
             result = entry->provider->VULKAN_CreateFeature(cmdBuffer, InFeatureID, InParameters, &handle->nativeHandle);
     }
 
+    // The handle stays without a feature: its evaluations drop the frame, and another provider can still be picked live
+    if (result != NVSDK_NGX_Result_Success && api == API::DX12 && GatedByIlion(entry))
+    {
+        NotifyFailing(entry, "couldn't create its feature", result);
+        handle->nativeHandle = nullptr;
+        result = NVSDK_NGX_Result_Success;
+    }
+
     // The game gets no handle to release
     if (result != NVSDK_NGX_Result_Success)
     {
@@ -1471,7 +1538,8 @@ NVSDK_NGX_Result ReleaseFeature(NVSDK_NGX_Handle* InHandle)
         std::unique_lock handleLock(handle->handleMutex);
         auto entry = handle->entry;
 
-        result = handle->api == API::DX12 ? entry->provider->D3D12_ReleaseFeature(handle->nativeHandle)
+        result = handle->nativeHandle == nullptr && GatedByIlion(entry) ? NVSDK_NGX_Result_Success
+                 : handle->api == API::DX12 ? entry->provider->D3D12_ReleaseFeature(handle->nativeHandle)
                                           : entry->provider->VULKAN_ReleaseFeature(handle->nativeHandle);
 
         // The next feature's frames have nothing to do with this one's
@@ -2274,6 +2342,17 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
     std::shared_lock lock(handle->handleMutex);
     auto entry = handle->entry;
 
+    const bool gated = GatedByIlion(entry);
+
+    // Its create failed: there is nothing to run
+    if (gated && handle->nativeHandle == nullptr)
+    {
+        IlionDynamicMfg::NoteExternalEvaluation(false);
+        WriteRealByIlion(entry, InCmdList, InParameters);
+        return DlssgOutputGate_Dx12::Write(InCmdList, InParameters, false) ? NVSDK_NGX_Result_Success
+                                                                          : NVSDK_NGX_Result_Fail;
+    }
+
     // NVIDIA's DLSSG gets the parameters as they are
     if (!entry->IsNative())
     {
@@ -2348,8 +2427,40 @@ NVSDK_NGX_Result Nvngx_FG::D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCm
 
     // LOG_TRACE("Handle received from the game: {:X}", (uint64_t) InFeatureHandle);
 
+    // After frames ILION dropped, the answer goes back to "show it" before the provider in use can write its own
+    if (!gated && DlssgOutputGate_Dx12::dropped.load())
+        DlssgOutputGate_Dx12::Write(InCmdList, InParameters, true);
+
     auto result = entry->provider->D3D12_EvaluateFeature(InCmdList, handle->nativeHandle, InParameters, InCallback);
+    // Before the reprojection, which may warp it
+    WriteRealByIlion(entry, InCmdList, InParameters);
     reprojection.Done(true, NVSDK_NGX_SUCCEED(result));
+
+    // What an external provider generates is counted apart from what is presented
+    if (entry->type == FGNvngxReplacement::Custom)
+        IlionDynamicMfg::NoteExternalEvaluation(NVSDK_NGX_SUCCEED(result));
+
+    if (gated)
+    {
+        const bool generated = NVSDK_NGX_SUCCEED(result);
+        const bool written = DlssgOutputGate_Dx12::Write(InCmdList, InParameters, generated);
+
+        static std::atomic<bool> told { false };
+        if (!told.exchange(true))
+            LOG_INFO("{}: ILION {} Streamline for its frames (DLSSG.OutputDisableInterpolation)", entry->Name(),
+                     written ? "answers" : "can't answer");
+
+        // Told once per run of failures, not once per frame
+        static std::atomic<bool> failing { false };
+        if (!generated && !failing.exchange(true))
+            NotifyFailing(entry, "can't generate", result);
+        else if (generated && failing.exchange(false))
+            LOG_INFO("{} generates again", entry->Name());
+
+        // The answer drops the frame, Streamline doesn't need the error
+        if (!generated && written)
+            result = NVSDK_NGX_Result_Success;
+    }
 
     return result;
 }
@@ -2498,6 +2609,13 @@ NVSDK_NGX_Result Nvngx_FG::VULKAN_EvaluateFeature(VkCommandBuffer InCmdList, con
     std::shared_lock lock(handle->handleMutex);
     auto entry = handle->entry;
     const auto providerLayout = entry->provider->vkInputLayout();
+
+    if (frameIndex == 1)
+    {
+        uint32_t generated = 1;
+        InParameters->Get("DLSSG.MultiFrameCount", &generated);
+        VkFgLog::NoteReal(generated);
+    }
 
     // NVIDIA's DLSSG gets the parameters as they are and does its own barriers, from the layout it's handed the
     // inputs in like any provider

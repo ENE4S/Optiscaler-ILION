@@ -17,6 +17,7 @@
 #include <ankerl/unordered_dense.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <misc/IdentifyGpu.h>
+#include <misc/IlionDynamicMfg.h>
 
 VkInstance vkInstance;
 VkPhysicalDevice vkPD;
@@ -1031,6 +1032,18 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_EvaluateFeature(VkCommandBuffer 
 
         if (state.activeFgInput == FGInput::NvngxFG && frameIndex <= 1)
             state.gameFrameRate.Present(Util::MillisecondsNow());
+
+        // ILION 1.5.6 Beta 9: the counts the panel and the overlay read, as D3D12: a real frame is the first call of
+        // each set (index 1, no index, or one that doesn't follow the last)
+        static uint32_t lastFrameIndex = 0;
+        uint32_t index = 0;
+        const bool hasIndex = InParameters != nullptr &&
+                              InParameters->Get("DLSSG.MultiFrameIndex", &index) == NVSDK_NGX_Result_Success;
+        if (!hasIndex || index <= 1 || index <= lastFrameIndex)
+            state.dlssgFgEvaluations++;
+        lastFrameIndex = hasIndex ? index : 0;
+        state.dlssgFgLastEvaluateTick = GetTickCount64();
+        IlionDynamicMfg::NoteVulkanEvaluation();
         fgEvalSeen = true;
     }
     else if (fgEvalSeen && ++evalWithoutFG == 6)
@@ -1068,7 +1081,9 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_VULKAN_EvaluateFeature(VkCommandBuffer 
     }
     else if (handleId >= NVNGX_PROVIDER_ID_OFFSET)
     {
-        return Nvngx_FG::VULKAN_EvaluateFeature(InCmdList, InFeatureHandle, InParameters, InCallback);
+        const auto fgResult = Nvngx_FG::VULKAN_EvaluateFeature(InCmdList, InFeatureHandle, InParameters, InCallback);
+        IlionDynamicMfg::NoteExternalEvaluation(NVSDK_NGX_SUCCEED(fgResult));
+        return fgResult;
     }
 
     evalCounter++;

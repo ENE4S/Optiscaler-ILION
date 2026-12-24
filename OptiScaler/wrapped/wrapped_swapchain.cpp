@@ -17,6 +17,7 @@
 #include <misc/FrameLimit.h>
 #include <misc/IlionDynamicMfg.h>
 #include <misc/IlionLatency.h>
+#include <misc/IlionFgCompare.h>
 #include <misc/IlionRegulator.h>
 #include <misc/DeferredRelease.h>
 
@@ -402,7 +403,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
     ID3D11Device* device = nullptr;
     ID3D12Device* device12 = nullptr;
     ID3D12CommandQueue* cq = nullptr;
-    bool ilionInterpolated = false; // ILION latency: frames made by frame generation aren't followed
+    bool ilionGenerating = false; // ILION latency: this present can be a generated frame
 
     bool isD3D11 = false;
 
@@ -518,6 +519,7 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
                     State::Instance().frameTimeMutex.lock();
                     State::Instance().upscaleTimes.push_back(upscalerTime);
                     State::Instance().upscaleTimes.pop_front();
+                    State::Instance().upscaleTimeTick.store(GetTickCount64());
                     State::Instance().frameTimeMutex.unlock();
                 }
             }
@@ -557,25 +559,26 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
                 fgFrameMultiplier = fg->GetInterpolatedFrameCount() + 1;
                 InputCommon::fg_output_present(fgPresentQueue, false, fgFrameMultiplier);
             }
-            // ILION latency: the game's presents reach here, the FG output presents its generated frames itself
-            // (upstream dropped fgPresentIsCalled), so every present followed here is a real frame
-            ilionInterpolated = false;
+            // ILION latency: the output's generated frames are presented through here too, and it names none of them
+            ilionGenerating = fgIsActive;
         }
         else
         {
             // The game's DLSSG presents through here
             InputCommon::dlssg_present();
+            ilionGenerating = IlionDynamicMfg::ExternalGenerating();
         }
 
         if (isCurrent)
         {
             State::Instance().frameCount++;
+            IlionFgCompare::NotePresent(SyncInterval);
             Lfx2Device::swapchain_present();
         }
     }
 
     // ILION latency: a GPU timestamp after the frame's work and the time of the Present (DX12 only)
-    IlionLatency::BeforePresent(cq, ilionInterpolated, SyncInterval == 0 && (Flags & DXGI_PRESENT_ALLOW_TEARING) != 0);
+    IlionLatency::BeforePresent(cq, ilionGenerating, SyncInterval == 0 && (Flags & DXGI_PRESENT_ALLOW_TEARING) != 0);
 
     LOG_DEBUG("Calling original present");
 

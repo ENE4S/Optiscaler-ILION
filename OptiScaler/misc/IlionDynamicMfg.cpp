@@ -12,6 +12,8 @@
 #include <misc/FrameLimit.h>
 #include <misc/IlionDynamicCapRule.h>
 #include <framegen/nvngx/Nvngx_XeMfgXmx.h>
+#include <framegen/nvngx/Nvngx_FG.h>
+#include <misc/CustomProviderManifest.h>
 #include <proxies/XeFG_Proxy.h>
 
 #include <algorithm>
@@ -25,9 +27,23 @@ namespace
 constexpr uint64_t kExternalWindowMs = 1000;
 
 std::atomic<uint64_t> wrappedPresents { 0 };
+std::atomic<bool> measuredNow { false }; // the last window agrees with measuredPerFrameX100: only then it is shown
 std::atomic<int> measuredPerFrameX100 { 0 }; // wrapped presents per real DLSSG frame x 100, 0 unknown
 std::atomic<float> measuredPresentFps { 0.0f }; // wrapped presents per second of the last window
 std::atomic<float> measuredRealFps { 0.0f };    // real DLSSG frames per second of the last window
+std::atomic<uint64_t> externalGenerated { 0 };     // evaluations an external provider completed
+std::atomic<uint64_t> externalFailedTick { 0 };    // its last evaluation that failed, 0 none
+std::atomic<float> measuredGeneratedFps { 0.0f };  // the ones completed per second of the last window
+std::atomic<bool> notPresented { false };          // it generates and the presents are only the real frames
+
+// ILION's own output: what is counted, and the figures of the last window of half a second
+std::atomic<uint64_t> ownReal { 0 };           // the game's presents
+std::atomic<uint64_t> ownOutput { 0 };         // presents of the Vulkan output
+std::atomic<uint64_t> ownSent { 0 };           // frames XeFG's SDK sent to its presenter
+std::atomic<float> ownRealFps { 0.0f };
+std::atomic<float> ownFinalFps { 0.0f };       // 0: nothing counted them
+std::atomic<int> ownPerFrameX100 { 0 };        // final per real frame x 100, 0 unknown
+std::atomic<uint64_t> ownTick { 0 };
 std::atomic<int> capSuspendedAt { 0 };       // asked multiplier the external cap was suspended at, 0 not suspended
 
 // ILION Dynamic for the game's DLSSG: the count it asks for (interpolated frames), a change waiting to be sent through
@@ -75,6 +91,9 @@ const char* ExternalName(FGNvngxReplacement replacement)
         return "DLSSG-XeFG";
     case FGNvngxReplacement::ApexFg:
         return "ANR FG";
+    case FGNvngxReplacement::Custom:
+        // ILION: an external provider under its own name
+        return CustomProviderManifest::StableName(Nvngx_FG::ActiveCustomName());
     default:
         return "DLSSG";
     }
@@ -129,8 +148,12 @@ bool DynamicSupported(const char** reason)
     }
     case Provider::DlssgGame:
         // ILION Dynamic needs a backend that generates 2 frames or more; the backend's own Dynamic, its support
-        if (!StreamlineHooks::isDlssgHooked())
+        if (state.activeFgNvngx == FGNvngxReplacement::Custom)
+            why = "External providers run at a fixed multiplier (x2 to x6)";
+        else if (!StreamlineHooks::isDlssgHooked())
             why = "The game's DLSSG doesn't go through Streamline: ILION can't change its mode";
+        else if (ExternalOnVulkan() && !state.dlssgGameDMFGSupported)
+            why = "Dynamic MFG isn't validated on Vulkan yet: the fixed multiplier is used";
         else if (state.dlssgMfgMax.value_or(0) < 2 && !state.dlssgGameDMFGSupported)
             why = "The DLSSG backend in use generates one frame at most and doesn't report Dynamic MFG support";
         break;
@@ -184,7 +207,7 @@ void SetDynamicEnabled(bool enabled)
     case Provider::DlssgGame:
         // On: ILION Dynamic when the backend generates 2 frames or more, else the backend's own Dynamic
         SetExternalDynamicMode(!enabled                               ? ExternalMode::Off
-                               : state.dlssgMfgMax.value_or(0) >= 2 ? ExternalMode::Ilion
+                               : state.dlssgMfgMax.value_or(0) >= 2 && !ExternalOnVulkan() ? ExternalMode::Ilion
                                                                       : ExternalMode::Native);
         break;
     case Provider::DlssgOutput:
@@ -235,7 +258,8 @@ int MaxCountLimit()
     case Provider::DlssgOutput:
         return state.CurrentFG() != nullptr ? std::max(state.CurrentFG()->GetMaxInterpolationCount(), 0) : 0;
     case Provider::DlssgGame:
-        return state.dlssgMfgMax.value_or(0);
+        // Streamline's own maximum, and what the replacement in use generates (NVIDIA FG Lite: one frame, 2X)
+        return state.dlssgMfgMax.has_value() ? Nvngx_FG::limitToProvider(state.dlssgMfgMax.value()) : 0;
     case Provider::FsrFg:
         return 1;
     default:
@@ -257,7 +281,7 @@ int MaxCount()
     case Provider::DlssgGame:
     {
         // ILION Dynamic: the maximum its controller uses (IlionMaxCount)
-        if (config->FGDLSSGIlionDynamic.value_or_default())
+        if (ExternalDynamicMode() == ExternalMode::Ilion)
             return std::clamp(IlionMaxCount(), 1, limit);
 
         // No override: the game's own choice, as far as ILION saw it
@@ -312,6 +336,108 @@ bool ExternalGenerating(int* multiplier)
     return recent && count > 0;
 }
 
+void NoteExternalEvaluation(bool generated)
+{
+    if (generated)
+    {
+        externalGenerated.fetch_add(1, std::memory_order_relaxed);
+        externalFailedTick.store(0);
+    }
+    else
+    {
+        externalFailedTick.store(std::max<uint64_t>(GetTickCount64(), 1));
+    }
+}
+
+void NoteOwnOutput(int frames) { ownOutput.fetch_add(frames, std::memory_order_relaxed); }
+
+void NoteOwnSent(int frames) { ownSent.fetch_add(frames, std::memory_order_relaxed); }
+
+void NoteOwnRealFrame()
+{
+    const uint64_t real = ownReal.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uint64_t output = ownOutput.load(), sent = ownSent.load(), presents = wrappedPresents.load();
+
+    // Game's present thread
+    static uint64_t lastReal = 0, lastOutput = 0, lastSent = 0, lastPresents = 0;
+    static double startMs = 0.0;
+    static double lastMs = 0.0;
+    static bool generating = false;
+
+    const double now = Util::MillisecondsNow();
+    const bool running = OwnRunning();
+    const bool restart = running != generating || lastMs <= 0.0 || now - lastMs > 1000.0;
+    lastMs = now;
+
+    if (!restart && now - startMs < 500.0)
+        return;
+
+    if (!restart && running)
+    {
+        const double seconds = (now - startMs) / 1000.0;
+        const uint64_t frames = real - lastReal;
+
+        // The frames that went out: the presents of the output's swapchain, or XeFG's own count when its presents don't
+        // go through ILION's. Fewer presents than real frames aren't the output: then there is no figure
+        const uint64_t seen = std::max(output - lastOutput, presents - lastPresents);
+        const uint64_t bySdk = sent - lastSent;
+        const uint64_t out = seen * 4 >= frames * 5 ? seen : bySdk * 10 >= frames * 9 ? bySdk : 0;
+
+        ownRealFps.store((float) (frames / seconds));
+        ownFinalFps.store((float) (out / seconds));
+        ownPerFrameX100.store(frames >= 10 ? (int) (out * 100 / frames) : 0);
+        ownTick.store(GetTickCount64());
+    }
+    else
+    {
+        ownTick.store(0);
+    }
+
+    generating = running;
+    lastReal = real;
+    lastOutput = output;
+    lastSent = sent;
+    lastPresents = presents;
+    startMs = now;
+}
+
+void LogMetrics(double shownFps)
+{
+    static double lastMs = 0.0;
+    const double now = Util::MillisecondsNow();
+    if (now - lastMs < 5000.0)
+        return;
+    lastMs = now;
+
+    const auto s = Get();
+    if (s.gen != Gen::Detected && s.gen != Gen::Confirmed)
+        return;
+
+    LOG_INFO("ILION FG figures: {}, asked {}X, {} {}X, base {}, generated {}, final {}, overlay {:.1f} fps", s.name, s.requested,
+             s.appliedSource == AppliedSource::Measured ? "measured"
+             : s.appliedSource == AppliedSource::Own    ? "applied (not measured)"
+                                                        : "not measured, asked",
+             s.multiplier, s.baseMeasured ? std::format("{:.1f}", s.baseFps) : std::string("not measured"),
+             s.generatedFps > 0.0f ? std::format("{:.1f}", s.generatedFps) : std::string("not counted"),
+             s.finalMeasured ? std::format("{:.1f}", s.finalFps) : std::string("not measured"), shownFps);
+}
+
+static std::atomic<bool> evaluatedOnVulkan { false };
+
+void NoteVulkanEvaluation() { evaluatedOnVulkan.store(true, std::memory_order_relaxed); }
+
+bool ExternalOnVulkan()
+{
+    return evaluatedOnVulkan.load(std::memory_order_relaxed) || State::Instance().swapchainApi == Vulkan;
+}
+
+bool ExternalNotPresented()
+{
+    return notPresented.load() &&
+           (State::Instance().activeFgNvngx == FGNvngxReplacement::Custom || ExternalOnVulkan()) &&
+           ExternalGenerating();
+}
+
 void NoteWrappedPresent()
 {
     const uint64_t presents = wrappedPresents.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -325,6 +451,10 @@ void NoteWrappedPresent()
     static double lastMs = 0.0;
     static int candidate = 0;
     static int unsettled = 0; // windows in a row that matched no whole multiplier
+    static int onlyReal = 0;  // windows in a row with one present per real frame
+    static uint64_t lastGenerated = 0;
+    const uint64_t generated = externalGenerated.load();
+    const bool custom = State::Instance().activeFgNvngx == FGNvngxReplacement::Custom || ExternalOnVulkan();
 
     const double now = Util::MillisecondsNow();
     const uint64_t evaluations = State::Instance().dlssgFgEvaluations.load();
@@ -336,8 +466,12 @@ void NoteWrappedPresent()
         lastMs = now;
         candidate = 0;
         unsettled = 0;
+        onlyReal = 0;
+        lastGenerated = generated;
         if (!ExternalGenerating())
         {
+            measuredGeneratedFps.store(0.0f);
+            notPresented.store(false);
             measuredPerFrameX100.store(0);
             measuredPresentFps.store(0.0f);
             measuredRealFps.store(0.0f);
@@ -351,6 +485,7 @@ void NoteWrappedPresent()
     const uint64_t frames = evaluations - lastEvaluations;
     measuredPresentFps.store((float) ((presents - lastPresents) * 1000.0 / (now - lastMs)));
     measuredRealFps.store((float) (frames * 1000.0 / (now - lastMs)));
+    measuredGeneratedFps.store((float) ((generated - lastGenerated) * 1000.0 / (now - lastMs)));
 
     if (frames >= 10)
     {
@@ -362,6 +497,18 @@ void NoteWrappedPresent()
         const int rounded = (perFrameX100 + 50) / 100;
         const bool whole = std::abs(perFrameX100 - rounded * 100) <= 30;
         const int most = State::Instance().dlssgMfgMax.value_or(5) + 1;
+
+        // The cap keeps the last count through a change; the figures don't: between two counts nothing is measured yet
+        measuredNow.store(whole && rounded * 100 == measuredPerFrameX100.load());
+
+        // An external provider's frames are presented by Streamline through this swapchain: with one present per real
+        // frame for a second, what it generates isn't shown. Told as such, never counted as output
+        onlyReal = custom && perFrameX100 >= 70 && perFrameX100 < 150 ? onlyReal + 1 : 0;
+        if (const bool hidden = onlyReal >= 2; notPresented.exchange(hidden) != hidden && hidden)
+            LOG_WARN("ILION external FG: asked {}X but only {:.2f} presents per real frame: {:.0f} generated frames per "
+                     "second are not reaching the screen",
+                     State::Instance().DlssgDetectedInterpolationCount() + 1, perFrameX100 / 100.0,
+                     measuredGeneratedFps.load());
 
         if (perFrameX100 < 150 || rounded > most)
         {
@@ -375,6 +522,7 @@ void NoteWrappedPresent()
         else if (whole && rounded == candidate)
         {
             unsettled = 0;
+            measuredNow.store(true);
             if (measuredPerFrameX100.exchange(rounded * 100) != rounded * 100)
                 LOG_INFO("ILION external FG: applies {}X (asked {}X), {:.2f} presents per real DLSSG frame", rounded,
                          State::Instance().DlssgDetectedInterpolationCount() + 1, perFrameX100 / 100.0);
@@ -390,6 +538,7 @@ void NoteWrappedPresent()
 
     lastPresents = presents;
     lastEvaluations = evaluations;
+    lastGenerated = generated;
     lastMs = now;
 }
 
@@ -418,9 +567,24 @@ int ExternalApplied(int* requested, AppliedSource* source)
     // Measured from the presents: the count really applied
     if (const int perFrameX100 = measuredPerFrameX100.load(); perFrameX100 >= 150)
     {
+        // While it changes, the count kept for the cap is not what is on the screen: only what was asked for is told
+        if (!measuredNow.load() && source != nullptr)
+        {
+            *source = AppliedSource::Requested;
+            return asked;
+        }
+
         if (source != nullptr)
             *source = AppliedSource::Measured;
         return (perFrameX100 + 50) / 100;
+    }
+
+    // One present per real frame, counted: the output is the game's own frames
+    if (ExternalNotPresented())
+    {
+        if (source != nullptr)
+            *source = AppliedSource::Measured;
+        return 1;
     }
 
     // Only what was asked for: not confirmed. Streamline's numFramesActuallyPresented counts the frames since the
@@ -517,7 +681,11 @@ float CapFps()
 ExternalMode ExternalDynamicMode()
 {
     auto config = Config::Instance();
-    if (config->FGDLSSGIlionDynamic.value_or_default())
+    // ILION: fixed multipliers only with an external provider. The setting is kept for the others
+    if (State::Instance().activeFgNvngx == FGNvngxReplacement::Custom)
+        return ExternalMode::Off;
+    // Vulkan has no controller of ILION: the fixed multiplier, not a "Dynamic" that stays at 2X
+    if (config->FGDLSSGIlionDynamic.value_or_default() && !ExternalOnVulkan())
         return ExternalMode::Ilion;
     if (config->FGDLSSGOverrideForceDMFG.value_or_default() && State::Instance().dlssgGameDMFGSupported)
         return ExternalMode::Native;
@@ -537,7 +705,7 @@ void SetExternalDynamicMode(ExternalMode mode)
 
 bool IlionDrivesExternal()
 {
-    return Config::Instance()->FGDLSSGIlionDynamic.value_or_default() && ilionRefused.load() == nullptr &&
+    return ExternalDynamicMode() == ExternalMode::Ilion && ilionRefused.load() == nullptr &&
            Current() == Provider::DlssgGame && StreamlineHooks::isDlssgHooked();
 }
 
@@ -743,24 +911,37 @@ Status Get()
         s.appliedSource = AppliedSource::Own;
         s.gen = Gen::Detected;
 
-        if (state.lastFGFrameTime > 0.5)
+        // Counted in the last half second (NoteOwnRealFrame)
+        if (const uint64_t tick = ownTick.load(); tick != 0 && GetTickCount64() - tick < 1500)
         {
-            s.baseFps = (float) (1000.0 / state.lastFGFrameTime);
-            s.baseMeasured = true;
+            s.baseFps = ownRealFps.load();
+            s.baseMeasured = s.baseFps > 0.0f;
+            s.finalFps = ownFinalFps.load();
+            s.finalMeasured = s.finalFps > 0.0f;
+
+            // The multiplier counted, when it is a whole one (Dynamic MFG changes it inside the window)
+            const int perFrame = ownPerFrameX100.load();
+            const int whole = (perFrame + 50) / 100;
+            if (whole >= 1 && std::abs(perFrame - whole * 100) <= 30)
+            {
+                s.multiplier = whole;
+                s.appliedSource = AppliedSource::Measured;
+                s.gen = Gen::Confirmed;
+            }
         }
 
         // XeFG reports what it sent to its presenter: generation confirmed, both rates measured
         if (s.provider == Provider::XeFG)
         {
             const auto measured = state.xefgPresentTelemetry.Read(now);
-            if (measured.outputValid)
+            if (measured.outputValid && measured.baseValid && !s.finalMeasured)
             {
                 s.gen = Gen::Confirmed;
+                s.baseFps = (float) measured.baseFps;
+                s.baseMeasured = true;
                 s.finalFps = (float) measured.outputFps;
                 s.finalMeasured = true;
             }
-            if (measured.baseValid)
-                s.baseFps = (float) measured.baseFps;
         }
     }
     else if (s.provider == Provider::DlssgGame)
@@ -788,6 +969,25 @@ Status Get()
                 s.appliedSource = AppliedSource::None;
                 s.backendError = true;
             }
+
+            if (state.activeFgNvngx == FGNvngxReplacement::Custom || ExternalOnVulkan())
+            {
+                s.generatedFps = measuredGeneratedFps.load();
+
+                if (const uint64_t failed = externalFailedTick.load();
+                    failed != 0 && GetTickCount64() - failed < kExternalWindowMs)
+                {
+                    s.gen = Gen::Off;
+                    s.multiplier = 0;
+                    s.appliedSource = AppliedSource::None;
+                    s.backendError = true;
+                }
+                else if (ExternalNotPresented())
+                {
+                    s.gen = Gen::Detected;
+                    s.notPresented = true;
+                }
+            }
         }
         else
         {
@@ -798,16 +998,20 @@ Status Get()
         static uint64_t lastCount = 0;
         static double lastMs = 0.0;
         static float rate = 0.0f;
+        static bool starting = true; // the backend is created in the first window: a base of 3 FPS that nobody sees
         const uint64_t count = state.dlssgFgEvaluations.load();
-        if (lastMs <= 0.0 || now - lastMs > 2000.0)
+        // Nothing generates: the window starts with the generation, never with the time it was off (a base of 4 FPS)
+        if (lastMs <= 0.0 || now - lastMs > 2000.0 || s.gen == Gen::Unknown)
         {
             lastCount = count;
             lastMs = now;
             rate = 0.0f;
+            starting = true;
         }
         else if (now - lastMs >= 500.0)
         {
-            rate = (float) ((count - lastCount) * 1000.0 / (now - lastMs));
+            rate = starting ? 0.0f : (float) ((count - lastCount) * 1000.0 / (now - lastMs));
+            starting = false;
             lastCount = count;
             lastMs = now;
         }
@@ -819,17 +1023,30 @@ Status Get()
         }
     }
 
+    // An external provider: real and presented frames of the same window, both counted. Never an estimate: without a
+    // count there is no final figure
+    if (s.provider == Provider::DlssgGame && state.activeFgNvngx == FGNvngxReplacement::Custom && s.gen != Gen::Unknown)
+    {
+        if (const float real = measuredRealFps.load(); real > 0.0f)
+        {
+            s.baseFps = real;
+            s.baseMeasured = true;
+        }
+        s.finalFps = measuredPresentFps.load();
+        s.finalMeasured = s.finalFps > 0.0f;
+    }
     // Measured multiplier of the game's DLSSG: the presents are the final frames, their rate is the final rate.
-    // Otherwise the final rate is base x the multiplier asked for, an estimate
-    if (const float presentFps = measuredPresentFps.load();
+    // The base is the one of that same window. Without a measurement there is no final figure
+    else if (const float presentFps = measuredPresentFps.load();
         s.provider == Provider::DlssgGame && s.appliedSource == AppliedSource::Measured && presentFps > 0.0f)
     {
         s.finalFps = presentFps;
         s.finalMeasured = true;
-    }
-    else if (s.baseFps > 0.0f && s.multiplier > 0 && (s.provider == Provider::DlssgGame || !s.finalMeasured))
-    {
-        s.finalFps = s.baseFps * (float) s.multiplier;
+        if (const float real = measuredRealFps.load(); real > 0.0f)
+        {
+            s.baseFps = real;
+            s.baseMeasured = true;
+        }
     }
 
     // The game's DLSSG: whose the target is. In eDynamic the backend's own controller; with a fixed multiplier ILION's

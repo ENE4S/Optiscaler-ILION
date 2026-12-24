@@ -2,6 +2,9 @@
 #include <proxies/Nvngx_DllProxy.h>
 
 #include <filesystem>
+#include <map>
+#include <mutex>
+#include <string>
 
 // ILION v1.4.1.1: ANR FG ([FrameGen] FGNvngxReplacement = Apex Neural Rendering FG). Apex Compute's neural frame
 // generation (github.com/apex-compute/ANR, its OptiScaler add-on), up to 6X: a DLSSG replacement with the same
@@ -11,11 +14,33 @@
 // game's DLSSG (IlionDynamicMfg); it draws nothing and adds no keys
 class Nvngx_ApexFg : public Nvngx_DllProxy
 {
+    // ILION 1.5.6 Beta 11: made a second time in the same run, ANR's feature could fail ("NRI queue", Cyberpunk,
+    // 2026-12-23) and ANR FG was gone until the game restarted. The released feature is kept and handed back when the
+    // next one asked for is the same; another size or device releases it first, as before
+    using CreateKey = std::map<std::string, unsigned int>;
+    std::mutex keptMutex;
+    NVSDK_NGX_Handle* keptHandle = nullptr;    // released by ILION, still alive in ANR
+    NVSDK_NGX_Handle* currentHandle = nullptr; // the last one handed out
+    CreateKey currentKey;
+    ID3D12Device* currentDevice = nullptr; // compared only
+    bool resetNext = false;
+
+    void ReleaseKept();
+
   protected:
     void LoadLibraries() override final;
 
   public:
     Nvngx_ApexFg() { LoadLibraries(); }
+
+    NVSDK_NGX_Result D3D12_CreateFeature(ID3D12GraphicsCommandList* InCmdList, NVSDK_NGX_Feature InFeatureID,
+                                         NVSDK_NGX_Parameter* InParameters, NVSDK_NGX_Handle** OutHandle) override;
+    NVSDK_NGX_Result D3D12_ReleaseFeature(NVSDK_NGX_Handle* InHandle) override;
+    NVSDK_NGX_Result D3D12_EvaluateFeature(ID3D12GraphicsCommandList* InCmdList,
+                                           const NVSDK_NGX_Handle* InFeatureHandle, NVSDK_NGX_Parameter* InParameters,
+                                           PFN_NVSDK_NGX_ProgressCallback InCallback) override;
+    NVSDK_NGX_Result D3D12_Shutdown() override;
+    NVSDK_NGX_Result D3D12_Shutdown1(ID3D12Device* InDevice) override;
 
     int getMaxFakeFramesCount() override { return 5; }
     FGNvngxReplacement getType() override { return FGNvngxReplacement::ApexFg; }

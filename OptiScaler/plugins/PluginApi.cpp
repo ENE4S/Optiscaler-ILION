@@ -5,6 +5,9 @@
 #include "Config.h"
 #include "menu/menu_common.h"
 #include "misc/CustomProviders.h"
+#include "misc/CustomProviderManifest.h"
+#include "menu/ilion_lang.h"
+#include "menu/ilion_theme.h"
 
 #include <imgui/imgui_internal.h>
 
@@ -50,9 +53,25 @@ struct TabDrawState
     std::optional<ScopedCard> card;
     bool disabled = false;
     ImVec4 (*colorMap)(const ImVec4&) = nullptr;
+    // ILION: the plugin, when it is an external provider with a manifest: the controls ILION already manages are left out
+    // of its tab, the others take the look and the language of the menu
+    const std::string* external = nullptr;
 };
 
 thread_local TabDrawState* _draw = nullptr;
+
+// ILION: a control its manifest hides: not drawn, never changed
+bool Hidden(const char* text)
+{
+    return _draw != nullptr && _draw->external != nullptr && CustomProviderManifest::Hides(*_draw->external, text);
+}
+
+// The label in the language of the menu with the ImGui id of the original
+std::string ExternalLabel(const char* label)
+{
+    const std::string text(label);
+    return std::string(Ilion::Tr(text.substr(0, text.find("##")).c_str())) + "###" + text;
+}
 
 // Plugin code is called through these, a crash in it disables the plugin instead of the game
 bool CallDraw(OptiDrawTabFn draw, void* userData)
@@ -195,7 +214,7 @@ bool Api_RegisterTab(OptiPlugin* plugin, const char* name, const char* descripti
 
 void Api_Section(const char* title)
 {
-    if (_draw == nullptr)
+    if (_draw == nullptr || Hidden(title))
         return;
 
     // Card border is drawn when the card closes, it shouldn't take the alpha of disabled widgets
@@ -249,13 +268,13 @@ void Api_ItemTooltip(const char* text)
 
 void Api_Text(const char* text)
 {
-    if (_draw != nullptr && text != nullptr)
+    if (_draw != nullptr && text != nullptr && !Hidden(text))
         WrappedText(text, nullptr);
 }
 
 void Api_TextDisabled(const char* text)
 {
-    if (_draw == nullptr || text == nullptr)
+    if (_draw == nullptr || text == nullptr || Hidden(text))
         return;
 
     // Disabled color isn't tone mapped by the menu either
@@ -273,16 +292,25 @@ void Api_TextColored(float r, float g, float b, float a, const char* text)
     WrappedText(text, &color);
 }
 
-bool Api_Button(const char* label) { return _draw != nullptr && label != nullptr && ImGui::Button(label); }
+bool Api_Button(const char* label)
+{
+    if (_draw == nullptr || label == nullptr || Hidden(label))
+        return false;
+
+    return _draw->external != nullptr ? IlionTheme::Button(ExternalLabel(label).c_str()) : ImGui::Button(label);
+}
 
 bool Api_Checkbox(const char* label, bool* value)
 {
-    return _draw != nullptr && label != nullptr && value != nullptr && ImGui::Checkbox(label, value);
+    if (_draw == nullptr || label == nullptr || value == nullptr || Hidden(label))
+        return false;
+
+    return _draw->external != nullptr ? IlionTheme::Checkbox(ExternalLabel(label).c_str(), value) : ImGui::Checkbox(label, value);
 }
 
 bool Api_SliderFloat(const char* label, float* value, float min, float max, const char* format)
 {
-    if (_draw == nullptr || label == nullptr || value == nullptr)
+    if (_draw == nullptr || label == nullptr || value == nullptr || Hidden(label))
         return false;
 
     return ImGui::SliderFloat(label, value, min, max, format != nullptr ? format : "%.3f",
@@ -291,7 +319,7 @@ bool Api_SliderFloat(const char* label, float* value, float min, float max, cons
 
 bool Api_SliderInt(const char* label, int32_t* value, int32_t min, int32_t max, const char* format)
 {
-    if (_draw == nullptr || label == nullptr || value == nullptr)
+    if (_draw == nullptr || label == nullptr || value == nullptr || Hidden(label))
         return false;
 
     return ImGui::SliderInt(label, value, min, max, format != nullptr ? format : "%d", ImGuiSliderFlags_AlwaysClamp);
@@ -302,14 +330,14 @@ bool Api_ItemDeactivatedAfterEdit() { return _draw != nullptr && ImGui::IsItemDe
 bool Api_Combo(const char* label, int32_t* current, const char* const* items, int32_t itemCount,
                const bool* itemDisabled)
 {
-    if (_draw == nullptr || label == nullptr || current == nullptr || (items == nullptr && itemCount > 0))
+    if (_draw == nullptr || label == nullptr || current == nullptr || (items == nullptr && itemCount > 0) || Hidden(label))
         return false;
 
     const bool validIndex = *current >= 0 && *current < itemCount && items[*current] != nullptr;
     const char* preview = validIndex ? items[*current] : "";
     bool changed = false;
 
-    if (ImGui::BeginCombo(label, preview))
+    if (_draw->external != nullptr ? IlionTheme::BeginCombo(ExternalLabel(label).c_str(), preview) : ImGui::BeginCombo(label, preview))
     {
         for (int32_t i = 0; i < itemCount; i++)
         {
@@ -628,6 +656,8 @@ void PluginApi::DrawTab(size_t index, float menuScale, ImVec4 (*colorMap)(const 
     // Lock isn't held while the plugin runs, it can register more tabs from here
     TabDrawState state;
     state.colorMap = colorMap;
+    if (CustomProviderManifest::Get(tab->plugin->name).present)
+        state.external = &tab->plugin->name;
 
     ImGuiErrorRecoveryState recovery;
     ImGui::ErrorRecoveryStoreState(&recovery);

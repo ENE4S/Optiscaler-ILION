@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Nvngx_HelixSR.h"
+#include "NvexecRelay.h"
 
 #include <proxies/Ntdll_Proxy.h>
 
@@ -141,6 +142,14 @@ void Nvngx_HelixSR::LoadLibraries()
     }
 
     LoadDx12Exports(); // ILION 1.5: shared with the other replacements (Nvngx_DllProxy)
+
+    // HelixSR hands Init_Ext's arguments to NVIDIA's core (helixsr-fg\_nvngx.dll) as they come. Given a parameters
+    // object, the core read a log callback out of it and jumped to an address that isn't code (Cyberpunk, 2026-12-23)
+    runtimeInitExt = true;
+
+    // The executor HelixSR loads by this path when frame generation starts; loaded now, it's the same one later
+    if (const auto executor = LoadedFolder() / L"helixsr-fg" / L"nvexec64.dll"; fs::is_regular_file(executor, ec))
+        NvexecRelay::Install(NtdllProxy::LoadLibraryExW_Ldr(executor.c_str(), NULL, LOAD_WITH_ALTERED_SEARCH_PATH));
 
     if (ngx.D3D12_Init == nullptr || ngx.D3D12_CreateFeature == nullptr || ngx.D3D12_EvaluateFeature == nullptr)
         LOG_WARN("NVIDIA FG Lite: the DLL lacks NVSDK_NGX_D3D12 entry points");

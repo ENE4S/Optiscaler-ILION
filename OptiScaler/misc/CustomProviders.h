@@ -21,6 +21,12 @@
 // The dll can have any name. When the folder has more dlls, like ones the dll loads itself, the standard name of the
 // kind is used (amd_fidelityfx_upscaler_dx12.dll, nvngx.dll...), else the first one with the kind's entry points, else
 // the first one. A Vulkan FFX dll other than amd_fidelityfx_vk.dll takes the V2 backend type of FFX SDK 2.x.
+// misc/CustomProviderManifest.h, which includes this one
+namespace CustomProviderManifest
+{
+void DllLoaded(const std::string& name, HMODULE dll);
+}
+
 namespace CustomProviders
 {
 // Same values as OptiProviderKind
@@ -258,6 +264,10 @@ inline Exports Load(const std::string& name, Kind kind)
     }
 
     LOG_INFO("Loaded custom {} from {}", name, wstring_to_string(path.wstring()));
+
+    // ILION: some look AMD's functions up as soon as they are inited as a plugin
+    if (kind == Kind::Dlssg)
+        CustomProviderManifest::DllLoaded(name, dll);
 
     // Folder name is the plugin name, the dlls themselves mostly have the standard names
     PluginApi::InitPlugin(dll, (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(dll, OPTI_PLUGIN_INIT_NAME),

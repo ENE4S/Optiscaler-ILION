@@ -319,6 +319,8 @@ static void FgNow(std::string& fg, std::string& route)
             return "nvngx_anr";
         case FGNvngxReplacement::FakeMichauXeFG:
             return "nvngx_fakemichau";
+        case FGNvngxReplacement::Custom:
+            return "dlssg_juego"; // un proveedor externo no está en el catálogo: solo se sabe que es el DLSSG del juego
         default:
             return "dlssg_nativo";
         }

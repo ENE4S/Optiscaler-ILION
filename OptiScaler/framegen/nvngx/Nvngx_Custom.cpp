@@ -2,6 +2,7 @@
 #include "Nvngx_Custom.h"
 
 #include <misc/CustomProviders.h>
+#include <misc/CustomProviderManifest.h>
 
 // ANR FG's own copy of the Vulkan loader, made beside its dll or in %TEMP%. Without vkd3d-proton it generates on a
 // Vulkan device of its own: its ExecuteCommandLists hook runs the caller's list, then the Vulkan passes, then a list
@@ -10,6 +11,14 @@ constexpr auto AnrVulkanLoader = L"anr-vkloader.dll";
 
 void Nvngx_Custom::LoadLibraries()
 {
+    // ILION: a replacement whose manifest says something is missing isn't loaded: some report frame generation as
+    // available without the files they need, and only fail (or do nothing) at their first frame
+    if (const auto status = CustomProviderManifest::Check(_name); !status.Usable())
+    {
+        LOG_ERROR("Custom DLSSG {} not loaded. {}", _name, CustomProviderManifest::Describe(status));
+        return;
+    }
+
     auto exports = CustomProviders::Load(_name, CustomProviders::Kind::Dlssg);
 
     if (!exports)

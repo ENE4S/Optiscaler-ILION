@@ -3,6 +3,8 @@
 #include <nvapi/NvApiHooks.h>
 #include <hooks/Vulkan_Hooks.h>
 #include <low_latency/low_latency_tech/ll_reflex_vk.h>
+#include <misc/IlionLatency.h>
+#include <misc/IlionFgCompare.h>
 
 #include <intrin.h>
 
@@ -185,6 +187,11 @@ NvAPI_Status InputReflex::D3D_SetLatencyMarker(IUnknown* pDev, NV_LATENCY_MARKER
         return ToNvApi(InputCommon::set_marker(optiScalerContext, pDev, markerParams), "set_marker");
     }
 
+    // ILION latency: the game's markers are taken here, whatever the low latency output is. Until 1.5.6 Beta 3 they were
+    // only seen on their way to the driver, so with LatencyFleX 2, Anti-Lag 2 or XeLL the meter had no simulation start
+    IlionLatency::MarkerScope ilionMarker { (uint32_t) pSetLatencyMarkerParams->markerType, (uint64_t) pSetLatencyMarkerParams->frameID };
+    IlionFgCompare::NoteMarker((uint32_t) pSetLatencyMarkerParams->markerType);
+
     return ReflexHooks::processGameMarker(pDev, pSetLatencyMarkerParams, &SendGameMarker);
 }
 
@@ -203,6 +210,10 @@ NvAPI_Status InputReflex::D3D12_SetAsyncFrameMarker(ID3D12CommandQueue* pCommand
             return driver(pCommandQueue, pSetAsyncFrameMarkerParams);
         }
     }
+
+    // ILION latency: the game frame the next present of this thread belongs to
+    if (!own)
+        IlionLatency::OnOutOfBandMarker((uint32_t) pSetAsyncFrameMarkerParams->markerType, (uint64_t) pSetAsyncFrameMarkerParams->frameID);
 
     ReflexHooks::trackAsyncMarker(pSetAsyncFrameMarkerParams->frameID);
 

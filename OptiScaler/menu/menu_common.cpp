@@ -21,6 +21,7 @@
 #include <misc/IlionBenchmark.h>
 #include <misc/IlionAdvisor.h>
 #include <misc/IlionDynamicMfg.h>
+#include <misc/CustomProviderManifest.h>
 #include <misc/FrameLimit.h>
 #include <misc/IlionCompare.h>
 #include <misc/IlionCapture.h>
@@ -30,6 +31,7 @@
 #include <misc/IlionRegulator.h>
 #include <with_dx12/vk_xefg_diagnostics.h>
 #include <misc/IlionOverlay.h>
+#include <misc/IlionFgCompare.h>
 #include <misc/IlionOpenRr.h>
 #include <misc/IlionVisual.h>
 #include <misc/IlionVisualInterpret.h>
@@ -1758,7 +1760,8 @@ struct ExternalFgStatus
     std::string text;
 };
 
-static const char* NvngxFgName(FGNvngxReplacement provider)
+// chosen: the name of the external provider in the configuration, else the one in use
+static const char* NvngxFgName(FGNvngxReplacement provider, bool chosen = false)
 {
     switch (provider)
     {
@@ -1778,9 +1781,58 @@ static const char* NvngxFgName(FGNvngxReplacement provider)
         return "ANR FG";
     case FGNvngxReplacement::FakeMichauXeFG:
         return "DLSSG-XeFG";
+    case FGNvngxReplacement::Custom:
+    {
+        // ILION: an external provider under its own name, the one of its folder
+        const auto name = chosen ? State::Instance().fgNvngxCustom : Nvngx_FG::ActiveCustomName();
+        return name.empty() ? "DLSSG" : CustomProviderManifest::StableName(name);
+    }
     default:
         return nullptr;
     }
+}
+
+static void WrappedText(const ImVec4& colour, const char* text);
+
+// ILION: what an external provider's check found, in the language of the menu, naming the file that is missing
+static std::string CustomFgStatusText(const CustomProviderManifest::Status& status)
+{
+    std::string text = Tr(CustomProviderManifest::StateText(status.state));
+    if (!status.what.empty())
+        text += StrFmt(": %s (%s)", status.what.c_str(), status.file.c_str());
+    else if (!status.file.empty())
+        text += ": " + status.file;
+    return text;
+}
+
+// ILION: under the selector while an external provider is chosen: whether its files are in place, and the game's part
+static void DrawCustomFgState(bool home)
+{
+    const auto& name = State::Instance().fgNvngxCustom;
+    if (name.empty())
+        return;
+
+    const auto status = CustomProviderManifest::Check(name);
+    const ImVec4 warn = IlionTheme::LampAmber;
+
+    WrappedText(status.state == CustomProviderManifest::State::Ready        ? IlionTheme::LampGreen
+                : status.state == CustomProviderManifest::State::NoManifest ? ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]
+                                                                            : warn,
+                CustomFgStatusText(status).c_str());
+
+    if (home)
+        return;
+
+    WrappedText(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled],
+                StrFmt(Tr("External provider, not included in ILION: %s %s"), name.c_str(), status.version.c_str()).c_str());
+    if (status.otherDll)
+        WrappedText(warn, Tr("Its DLL isn't the version it was prepared for: it may not work"));
+
+    // With Default ILION asks for nothing: the game's own DLSSG setting decides, and it may ask for no generation
+    if (!Config::Instance()->FGDLSSGOverrideInterpolationCount.has_value() &&
+        State::Instance().dlssgLastSetMode == sl::DLSSGMode::eOff)
+        WrappedText(warn, Tr("With Default the game isn't asking for frame generation: pick a multiplier (x2 to x6) or turn "
+                             "DLSS Frame Generation on in the game"));
 }
 
 // ILION dev.51-exp2: NVIDIA FG Lite (HelixSR 2.0.0's frame generation): what is installed, read from the files every
@@ -1944,15 +1996,59 @@ static void DrawPluginTabs(bool xmx)
         if (!xmx && !fakeMichauTab && (_stricmp(tabs[i].name.c_str(), "dlssg-to-xefg") == 0 ||
                                        _stricmp(tabs[i].plugin.c_str(), "dlssg-to-xefg") == 0))
             continue;
+        // ILION: an external provider's own settings only while it is the generator in use
+        if (CustomProviderManifest::Get(tabs[i].plugin).present &&
+            (State::Instance().activeFgNvngx != FGNvngxReplacement::Custom ||
+             _stricmp(Nvngx_FG::ActiveCustomName().c_str(), tabs[i].plugin.c_str()) != 0))
+            continue;
         const std::string label = StrFmt("%s: %s##pluginTab%d", xmx ? Tr("Engine") : Tr("Plugin"), tabs[i].name.c_str(), (int) i);
         if (ImGui::TreeNode(label.c_str()))
         {
-            if (!tabs[i].description.empty())
+            if (!tabs[i].description.empty() && !CustomProviderManifest::Hides(tabs[i].plugin, tabs[i].description.c_str()))
                 WrappedText(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled], tabs[i].description.c_str());
             PluginApi::DrawTab(i, ImGui::GetFontSize() / 13.0f);
             ImGui::TreePop();
         }
     }
+}
+
+// ILION 1.5.6: the multiplier of the game's DLSSG as text, whichever provider generates: it is the one counted at the
+// presents ("4x"), what really happens when it isn't the one asked for ("1x, asked 4x"), or the one asked for marked as
+// not measured ("4x?"). generatedFrames: frames asked for per rendered one
+static std::string DlssgMultiplierText(int generatedFrames)
+{
+    const auto status = IlionDynamicMfg::Get();
+    // ILION's own output takes the game's DLSSG as its input: the count is what the game sends, nothing to measure here
+    if (status.provider != IlionDynamicMfg::Provider::DlssgGame)
+        return StrFmt("%dx", generatedFrames + 1);
+    if (status.backendError)
+        return ShellText("error, not generating", "error, no genera", "erro, não gera", "ошибка, не генерирует");
+    if (status.appliedSource != IlionDynamicMfg::AppliedSource::Measured)
+        return StrFmt("%dx?", generatedFrames + 1);
+    if (status.multiplier != generatedFrames + 1)
+        return StrFmt(ShellText("%dx, asked %dx", "%dx, pedido %dx", "%dx, pedido %dx", "%dx, запрошено %dx"), status.multiplier,
+                      generatedFrames + 1);
+    return StrFmt("%dx", status.multiplier);
+}
+
+// Whether the game's DLSSG was asked to generate and nothing of it reaches the screen
+static bool ExternalFgHidden()
+{
+    const auto status = IlionDynamicMfg::Get();
+    return status.backendError || status.notPresented;
+}
+
+// The frame generation running now with its multiplier, for the records (benchmark, captures): counted, or "?" after
+// the one asked for or applied. "Off" when nothing generates
+static std::string FgForRecords(int* multiplier = nullptr)
+{
+    const auto status = IlionDynamicMfg::Get();
+    if (status.multiplier < 1 || (status.gen != IlionDynamicMfg::Gen::Confirmed && status.gen != IlionDynamicMfg::Gen::Detected))
+        return "Off";
+    if (multiplier != nullptr)
+        *multiplier = status.multiplier;
+    return StrFmt("%s %dx%s", status.name, status.multiplier,
+                  status.appliedSource == IlionDynamicMfg::AppliedSource::Measured ? "" : "?");
 }
 
 // generatedFrames: frames generated per rendered one in the last DLSSG evaluation, 0 when there is none
@@ -1963,8 +2059,9 @@ static ExternalFgStatus GetExternalFgStatus(int generatedFrames, FGNvngxReplacem
 
     if (generatedFrames > 0)
     {
-        status.kind = ExternalFgStatus::Kind::Active;
-        status.text = StrFmt("%s %dx", name != nullptr ? name : "DLSSG", generatedFrames + 1);
+        // Not green when nothing it generates is shown
+        status.kind = ExternalFgHidden() ? ExternalFgStatus::Kind::Unknown : ExternalFgStatus::Kind::Active;
+        status.text = StrFmt("%s %s", name != nullptr ? name : "DLSSG", DlssgMultiplierText(generatedFrames).c_str());
     }
     else if (name != nullptr && !evaluationsVisible)
     {
@@ -7636,11 +7733,11 @@ static void UpdateBenchmark(State& state, double frameTime, double now)
     // Hardware readings are taken during a test even when the overlay doesn't show them
     HwTelemetry::KeepAlive();
 
-    const auto fg = state.CurrentFG();
-    const bool fgActive = fg != nullptr && fg->IsActive() && !fg->IsPaused();
+    // ILION 1.5.6: also the game's DLSSG through a replacement, with the multiplier counted
+    int fgMultiplier = 1;
+    const bool fgActive = FgForRecords(&fgMultiplier) != "Off";
 
-    IlionBenchmark::OnFrame(frameTime, now, active.module, dispatched, fgActive,
-                            fgActive ? (int) fg->GetInterpolatedFrameCount() + 1 : 1, HwTelemetry::Get());
+    IlionBenchmark::OnFrame(frameTime, now, active.module, dispatched, fgActive, fgMultiplier, HwTelemetry::Get());
 }
 
 // One line in the performance overlay while a test runs, so it can be followed with the menu closed
@@ -8555,7 +8652,7 @@ void MenuCommon::BeginMenuFrameIfNeeded(RenderMenuContext& ctx)
 
     // New frame check
     if ((!config->DisableSplash.value_or_default() && now > splashStart && now < splashLimit) ||
-        config->ShowFps.value_or_default() || _isVisible || ImGui::notifications.size() > 0)
+        config->ShowFps.value_or_default() || _isVisible || ImGui::notifications.size() > 0 || IlionFgCompare::Draws())
     {
         if (!_isUWP)
         {
@@ -8718,7 +8815,7 @@ void MenuCommon::UpdateFrameTimeAverages(RenderMenuContext& ctx)
         frameTimesCalculated = true;
 
         float lastFT = static_cast<float>(state.frameTimes.empty() ? 0.0f : state.frameTimes.back());
-        float lastUT = static_cast<float>(state.upscaleTimes.empty() ? 0.0f : state.upscaleTimes.back());
+        float lastUT = static_cast<float>(state.UpscalerTimed() ? state.upscaleTimes.back() : 0.0f);
         // ILION 1.5: every frame that reached the display since the last menu frame (the Vulkan FG output's), else the
         // game's present
         if (!gOutputIntervals.empty())
@@ -8988,6 +9085,16 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                                     maxFakeFrames);
                 else if (fakeFramesCount == 0)
                     fgNote = ShellText("off", "apagado", "desligado", "выкл.");
+                else if (activeNvngxFg != FGNvngxReplacement::None && IlionDynamicMfg::Get().backendError)
+                    fgNote = ShellText("error, not generating", "error, no genera", "erro, não gera", "ошибка, не генерирует");
+                else if (IlionDynamicMfg::ExternalNotPresented())
+                {
+                    // Counted: one present per real frame. What was asked for is told apart, never as output
+                    fgMult = "x1";
+                    fgNote = StrFmt(ShellText("measured: x%d asked, not reaching the screen", "medido: pedido x%d, no llega a pantalla",
+                                              "medido: pedido x%d, não chega à tela", "измерено: запрошено x%d, не доходит до экрана"),
+                                    fakeFramesCount + 1);
+                }
                 else if (activeNvngxFg != FGNvngxReplacement::None && !externalConfirmed)
                 {
                     fgMult = StrFmt("x%d", fakeFramesCount + 1);
@@ -9052,6 +9159,10 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             {
                 fgText = formatFg("DLSSG-XeFG", Nvngx_FG::getMaxFakeFramesCount());
             }
+            else if (activeNvngxFg == FGNvngxReplacement::Custom)
+            {
+                fgText = formatFg(NvngxFgName(activeNvngxFg), Nvngx_FG::getMaxFakeFramesCount());
+            }
             else if (state.activeFgOutput == FGOutput::DLSSG && fg)
             {
                 fgText = formatFg("DLSSG", fg->GetMaxInterpolationCount());
@@ -9089,39 +9200,39 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             if (fg != nullptr && fg->IsActive() && !fg->IsPaused())
                 interpolatedFrameCount = fg->GetInterpolatedFrameCount();
 
-            // ILION dev.53: with the Vulkan XeFG bridge the measured rate is the game's own presents (its real frames);
-            // XeFG's presents are the ones its SDK confirms. Shown as presented / real, like every other FG
-            const double shownFrameRate = interpolatedFrameCount && VulkanXeFGDiagnostics::FixActive()
-                                              ? frameRate * (double) (interpolatedFrameCount + 1)
-                                              : frameRate;
-
-            // Final and base rates, shown as "FPS 191 | Base 64". ILION's own FG: the base is the shown rate / its
-            // multiplier, "~" as calculated (measured with the Vulkan bridge, where the shown rate is calculated
-            // instead). The game's DLSSG: split only when its multiplier was measured at this same wrapped swapchain
+            // Final and base rates, shown as "FPS 191 | Base 64". ILION 1.5.6: both counted, never one calculated from the
+            // other. ILION's own FG: what went out and the game's presents (IlionDynamicMfg::NoteOwnRealFrame), "--" while
+            // nothing counted the first. The game's DLSSG: split only when its multiplier was measured at this same wrapped swapchain
             // (the overlay is drawn on every one of those presents, so the shown rate is the final rate); the base is
             // then its real frames, counted at the DLSSG evaluation, a measurement
-            const float externalReal = IlionDynamicMfg::ExternalRealFps();
-            const bool externalSplit = !interpolatedFrameCount && externalConfirmed && externalReal > 0.0f;
-            const bool split = interpolatedFrameCount || externalSplit;
-            const double baseFps = interpolatedFrameCount ? shownFrameRate / (double) (interpolatedFrameCount + 1)
-                                   : externalSplit        ? (double) externalReal
-                                                          : 0.0;
-            const char* baseMark = interpolatedFrameCount && !VulkanXeFGDiagnostics::FixActive() ? "~" : "";
+            const auto fgFigures = IlionDynamicMfg::Get();
+            const bool ownFigures = interpolatedFrameCount && fgFigures.own;
+            const float externalReal = fgFigures.baseMeasured ? fgFigures.baseFps : 0.0f;
+            const bool externalSplit = !interpolatedFrameCount && externalConfirmed && externalReal > 0.0f && fgFigures.finalMeasured;
+            // ILION 1.5.6 Beta 9: the final rate and the base are counts of the same half second, the game's DLSSG too
+            const double shownFrameRate = !ownFigures && !externalSplit ? frameRate
+                                          : fgFigures.finalMeasured    ? (double) fgFigures.finalFps
+                                                                       : 0.0;
+            const bool split = (ownFigures && fgFigures.baseMeasured) || externalSplit;
+            const double baseFps = ownFigures ? (double) fgFigures.baseFps : externalSplit ? (double) externalReal : 0.0;
+            const std::string shownFps = shownFrameRate <= 0.0 ? std::string("--")
+                                         : split               ? StrFmt("%.0f", shownFrameRate)
+                                                               : StrFmt("%.1f", shownFrameRate);
 
             if (split)
             {
                 switch (overlayType)
                 {
                 case FpsOverlay_JustFPS:
-                    fpsPart = StrFmt("FPS %.0f | Base %s%.0f ", shownFrameRate, baseMark, baseFps);
+                    fpsPart = StrFmt("FPS %s | Base %.0f ", shownFps.c_str(), baseFps);
                     break;
 
                 case FpsOverlay_Simple:
-                    fpsPart = StrFmt("FPS %.0f | Base %s%.0f, %7.2f ms", shownFrameRate, baseMark, baseFps, frameTime);
+                    fpsPart = StrFmt("FPS %s | Base %.0f, %7.2f ms", shownFps.c_str(), baseFps, frameTime);
                     break;
 
                 default:
-                    fpsPart = StrFmt("FPS %.0f | Base %s%.0f, Avg: %6.1f", shownFrameRate, baseMark, baseFps,
+                    fpsPart = StrFmt("FPS %s | Base %.0f, Avg: %6.1f", shownFps.c_str(), baseFps,
                                      1000.0f / averageFrameTime);
                     break;
                 }
@@ -9184,8 +9295,9 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             // Prepare Line 3
             if (showUpscalerTime)
             {
-                thirdLine =
-                    StrFmt("Upscaler Time: %7.2f ms, Avg: %7.2f ms", state.upscaleTimes.back(), averageUpscalerFT);
+                thirdLine = state.UpscalerTimed() ? StrFmt("Upscaler Time: %7.2f ms, Avg: %7.2f ms",
+                                                           state.upscaleTimes.back(), averageUpscalerFT)
+                                                  : StrFmt("Upscaler Time: %s", Tr("not measured"));
             }
 
             ImVec2 plotSize;
@@ -9240,8 +9352,8 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                 const ImVec4 inputOrange = toneMapColor(ImVec4(1.0f, 140.0f / 255.0f, 0.0f, 1.0f));
 
                 OverlayRowParts("FPS",
-                                { { split ? StrFmt("%.0f", shownFrameRate) : StrFmt("%.1f", shownFrameRate), &fpsOrange },
-                                  { split ? StrFmt("  |  Base %s%.0f", baseMark, baseFps) : std::string(),
+                                { { shownFps, &fpsOrange },
+                                  { split ? StrFmt("  |  Base %.0f", baseFps) : std::string(),
                                     nullptr } },
                                 rowWidth);
 
@@ -9296,8 +9408,8 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     OverlayBlockTitle(Tr("PROCESSING TIMES"), rowWidth, false);
                     processingTitled = true;
 
-                    OverlayRow(Tr("Upscaler"), StrFmt("%.2f ms", state.upscaleTimes.back()), rowWidth);
-                    OverlayRow(Tr("Upscaler, average"), StrFmt("%.2f ms", averageUpscalerFT), rowWidth);
+                    OverlayRow(Tr("Upscaler"), state.UpscalerTimed() ? StrFmt("%.2f ms", state.upscaleTimes.back()) : std::string(Tr("not measured")), rowWidth);
+                    OverlayRow(Tr("Upscaler, average"), state.UpscalerTimed() ? StrFmt("%.2f ms", averageUpscalerFT) : std::string(Tr("not measured")), rowWidth);
                 }
 
                 if (showUpscalerGraph)
@@ -9326,8 +9438,8 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
 
                 OverlayCellRowTitle(Tr("PERFORMANCE"));
 
-                OverlayCell("FPS", { { split ? StrFmt("%.0f", shownFrameRate) : StrFmt("%.1f", shownFrameRate), &fpsOrange },
-                                     { split ? StrFmt("  |  Base %s%.0f", baseMark, baseFps) : std::string(),
+                OverlayCell("FPS", { { shownFps, &fpsOrange },
+                                     { split ? StrFmt("  |  Base %.0f", baseFps) : std::string(),
                                        nullptr } });
 
                 if (!showFrameTimes)
@@ -9375,8 +9487,8 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     OverlayCellRowTitle(Tr("PROCESSING TIMES"));
                     processingTitled = true;
 
-                    OverlayCell(Tr("Upscaler"), StrFmt("%.2f ms", state.upscaleTimes.back()));
-                    OverlayCell(Tr("Upscaler, average"), StrFmt("%.2f ms", averageUpscalerFT));
+                    OverlayCell(Tr("Upscaler"), state.UpscalerTimed() ? StrFmt("%.2f ms", state.upscaleTimes.back()) : std::string(Tr("not measured")));
+                    OverlayCell(Tr("Upscaler, average"), state.UpscalerTimed() ? StrFmt("%.2f ms", averageUpscalerFT) : std::string(Tr("not measured")));
                 }
 
                 if (showUpscalerGraph)
@@ -9625,6 +9737,18 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                 const auto ms = [](double value) { return value >= 0.0 ? StrFmt("%.1f ms", value) : std::string(Tr("N/A")); };
                 const bool measured = state.swapchainApi == DX12 && latency.valid;
 
+                // ILION 1.5.6: what this block shows, to be checked against the FG comparison
+                static uint64_t latencyLogged = 0;
+                if (latency.valid && GetTickCount64() - latencyLogged >= 5000)
+                {
+                    latencyLogged = GetTickCount64();
+                    int fgAsked = 0;
+                    const bool fgOn = IlionDynamicMfg::ExternalGenerating(&fgAsked);
+                    LOG_INFO("ILION latency on the overlay: {:.2f} ms to the {}, CPU {:.2f}, GPU {:.2f}, screen {:.2f}, FG {}X, menu {}, presentation {}", latency.system,
+                             latency.onScreen ? "screen" : "GPU end", latency.cpu, latency.gpu, latency.display, fgOn ? fgAsked : 1, _isVisible ? "open" : "closed",
+                             latency.presentation);
+                }
+
                 const char* why = nullptr;
                 switch (latency.missing)
                 {
@@ -9648,6 +9772,9 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     break;
                 case IlionLatency::Missing::RefreshBeforeGpu:
                     why = Tr("DXGI refresh before GPU end");
+                    break;
+                case IlionLatency::Missing::FrameUnknown:
+                    why = Tr("This FG doesn't tell its real frames: not measurable");
                     break;
                 case IlionLatency::Missing::Tearing:
                     why = Tr("Tearing: refresh time unusable");
@@ -9703,9 +9830,9 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     else if (latency.presentation == 1 || latency.presentation == 2)
                         rows.push_back({ Tr("Presentation"), Tr("independent flip") });
 
-                    // Frame generation holds the real frame and paces the shown ones after this point: not in the figure
+                    // The frame followed is the game's own, the last present of its group (misc/IlionLatency.h)
                     if ((fg != nullptr && fg->IsActive() && !fg->IsPaused()) || state.DlssgDetectedInterpolationCount() > 0)
-                        rows.push_back({ Tr("With FG: partial figure, not end-to-end"), "" });
+                        rows.push_back({ Tr("With FG: up to the real frame, generator's hold included"), "" });
 
                     if (why != nullptr)
                         rows.push_back({ why, "" });
@@ -11181,7 +11308,9 @@ static FgCrtData GatherFgCrt(State& state)
     else if (state.DlssgDetectedInterpolationCount() > 0)
     {
         d.status = 4;
-        d.multiplier = StrFmt("%dx", state.DlssgDetectedInterpolationCount() + 1);
+        d.multiplier = DlssgMultiplierText(state.DlssgDetectedInterpolationCount());
+        if (ExternalFgHidden())
+            d.status = 2; // loaded, nothing of it reaches the screen
     }
     else if (fg != nullptr && fg->IsActive())
     {
@@ -11269,6 +11398,24 @@ static FgCrtData GatherFgCrt(State& state)
         return d;
     }
 
+    // ILION: an external provider, its own DLL and the version its manifest gives; the multiplier as for XeMFG XMX
+    if (nvngxOutput && nvngx == FGNvngxReplacement::Custom)
+    {
+        const std::string name = NvngxFgName(nvngx);
+        const auto check = CustomProviderManifest::Check(name);
+        d.engine = name;
+        if (!check.dll.empty())
+            d.file = check.dll;
+        if (!check.version.empty())
+            d.version = check.version + (check.otherDll ? "?" : "");
+        const auto status = IlionDynamicMfg::Get();
+        if (status.provider == IlionDynamicMfg::Provider::DlssgGame && status.multiplier > 0)
+            d.multiplier = StrFmt("%dx%s", status.multiplier, status.gen == IlionDynamicMfg::Gen::Confirmed ? "" : "?");
+        else
+            d.multiplier = "-";
+        return d;
+    }
+
     if (nvngxOutput)
     {
         // DLSS Enabler and the other DLSSG replacements: their own dll and the version they report, never an .asi
@@ -11283,7 +11430,9 @@ static FgCrtData GatherFgCrt(State& state)
 
         if (dll != nullptr)
             d.file = wstring_to_string(dll);
-        else if (const auto path = FfxApiProxy::Dx12Module_FG_Path(); !path.empty())
+        else if (const auto path = State::Instance().swapchainApi == API::Vulkan ? FfxApiProxy::VkModule_FG_Path()
+                                                                                 : FfxApiProxy::Dx12Module_FG_Path();
+                 !path.empty())
             d.file = wstring_to_string(std::filesystem::path(path).filename().wstring());
 
         if (nvngxLoaded)
@@ -12120,6 +12269,8 @@ static MfgCostAreas DrawMfgCost(const ImVec2& min, const ImVec2& size)
     return { changeArea, ImVec2(x, y), ImVec2(width, std::floor(fs * L::button)) };
 }
 
+#include "ilion_fg_compare.inl"
+
 // ILION: XeMFG variants, each one in its own folder of plugins/XeMFG. The plugin loader loads only the chosen one (at
 // the next start), so two copies never run together. Shown only when that folder has variants.
 static void RenderXeMfgVariantSelector(decltype(Config::Instance()) config)
@@ -12332,6 +12483,7 @@ static float FgSelectorWidth(float selectorLabel)
 }
 // ILION dev.59: only the selectors of FG (input, output, nvngx, XeMFG variant), for the Home of the new interface
 static bool fgSelectorsOnly = false;
+static float fgPickOnlyWidth = 0.0f; // ILION 1.5.6: Benchmark draws only the generator list, this wide
 // ILION dev.65: what the FG selection worked out last, copied read-only for ILION Advisor. The options keep being
 // decided where they always were; the Advisor only reads this copy
 struct FgOptionsSnapshot
@@ -12684,8 +12836,11 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     // DLSSG output requirements
     auto constexpr dlssgOutputIndex = (uint32_t) FGOutput::DLSSG;
     const bool maySupportDlssg = primaryGpu.vendorId == VendorId::Nvidia;
+    // ILION: the external providers found in OptiScaler\\custom (misc/CustomProviderManifest.h)
+    const auto customFgs = CustomProviderManifest::ListDlssg();
     const bool hasDlssgReplacement =
-        state.nukemsFgFileAvailable || state.artursFgFileAvailable || FfxApiProxy::IsFGReady(false);
+        state.nukemsFgFileAvailable || state.artursFgFileAvailable || FfxApiProxy::IsFGReady(false) ||
+        std::ranges::any_of(customFgs, [](const std::string& name) { return CustomProviderManifest::Check(name).Usable(); });
 
     if (!maySupportDlssg && hasDlssgReplacement)
     {
@@ -12781,10 +12936,32 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
           "NVIDIA, AMD and Intel GPUs, DirectX 12 games\n\n"
           "Extract its add-on into OptiScaler\\custom\\Apex Neural Rendering FG yourself: ILION doesn't include it" },
         { FGNvngxReplacement::FakeMichauXeFG, "DLSSG-XeFG (FakeMichau)",
-          "Experimental DirectX 12 DLSSG replacement. Requires FakeMichau's DLL and compatible libxess_fg.dll." },
+          "Intel XeSS frame generation in place of the game's DLSSG, up to 6X (FakeMichau, GPL-3.0)\n\n"
+          "DirectX 12 and Vulkan games. Requires FakeMichau's DLL and compatible libxess_fg.dll" },
     };
 
     // clang-format on
+
+    // ILION (upstream): the external providers go after the rest, each one is a value from FGNvngxReplacement::Custom on.
+    // One that lacks a file is listed too, disabled, with the file in its tip
+    auto constexpr fgNvngxCustomIndex = (uint32_t) FGNvngxReplacement::Custom;
+    for (uint32_t i = 0; i < customFgs.size(); i++)
+    {
+        const auto status = CustomProviderManifest::Check(customFgs[i]);
+        nvngxOptions.push_back({ (FGNvngxReplacement) (fgNvngxCustomIndex + i), customFgs[i],
+                                 StrFmt(Tr("External DLSSG provider from OptiScaler\\custom\\%s\nILION doesn't include it"),
+                                        customFgs[i].c_str()) +
+                                     (status.version.empty() ? std::string() : "\n\n" + status.version) + "\n" +
+                                     CustomFgStatusText(status) });
+        nvngxOptions.back().set_disabled(!status.Usable(), CustomFgStatusText(status));
+    }
+    const auto customFgValue = [&](const std::string& name)
+    {
+        const auto it = std::ranges::find_if(customFgs, [&](const std::string& n) { return _stricmp(n.c_str(), name.c_str()) == 0; });
+        return (FGNvngxReplacement) (fgNvngxCustomIndex + (uint32_t) (it - customFgs.begin()));
+    };
+    const auto nvngxLabel = [&](FGNvngxReplacement value)
+    { return (uint32_t) value < nvngxOptions.size() ? nvngxOptions[(uint32_t) value].label : std::string("?"); };
 
     bool replaceFgOutputWithNvngx = false;
     bool showNvngxFgDowndown = false;
@@ -12818,12 +12995,26 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                                                   "Missing dlssg_to_fsr3_amd_is_better.dll");
 
     auto constexpr fgNvngxArtursIndex = (uint32_t) FGNvngxReplacement::Arturs;
+    // ILION 1.5.6 Beta 8: it crashes Vulkan games (Nvngx_Arturs::LoadLibraries)
+    nvngxOptions[fgNvngxArtursIndex].set_disabled(state.swapchainApi == API::Vulkan,
+                                                  "Crashes in Vulkan games, DirectX 12 only");
     nvngxOptions[fgNvngxArtursIndex].set_disabled(!state.artursFgFileAvailable, "Missing dlss-enabler-headless.dll");
 
     auto constexpr fgNvngxFfxIndex = (uint32_t) FGNvngxReplacement::FFX;
-    nvngxOptions[fgNvngxFfxIndex].set_disabled(state.swapchainApi == API::Vulkan, "Unsupported API");
-    nvngxOptions[fgNvngxFfxIndex].set_disabled(!FfxApiProxy::IsFGReady(false),
-                                               "Missing amd_fidelityfx_framegeneration_dx12.dll");
+    // ILION 1.5.6 Beta 8 (upstream a1e0e19): on Vulkan too, with FFX's Vulkan dll or the driver's FG
+    if (state.swapchainApi == API::Vulkan)
+    {
+        if (!ffxVkInitTried && !FfxApiProxy::IsFGReadyVk())
+        {
+            ffxVkInitTried = true;
+            FfxApiProxy::InitFfxVk();
+        }
+        nvngxOptions[fgNvngxFfxIndex].set_disabled(!FfxApiProxy::IsFGReadyVk() && !FSR4DriverProviderVk::InitFg(),
+                                                   "Missing amd_fidelityfx_framegeneration_vk.dll");
+    }
+    else
+        nvngxOptions[fgNvngxFfxIndex].set_disabled(!FfxApiProxy::IsFGReady(false),
+                                                   "Missing amd_fidelityfx_framegeneration_dx12.dll");
 
     auto constexpr fgNvngxComboIndex = (uint32_t) FGNvngxReplacement::Combo;
     nvngxOptions[fgNvngxComboIndex].set_disabled(state.swapchainApi == API::Vulkan, "Unsupported API");
@@ -12846,13 +13037,14 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
     // ILION v1.4.1.1: ANR FG needs its add-on and DirectX 12
     auto constexpr fgNvngxAnrIndex = (uint32_t) FGNvngxReplacement::ApexFg;
-    nvngxOptions[fgNvngxAnrIndex].set_disabled(state.swapchainApi == API::Vulkan, "Unsupported API");
+    nvngxOptions[fgNvngxAnrIndex].set_disabled(state.swapchainApi == API::Vulkan,
+                                               "Off on Vulkan for now, DirectX 12 only");
     nvngxOptions[fgNvngxAnrIndex].set_disabled(Nvngx_ApexFg::FindDll().empty(),
                                                "Missing OptiScaler\\custom\\Apex Neural Rendering FG\\dlssg\\nvngx_dlssg.dll");
 
-    // ILION v1.4.1.2: DLSSG-XeFG (FakeMichau) needs its DLL and DirectX 12 (ILION binds only its D3D12 entry points)
+    // ILION v1.4.1.2: DLSSG-XeFG (FakeMichau) needs its DLL. ILION 1.5.6 Beta 8: on Vulkan too, a DLL without its Vulkan
+    // entry points is told when it is picked (Prepare)
     auto constexpr fgNvngxFakeMichauIndex = (uint32_t) FGNvngxReplacement::FakeMichauXeFG;
-    nvngxOptions[fgNvngxFakeMichauIndex].set_disabled(state.swapchainApi == API::Vulkan, "Unsupported API");
     nvngxOptions[fgNvngxFakeMichauIndex].set_disabled(Nvngx_FakeMichau::FindDll().empty(),
                                                       "Missing OptiScaler\\custom\\DLSSG-XeFG\\dlssg\\dlssg_to_xefg_intel_is_better.dll");
 
@@ -12875,8 +13067,10 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     const auto nvngxPick = [&](const std::string& label)
     {
         // Applied live it shows the provider in use, or the pick while its switch is pending
-        const bool showActive = nvngxLive && !Nvngx_FG::SwitchPending() && state.activeFgNvngx != FGNvngxReplacement::Custom;
-        const auto current = showActive ? state.activeFgNvngx : config->FGNvngxReplacement.value_or_default();
+        const bool showActive = nvngxLive && !Nvngx_FG::SwitchPending();
+        auto current = showActive ? state.activeFgNvngx : config->FGNvngxReplacement.value_or_default();
+        if (current == FGNvngxReplacement::Custom)
+            current = customFgValue(showActive ? Nvngx_FG::ActiveCustomName() : state.fgNvngxCustom);
         auto selected = current;
         PopulateCombo(label, selected, nvngxOptions);
         if (selected == current)
@@ -12886,8 +13080,12 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         // the ini)
         const auto previousReplacement = config->FGNvngxReplacement;
         const auto previousCustom = state.fgNvngxCustom;
-        state.fgNvngxCustom.clear();
-        config->FGNvngxReplacement = selected;
+        // ILION (upstream): an entry from Custom on is that type plus the name of its folder
+        const bool external = (uint32_t) selected >= fgNvngxCustomIndex;
+        const auto type = external ? FGNvngxReplacement::Custom : selected;
+        const std::string customName = external ? customFgs[(uint32_t) selected - fgNvngxCustomIndex] : std::string();
+        state.fgNvngxCustom = customName;
+        config->FGNvngxReplacement = type;
         if (!nvngxLive)
             return;
 
@@ -12916,12 +13114,11 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                 _wcsicmp(std::filesystem::path(loadedPath).parent_path().wstring().c_str(), needed.wstring().c_str()) != 0)
             {
                 LOG_INFO("FG Nvngx {} saved for the next start: libxess_fg loaded at start is {}",
-                         nvngxOptions[(uint32_t) selected].label, wstring_to_string(loadedPath));
+                         nvngxLabel(selected), wstring_to_string(loadedPath));
                 ImGuiToast notification { ImGuiToastType::Info, 10000 };
                 notification.setTitle("FG Nvngx");
                 notification.setContent(Tr("%s needs a restart of the game (its XeSS FG library loads at start).\nUntil then %s stays."),
-                                        nvngxOptions[(uint32_t) selected].label.c_str(),
-                                        (uint32_t) current < nvngxOptions.size() ? nvngxOptions[(uint32_t) current].label.c_str() : "?");
+                                        nvngxLabel(selected).c_str(), nvngxLabel(current).c_str());
                 ImGui::InsertNotification(notification);
                 return;
             }
@@ -12929,13 +13126,13 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
         bool dx12 = false, vulkan = false;
         const char* reason = nullptr;
-        if (!Nvngx_FG::Prepare(selected, {}, &dx12, &vulkan))
+        if (!Nvngx_FG::Prepare(type, customName, &dx12, &vulkan))
             reason = "it can't be loaded";
         else if (state.swapchainApi == API::Vulkan && !vulkan)
             reason = "it doesn't support Vulkan";
         else if (state.swapchainApi == API::DX12 && !dx12)
             reason = "it doesn't support DX12";
-        else if (!Nvngx_FG::RequestSwitch(selected, {}))
+        else if (!Nvngx_FG::RequestSwitch(type, customName))
             reason = "it can't be loaded";
 
         if (reason == nullptr)
@@ -12943,17 +13140,17 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
             if (!nvngxPickSnapshot.has_value())
                 nvngxPickSnapshot = NvngxPickSnapshot { previousReplacement, previousCustom, state.activeFgNvngx,
                                                         Nvngx_FG::ActiveCustomName() };
-            LOG_INFO("FG Nvngx switch to {} requested", nvngxOptions[(uint32_t) selected].label);
+            LOG_INFO("FG Nvngx switch to {} requested", nvngxLabel(selected));
             return;
         }
 
         config->FGNvngxReplacement = previousReplacement;
         state.fgNvngxCustom = previousCustom;
-        LOG_WARN("Can't switch FG Nvngx to {}, {}", nvngxOptions[(uint32_t) selected].label, reason);
+        LOG_WARN("Can't switch FG Nvngx to {}, {}", nvngxLabel(selected), reason);
         ImGuiToast notification { ImGuiToastType::Warning, 10000 };
         notification.setTitle("FG Nvngx");
-        notification.setContent(Tr("Can't switch to %s, %s.\nStaying on %s."), nvngxOptions[(uint32_t) selected].label.c_str(),
-                                Tr(reason), (uint32_t) current < nvngxOptions.size() ? nvngxOptions[(uint32_t) current].label.c_str() : "?");
+        notification.setContent(Tr("Can't switch to %s, %s.\nStaying on %s."), nvngxLabel(selected).c_str(), Tr(reason),
+                                nvngxLabel(current).c_str());
         ImGui::InsertNotification(notification);
     };
 
@@ -12961,6 +13158,14 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     fgOptionsSnapshot.evaluated = true;
     for (size_t n = 0; n < std::size(fgOptionsSnapshot.outputUsable); n++)
         fgOptionsSnapshot.outputUsable[n] = n < outputOptions.size() && !outputOptions[n].disabled && !outputOptions[n].hidden;
+
+    if (fgPickOnlyWidth > 0.0f)
+    {
+        ImGui::SetNextItemWidth(fgPickOnlyWidth);
+        if (replaceFgOutputWithNvngx)
+            nvngxPick("##fgComparePick");
+        return;
+    }
 
     if (state.activeFgInput != FGInput::ForceXeLL)
     {
@@ -13055,6 +13260,8 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                     DrawFgLiteState();
                 else if (config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::XeMfgXmx)
                     DrawXeMfgXmxState();
+                else if (config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::Custom)
+                    DrawCustomFgState(fgHomeLabelsAbove);
             }
             else
             {
@@ -13074,6 +13281,8 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                     DrawFgLiteState();
                 else if (config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::XeMfgXmx)
                     DrawXeMfgXmxState();
+                else if (config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::Custom)
+                    DrawCustomFgState(fgHomeLabelsAbove);
             }
 
             ImGui::EndTable();
@@ -13165,7 +13374,9 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
         // ILION 1.5.3: a replacement picked live needs no restart
         const bool nvngxFgChanged = (replaceFgOutputWithNvngx || showNvngxFgDowndown) && !nvngxLive &&
-                                    state.activeFgNvngx != config->FGNvngxReplacement.value_or_default();
+                                    (state.activeFgNvngx != config->FGNvngxReplacement.value_or_default() ||
+                                     (state.activeFgNvngx == FGNvngxReplacement::Custom &&
+                                      _stricmp(state.activeFgNvngxCustom.c_str(), state.fgNvngxCustom.c_str()) != 0));
         state.fgSettingsChanged = state.activeFgOutput != config->FGOutput.value_or_default() ||
                                   state.activeFgInput != config->FGInput.value_or_default() || nvngxFgChanged;
 
@@ -13180,10 +13391,13 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         const bool dlssgInputOrOutput =
             state.activeFgOutput == FGOutput::DLSSG || state.activeFgInput == FGInput::DLSSG;
 
-        ImGui::BeginDisabled(state.dlssgGameDMFGSupported && config->FGDLSSGOverrideForceDMFG.value_or_default());
+        ImGui::BeginDisabled(state.dlssgGameDMFGSupported && config->FGDLSSGOverrideForceDMFG.value_or_default() &&
+                             state.activeFgNvngx != FGNvngxReplacement::Custom);
         if (state.dlssgMfgMax.has_value() && state.dlssgMfgMax.value() >= 1 && !dlssgInputOrOutput)
         {
-            auto maxInterpolationCount = state.dlssgMfgMax.value();
+            // ILION 1.5.6 Beta 12: also what the replacement in use generates. NVIDIA FG Lite only makes 2X, a 3X picked
+            // here was quietly sent as 2X
+            const auto maxInterpolationCount = std::max(Nvngx_FG::limitToProvider(state.dlssgMfgMax.value()), 1);
 
             if (maxInterpolationCount >= 1)
             {
@@ -13200,7 +13414,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                 else if (currentSet == 1)
                     currentIntCountStr = "Off";
                 else
-                    currentIntCountStr = std::to_string(currentSet) + "X";
+                    currentIntCountStr = std::to_string(std::min(currentSet, maxInterpolationCount + 1)) + "X";
 
                 ImGui::PushItemWidth(95.0f * menuResScale);
 
@@ -13242,6 +13456,13 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                             StreamlineHooks::requestDlssgOptionsUpdate("Override DLSSG Ratio");
                         }
                     }
+
+                    if (maxInterpolationCount < state.dlssgMfgMax.value())
+                        ImGui::TextDisabled("%s", StrFmt(ShellText("%dX is the most this FG makes",
+                                                                   "%dX es lo máximo de esta FG",
+                                                                   "%dX é o máximo desta FG", "%dX: максимум этой FG"),
+                                                         maxInterpolationCount + 1)
+                                                      .c_str());
 
                     ImGui::EndCombo();
                 }
@@ -13859,6 +14080,10 @@ void MenuCommon::RenderDynamicMfgPanel(RenderMenuContext& ctx, bool compact)
 
     // State: confirmed (the provider reports presented frames), detected (asked for / evaluating), unknown, off
     const char* gen = status.backendError                 ? Tr("backend error: not generating")
+                      : status.notPresented               ? ShellText("generates, but its frames don't reach the screen",
+                                                                      "genera, pero sus fotogramas no llegan a la pantalla",
+                                                                      "gera, mas os quadros não chegam à tela",
+                                                                      "генерирует, но кадры не доходят до экрана")
                       : status.gen == Dmfg::Gen::Confirmed  ? Tr("generating (confirmed)")
                       : status.gen == Dmfg::Gen::Detected ? Tr("generating (detected)")
                       : status.gen == Dmfg::Gen::Unknown  ? Tr("unknown")
@@ -13907,10 +14132,26 @@ void MenuCommon::RenderDynamicMfgPanel(RenderMenuContext& ctx, bool compact)
     }
 
     const ImVec4 cyan = toneMapColor(IlionTheme::InfoCyan); // ILION: the final (output) figure, as the final resolution
-    if (status.baseFps > 0.0f)
+    if (!status.own && State::Instance().activeFgNvngx == FGNvngxReplacement::Custom && status.baseFps > 0.0f)
+    {
+        // An external provider: three counts, each one counted where it happens. Generated is what its evaluations
+        // completed, presented what went to the screen's swapchain: they only add up when everything is shown
+        const auto rate = [](float fps)
+        { return fps > 0.0f ? StrFmt("%.0f", fps) : std::string(ShellText("not measured", "sin medir", "sem medir", "не измерено")); };
+        TextValues({ nullptr, nullptr, &cyan },
+                   ShellText("FPS: %s rendered  |  %s generated  |  %s presented (measured)",
+                             "FPS: %s del juego  |  %s generados  |  %s presentados (medidos)",
+                             "FPS: %s do jogo  |  %s gerados  |  %s apresentados (medidos)",
+                             "FPS: %s игры  |  %s сгенерировано  |  %s показано (измерено)"),
+                   rate(status.baseFps).c_str(), rate(status.generatedFps).c_str(), rate(status.finalFps).c_str());
+    }
+    else if (status.baseMeasured && status.finalMeasured)
         TextValues({ nullptr, nullptr, &cyan, nullptr }, Tr("Base FPS: %.1f (%s)  |  final FPS: %.1f (%s)"), status.baseFps,
-                   status.baseMeasured ? Tr("measured") : Tr("estimated"), status.finalFps,
-                   status.finalMeasured ? Tr("measured") : Tr("estimated"));
+                   Tr("measured"), status.finalFps, Tr("measured"));
+    else if (status.baseMeasured)
+        ImGui::Text(ShellText("Base FPS: %.1f (measured)  |  final FPS: not measured", "FPS base: %.1f (medidos)  |  FPS finales: sin medir",
+                              "FPS base: %.1f (medidos)  |  FPS finais: sem medir", "Базовые FPS: %.1f (измерено)  |  итоговые: не измерено"),
+                    status.baseFps);
     else
         TextWrappedDisabled("%s", Tr("Base and final FPS: unavailable"));
 
@@ -14453,7 +14694,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         ImGui::SameLine();
         if (auto count = state.DlssgDetectedInterpolationCount(); count > 0)
         {
-            ImGui::TextColored(toneMapColor(IlionTheme::Themed(ImVec4(0.f, 1.f, 0.25f, 1.f), IlionTheme::Role::Good)), std::format("ON {}x", count + 1).c_str());
+            ImGui::TextColored(toneMapColor(IlionTheme::Themed(ImVec4(0.f, 1.f, 0.25f, 1.f), IlionTheme::Role::Good)), std::format("ON {}", DlssgMultiplierText(count)).c_str());
         }
         else
         {
@@ -15341,11 +15582,18 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                                     "FFX for middle fake frames, and Enabler for the rest\n\n2x - FFX\n"
                                     "3x - Enabler\n4x - FFX + Enabler\n5x - Enabler\n6x - FFX + Enabler");
         }
+        else if (activeNvngxFg == FGNvngxReplacement::Custom)
+        {
+            const std::string title = StrFmt("Frame Generation (%s)", NvngxFgName(activeNvngxFg));
+            SeparatorWithHelpMarker(title.c_str(), "External DLSSG provider: it makes the frames; ILION keeps the multiplier, the "
+                                                   "pacing and the latency");
+        }
 
         if (state.activeFgInput == FGInput::NvngxFG)
         {
 
-            bool dmfgActive = state.dlssgGameDMFGSupported && config->FGDLSSGOverrideForceDMFG.value_or_default();
+            bool dmfgActive = state.dlssgGameDMFGSupported && config->FGDLSSGOverrideForceDMFG.value_or_default() &&
+                              activeNvngxFg != FGNvngxReplacement::Custom;
 
             if (!ReflexHooks::isReflexHooked())
             {
@@ -15365,7 +15613,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
                 if (auto count = state.DlssgDetectedInterpolationCount(); count > 0)
                 {
                     ImGui::TextColored(toneMapColor(IlionTheme::Themed(ImVec4(0.f, 1.f, 0.25f, 1.f), IlionTheme::Role::Good)),
-                                       std::format("ON {}x", count + 1).c_str());
+                                       std::format("ON {}", DlssgMultiplierText(count)).c_str());
                 }
                 else
                 {
@@ -18287,8 +18535,8 @@ void MenuCommon::RenderFpsOverlaySettings(RenderMenuContext& ctx)
                   "waits for the next simulation start (up to one frame), the mouse and the monitor. CPU: simulation start to "
                   "Present. Present to GPU end: includes frames waiting in the queue. GPU queue: frames the GPU had not "
                   "finished when Present returned. The latency regulator's wait comes after Present and before the next "
-                  "simulation start, so no frame's figure contains it; Reflex's frame markers do. With frame generation the "
-                  "figure is not end-to-end. With Neural Rendering the GPU part includes the queue waiting for the network (HIP)",
+                  "simulation start, so no frame's figure contains it; Reflex's frame markers do. With frame generation it "
+                  "follows the real frame, with the time the generator holds it. With Neural Rendering the GPU part includes the queue waiting for the network (HIP)",
                   IlionOverlay::IlionLatency },
             };
 
@@ -19192,7 +19440,7 @@ void MenuCommon::RenderEssentialStrip(RenderMenuContext& ctx)
         screens[1] = { "FRAME GEN", StrFmt("%s %ux", fgName.c_str(), multiplier) };
     }
     else if (state.DlssgDetectedInterpolationCount() > 0)
-        screens[1] = { "FRAME GEN", StrFmt("DLSSG %dx", state.DlssgDetectedInterpolationCount() + 1) };
+        screens[1] = { "FRAME GEN", StrFmt("DLSSG %s", DlssgMultiplierText(state.DlssgDetectedInterpolationCount()).c_str()) };
     else
         screens[1] = { "FRAME GEN", Tr("Off"), false };
 
@@ -19464,7 +19712,7 @@ void MenuCommon::RenderStatusInfo(RenderMenuContext& ctx)
             if (state.activeFgNvngx != FGNvngxReplacement::None || state.DlssgDetectedInterpolationCount() > 0)
             {
                 if (state.DlssgDetectedInterpolationCount() > 0)
-                    pair("DLSSG", StrFmt("ON %dx", state.DlssgDetectedInterpolationCount() + 1));
+                    pair("DLSSG", StrFmt("ON %s", DlssgMultiplierText(state.DlssgDetectedInterpolationCount()).c_str()));
                 else if (state.swapchainApi == DX12)
                     pair("DLSSG", "Off", true);
                 else
@@ -22463,7 +22711,7 @@ void MenuCommon::RenderMainMenuTabs(RenderMenuContext& ctx)
             // Not OptiScaler's own FG: the DLSSG of the game, or what replaces it. The same count the Frame Gen
             // tab shows as "Current DLSSG state".
             const auto external = GetExternalFgStatus(state.DlssgDetectedInterpolationCount(), state.activeFgNvngx,
-                                                      state.swapchainApi == DX12);
+                                                      state.swapchainApi == DX12 || state.swapchainApi == Vulkan);
 
             if (external.kind == ExternalFgStatus::Kind::Active)
                 TextWrappedColored(toneMapColor(IlionTheme::Themed(ImVec4(0.35f, 0.85f, 0.45f, 1.f), IlionTheme::Role::Active)), "%s", external.text.c_str());
@@ -23281,7 +23529,7 @@ void MenuCommon::RenderUpscalerTimeGraph(RenderMenuContext& ctx)
     auto& menuResScale = ctx.menuResScale;
     auto& averageUpscalerFT = ctx.averageUpscalerFT;
 
-    if (!IsUpscalerActive(currentFeature))
+    if (!IsUpscalerActive(currentFeature) || !state.UpscalerTimed())
         return;
 
     FitText(StrFmt(Tr("Upscaler GPU time: %.2fms (avg: %.2fms)"), state.upscaleTimes.back(), averageUpscalerFT),
@@ -23734,16 +23982,10 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
     auto& currentFeature = ctx.currentFeature;
     auto& menuResScale = ctx.menuResScale;
 
-    SectionTitle("Benchmark");
+    // The new interface already says it in its tab
+    if (!IlionTheme::shell)
+        SectionTitle("Benchmark");
     ScopedID sectionId { "Benchmark" };
-
-    // ILION dev.59: the new interface puts the test and its keys on the left, status, result and captures on the right
-    const bool benchColumns = IlionTheme::shell && ImGui::GetContentRegionAvail().x > ImGui::GetFontSize() * 40.0f;
-    if (benchColumns)
-    {
-        ImGui::BeginTable("##BenchColumns", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_PadOuterX);
-        ImGui::TableNextColumn();
-    }
 
     const auto benchState = IlionBenchmark::GetState();
     const bool running = IlionBenchmark::Running();
@@ -23837,59 +24079,112 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
         }
     }
 
-    ImGui::TextWrapped("%s: %s", Tr("Technology"), technology.c_str());
-    ImGui::TextWrapped("%s: %s%s%s%s%s", Tr("Implementation"), implementation.c_str(), provider.empty() ? "" : " | ",
-                provider.c_str(), model.empty() ? "" : " | ", model.c_str());
-    ImGui::TextWrapped("%s: %s", Tr("Upscaling mode"), quality.empty() ? "-" : Tr(quality.c_str()));
-    TextWrappedColored(confirmed ? IlionTheme::LampGreen : IlionTheme::LampAmber, "%s: %s", Tr("Status"), Tr(statusText));
-
-    ImGui::BeginDisabled(busy);
-
-    // The selector of the Upscaling tab, the same list, states and switching
-    static bool showVersionSelector = false;
-
-    if (IlionTheme::Button(TrL("Change upscaler")))
-    {
-        showVersionSelector = !showVersionSelector;
-
-        if (showVersionSelector)
-            RescanSrVariants();
-    }
-
-    ShowTooltip("Opens ILION's upscaler selector here, without leaving Benchmark.\n"
-                "It can't be changed while a test is running.");
-
-    if (showVersionSelector)
-    {
-        ImGui::Indent();
-        DrawUpscalerSelector(currentFeature, menuResScale, "benchmark");
-        ImGui::Unindent();
-    }
-
-    // Duration
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    static std::string saveError;
     static int benchSeconds = 60;
 
-    ImGui::Spacing();
-    ImGui::TextDisabled("%s", Tr("Duration"));
-    ImGui::SameLine();
+    // ILION 1.5.6 Beta 5: two halves with the same rows: frame generation on the left, upscaling on the right. Each one
+    // chooses, measures and shows its figures without leaving the tab
+    const auto fgTitle = [&]()
+    { IlionTheme::SectionPlate(CompareText("Frame Generation comparison", "Comparador de Frame Generation", "Comparador de Frame Generation", "Сравнение генерации кадров")); };
 
-    for (const int seconds : { 30, 60, 120 })
+    const auto fgChoice = [&]()
     {
-        if (IlionTheme::RadioButton(StrFmt("%d s", seconds).c_str(), benchSeconds == seconds))
-            benchSeconds = seconds;
+        ImGui::BeginDisabled(busy || fgRun.active);
+        if (CompareLive(state))
+        {
+            const float room = ImGui::GetContentRegionAvail().x;
+            fgPickOnlyWidth = std::floor(room * 0.38f);
+            RenderFrameGenerationSelection(ctx);
+            fgPickOnlyWidth = 0.0f;
+            ImGui::SameLine(0.0f, gap);
+            RenderCompareMultiplier(ImGui::GetContentRegionAvail().x);
+        }
+        else
+        {
+            ImGui::AlignTextToFramePadding();
+            TextWrappedDisabled("%s", CompareText("Only for generators that switch without a restart (FG input: DLSSG via Nvngx).",
+                                                  "Solo para generadores que cambian sin reiniciar (entrada de FG: DLSSG vía Nvngx).",
+                                                  "Só para geradores que mudam sem reiniciar (entrada de FG: DLSSG via Nvngx).",
+                                                  "Только для генераторов без перезапуска (вход FG: DLSSG через Nvngx)."));
+        }
+        ImGui::EndDisabled();
+    };
 
-        ImGui::SameLine();
-    }
+    const auto fgKeys = [&]() { RenderCompareKeys(state, busy); };
 
-    ImGui::NewLine();
-    ImGui::EndDisabled();
-
-    // Start | Stop | Cancel | Save
-    ImGui::Spacing();
-    ImGui::BeginDisabled(busy);
-
-    if (IlionTheme::LampButton(TrL("Start"), IlionTheme::Lamp::Green))
+    const auto fgScreen = [&](float height)
     {
+        const float width = ImGui::GetContentRegionAvail().x;
+        DrawFgCompareTable(ImGui::GetWindowDrawList(), ImGui::GetCursorScreenPos(), width, height, CompareFontFor(height), ctx.now, false);
+        ImGui::Dummy(ImVec2(width, height));
+    };
+
+    const auto fgFoot = [&]()
+    {
+        IlionTheme::Checkbox(StrFmt("%s###fgCompareScreen", CompareText("Table on the game", "Tabla sobre el juego", "Tabela sobre o jogo", "Таблица поверх игры")).c_str(),
+                             &IlionFgCompare::onScreen);
+    };
+
+    const auto fgOverlay = [&]()
+    {
+        bool fpsEnabled = config->ShowFps.value_or_default();
+        if (IlionTheme::Checkbox(TrL("Performance overlay"), &fpsEnabled))
+            config->ShowFps = fpsEnabled;
+    };
+
+    // Upscaling ---------------------------------------------------------------------------------------------------
+    const auto upTitle = [&]() { IlionTheme::SectionPlate(CompareText("Upscaling test", "Prueba de escalado", "Teste de escalonamento", "Тест масштабирования")); };
+
+    const auto upChoice = [&]()
+    {
+        ImGui::BeginDisabled(busy || fgRun.active);
+
+        // The selector of the Upscaling tab, the same list, states and switching, in a window over this one
+        const float room = ImGui::GetContentRegionAvail().x;
+        const std::string name = implementation != "-" ? implementation : upscalerText;
+        const float width = std::floor(room * 0.55f);
+        if (IlionTheme::Button((IlionTheme::FitText(name.c_str(), width - ImGui::GetFontSize() * 2.0f) + "  \xC2\xBB###benchUpscaler").c_str(), ImVec2(width, 0.0f)))
+        {
+            RescanSrVariants();
+            ImGui::OpenPopup("##benchUpscalerPick");
+        }
+        ShowTooltip("Change upscaler");
+
+        ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 34.0f, 0.0f));
+        if (ImGui::BeginPopup("##benchUpscalerPick"))
+        {
+            DrawUpscalerSelector(currentFeature, menuResScale, "benchmark");
+            ImGui::EndPopup();
+        }
+
+        for (const int seconds : { 30, 60, 120 })
+        {
+            ImGui::SameLine(0.0f, seconds == 30 ? gap : ImGui::GetStyle().ItemInnerSpacing.x);
+            if (CompareKey(StrFmt("%d s", seconds).c_str(), benchSeconds == seconds, ImGui::GetFontSize() * 3.4f))
+                benchSeconds = seconds;
+            ShowTooltip("Duration");
+        }
+        ImGui::EndDisabled();
+    };
+
+    const auto upKeys = [&]()
+    {
+        if (running)
+        {
+            if (IlionTheme::LampButton(TrL("Stop"), IlionTheme::Lamp::Red))
+                IlionBenchmark::Stop();
+            ShowTooltip("Ends the test now and keeps what was recorded");
+            IlionTheme::SameLineIfFits(TrL("Cancel"));
+            if (IlionTheme::LampButton(TrL("Cancel"), IlionTheme::Lamp::Neutral))
+                IlionBenchmark::Cancel();
+            ShowTooltip("Ends the test and discards it");
+            return;
+        }
+
+        ImGui::BeginDisabled(busy || fgRun.active);
+        if (IlionTheme::LampButton(StrFmt("%s###benchStart", CompareText("Measure", "Medir", "Medir", "Измерить")).c_str(), IlionTheme::Lamp::Green))
+        {
         IlionBenchmark::Conditions conditions;
         conditions.game = state.gameExe;
         conditions.upscaler = upscalerOn ? upscalerText : std::string("None");
@@ -23908,8 +24203,7 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
                                            currentFeature->TargetWidth(), currentFeature->TargetHeight());
         }
 
-        if (const auto fg = state.CurrentFG(); fg != nullptr && fg->IsActive() && !fg->IsPaused())
-            conditions.frameGeneration = StrFmt("%s %ux", fg->Name(), fg->GetInterpolatedFrameCount() + 1);
+        conditions.frameGeneration = FgForRecords();
 
         if (fsrObservable && active.module != nullptr)
         {
@@ -23952,37 +24246,24 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
                  conditions.fsrVersion, conditions.dllPath);
 
         IlionBenchmark::Start(benchSeconds, ctx.now, conditions, fsrObservable ? active.module : nullptr);
-    }
 
-    ShowTooltip("Starts a test of what's in use right now. Recording begins after 2 seconds.\n"
-                "The test keeps running with the menu closed, the performance overlay shows its progress.");
+            // The menu costs frames: hidden while it measures, back when it ends
+            HoldCompareTip();
+            benchHidMenu = IlionFgCompare::benchTesting = true;
+            benchSeenHidden = false;
+            inputMenu = true;
+        }
+        if (CompareTipWanted())
+            WrappedTooltip("%s", CompareText("Measures the upscaler in use for the time chosen. The menu hides while it measures and comes back with the result; open it to stop.",
+                                             "Mide el escalador en uso durante el tiempo elegido. El menú se oculta mientras mide y vuelve con el resultado; ábrelo para detener.",
+                                             "Mede o upscaler em uso pelo tempo escolhido. O menu some enquanto mede e volta com o resultado; abra-o para parar.",
+                                             "Измеряет текущий апскейлер выбранное время. Меню скрывается на время теста и возвращается с результатом; откройте его, чтобы остановить."));
+        ImGui::EndDisabled();
 
-    ImGui::EndDisabled();
-    IlionTheme::SameLineIfFits(TrL("Stop"));
-    ImGui::BeginDisabled(!running);
-
-    if (IlionTheme::LampButton(TrL("Stop"), IlionTheme::Lamp::Red))
-        IlionBenchmark::Stop();
-
-    ShowTooltip("Ends the test now and keeps what was recorded");
-
-    IlionTheme::SameLineIfFits(TrL("Cancel"));
-
-    if (IlionTheme::LampButton(TrL("Cancel"), IlionTheme::Lamp::Neutral))
-        IlionBenchmark::Cancel();
-
-    ShowTooltip("Ends the test and discards it");
-
-    ImGui::EndDisabled();
-    IlionTheme::SameLineIfFits(TrL("Save"));
-
-    static std::string saveError;
-    const bool canSave = benchState == IlionBenchmark::State::Finished && IlionBenchmark::GetResult().savedPath.empty();
-
-    ImGui::BeginDisabled(!canSave);
-
-    if (IlionTheme::LampButton(TrL("Save"), IlionTheme::Lamp::Amber))
-    {
+        IlionTheme::SameLineIfFits(TrL("Save"));
+        ImGui::BeginDisabled(benchState != IlionBenchmark::State::Finished || !IlionBenchmark::GetResult().savedPath.empty());
+        if (IlionTheme::LampButton(TrL("Save"), IlionTheme::Lamp::Amber))
+        {
         // Hash of the dll might have finished after the test started
         if (IlionBenchmark::GetResult().conditions.dllSha256.empty() &&
             !IlionBenchmark::GetResult().conditions.dllPath.empty())
@@ -24004,157 +24285,26 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
         }
         else
             LOG_ERROR("[BENCHMARK] save failed: {}", saveError);
-    }
-
-    ShowTooltip("Writes the result to ILION\\Benchmarks next to the game exe:\n"
-                "one json per test, the frame times, and a line in benchmarks.csv.\n"
-                "Existing files are never overwritten.");
-
-    ImGui::EndDisabled();
-
-    // Takes the last result off the screen. Saved tests and the upscaler stay as they are.
-    IlionTheme::SameLineIfFits(TrL("Clear result"));
-    ImGui::BeginDisabled(benchState != IlionBenchmark::State::Finished && benchState != IlionBenchmark::State::Aborted);
-
-    if (IlionTheme::LampButton(TrL("Clear result"), IlionTheme::Lamp::Neutral))
-    {
-        IlionBenchmark::Dismiss();
-        saveError.clear();
-    }
-
-    ShowTooltip("Removes the last result from this panel.\nSaved tests are not deleted.");
-
-    ImGui::EndDisabled();
-
-    // Saved tests side by side, in a window of its own
-    IlionTheme::SameLineIfFits(TrL("Compare results"), 16.0f * menuResScale);
-
-    if (IlionTheme::LampButton(TrL("Compare results"), IlionTheme::Lamp::Neutral))
-    {
-        showBenchmarkCompare = true;
-        benchmarkCompareReload = true;
-    }
-
-    ShowTooltip("Opens the saved tests. Pick two or more to see them side by side,\n"
-                "with their differences and an automatic conclusion.");
-
-    // Benchmarks and captures of every dll in one report
-    IlionTheme::SameLineIfFits(TrL("Final report"));
-
-    if (IlionTheme::LampButton(TrL("Final report"), IlionTheme::Lamp::Neutral))
-    {
-        showFinalReport = true;
-        finalReportReload = true;
-    }
-
-    ShowTooltip("Integrated final report: performance, stability and visual quality of every DLL\n"
-                "that has saved tests, with one conclusion.");
-
-    if (benchColumns)
-        ImGui::TableNextColumn();
-
-    // Status
-    ImGui::Spacing();
-
-    if (benchState == IlionBenchmark::State::Stabilizing)
-    {
-        ImGui::Text("%s  %.1f s", Tr("STABILIZING"), IlionBenchmark::StabilizeLeftMs(ctx.now) / 1000.0);
-    }
-    else if (benchState == IlionBenchmark::State::Recording)
-    {
-        const float elapsed = (float) (IlionBenchmark::ElapsedMs() / 1000.0);
-
-        ImGui::Text("%s  %.0f / %d s", Tr("RECORDING"), elapsed, IlionBenchmark::RequestedSeconds());
-        ImGui::ProgressBar(elapsed / (float) IlionBenchmark::RequestedSeconds(), ImVec2(-1.0f, 0.0f), "");
-    }
-    else if (benchState == IlionBenchmark::State::Processing)
-    {
-        ImGui::TextDisabled("%s", Tr("Calculating..."));
-    }
-    else if (benchState == IlionBenchmark::State::Aborted)
-    {
-        ImGui::TextColored(toneMapColor(IlionTheme::Themed(ImVec4(1.f, 0.2f, 0.2f, 1.f), IlionTheme::Role::Bad)), "%s", Tr(IlionBenchmark::AbortReason()));
-    }
-    else if (benchState == IlionBenchmark::State::Idle)
-    {
-        ImGui::TextDisabled("%s", Tr("No test yet"));
-    }
-
-    // Result
-    if (benchState == IlionBenchmark::State::Finished)
-    {
-        const auto& result = IlionBenchmark::GetResult();
-        const std::string notAvailable = HwNotAvailable();
-
-        IlionTheme::SectionPlate(Tr("Result"));
-
-        if (ImGui::BeginTable("benchResult", 2, ImGuiTableFlags_SizingStretchSame))
-        {
-            const auto row = [&](const char* label, const std::string& value)
-            {
-                ImGui::TableNextColumn();
-                ImGui::TextDisabled("%s", Tr(label));
-                ImGui::TableNextColumn();
-                ImGui::TextWrapped("%s", value.c_str());
-            };
-
-            row("Upscaler", result.conditions.upscaler);
-
-            if (!result.conditions.fsrVersion.empty())
-                row("Implementation", result.conditions.fsrVersion);
-
-            row("Test time", StrFmt("%.1f s (%llu %s)%s", result.durationMs / 1000.0, result.frames, Tr("frames"),
-                                    result.stoppedEarly ? Tr(", stopped early") : ""));
-            row("Average FPS", StrFmt("%.1f", result.avgFps));
-            row("Median FPS", StrFmt("%.1f", result.medianFps));
-            row("1% low", result.low1Valid ? StrFmt("%.1f", result.low1Fps) : notAvailable);
-            row("0.1% low", result.low01Valid ? StrFmt("%.1f", result.low01Fps) : notAvailable);
-            row("Frame time mean / median", StrFmt("%.2f / %.2f ms", result.meanMs, result.medianMs));
-            row("Frame time P95 / P99", StrFmt("%.2f / %.2f ms", result.p95Ms, result.p99Ms));
-            row("Frame time min / max", StrFmt("%.2f / %.2f ms", result.minMs, result.maxMs));
-            row("Variability", StrFmt("%.2f ms (%.1f %%)", result.stdevMs, result.variationPercent));
-            row("Stutter", StrFmt("%llu (%.1f / min, %.0f ms, max %.1f ms)", result.stutterCount,
-                                  result.stutterPerMinute, result.stutterTotalMs, result.stutterLongestMs));
-
-            if (result.conditions.upscaleObservable)
-                row("Frames without upscaling", StrFmt("%llu", result.framesWithoutUpscale));
-
-            const auto hardware = [&](const char* label, HwTelemetry::Metric metric, const char* format)
-            {
-                const auto& stat = result.hardware[metric];
-
-                if (stat.Valid())
-                    row(label, StrFmt(format, stat.Average(), stat.max) + "  [" + stat.source + "]");
-            };
-
-            hardware("GPU usage", HwTelemetry::GpuUsage, "%.0f / %.0f %%");
-            hardware("GPU temperature", HwTelemetry::GpuTemp, "%.0f / %.0f \xC2\xB0""C");
-            hardware("GPU hotspot", HwTelemetry::GpuHotspot, "%.0f / %.0f \xC2\xB0""C");
-            hardware("VRAM used", HwTelemetry::VramUsed, "%.0f / %.0f MB");
-            hardware("CPU usage", HwTelemetry::CpuUsage, "%.0f / %.0f %%");
-            hardware("CPU temperature", HwTelemetry::CpuTemp, "%.0f / %.0f \xC2\xB0""C");
-
-            ImGui::EndTable();
         }
+        ShowTooltip("Writes the result to ILION\\Benchmarks next to the game exe:\n"
+                    "one json per test, the frame times, and a line in benchmarks.csv.\n"
+                    "Existing files are never overwritten.");
+        ImGui::EndDisabled();
 
-        TextWrappedDisabled("%s", Tr("Hardware values: average / maximum during the test"));
-
-        if (result.fgSeen)
+        // Takes the last result off the screen. Saved tests and the upscaler stay as they are.
+        const char* clear = CompareText("Clear", "Limpiar", "Limpar", "Очистить");
+        IlionTheme::SameLineIfFits(clear);
+        ImGui::BeginDisabled(benchState != IlionBenchmark::State::Finished && benchState != IlionBenchmark::State::Aborted);
+        if (IlionTheme::LampButton(StrFmt("%s###benchClear", clear).c_str(), IlionTheme::Lamp::Neutral))
         {
-            ImGui::TextColored(toneMapColor(IlionTheme::Themed(ImVec4(1.f, 0.8f, 0.f, 1.f), IlionTheme::Role::Warn)), Tr("Frame generation was active (x%d):"),
-                               result.fgMultiplier);
-            ImGui::TextWrapped("%s", Tr("FPS values are presented frames and include generated ones."));
+            IlionBenchmark::Dismiss();
+            saveError.clear();
         }
-
-        if (!result.savedPath.empty())
-            ImGui::TextWrapped("%s %s", Tr("Saved:"), result.savedPath.c_str());
-        else if (!saveError.empty())
-            ImGui::TextColored(toneMapColor(IlionTheme::Themed(ImVec4(1.f, 0.2f, 0.2f, 1.f), IlionTheme::Role::Bad)), "%s", Tr(saveError.c_str()));
-    }
+        ShowTooltip("Removes the last result from this panel.\nSaved tests are not deleted.");
+        ImGui::EndDisabled();
+    };
 
     // Captures of the game's image for the visual comparison, one per FSR version of the same scene
-    IlionTheme::SectionPlate(Tr("Visual analysis"));
-
     const auto captureState = IlionCapture::GetState();
 
     // Not during a test (it costs a frame) and not while the upscaler is being switched
@@ -24191,10 +24341,124 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
             captureTestId = std::filesystem::path(shown.savedPath).stem().string();
     }
 
-    ImGui::BeginDisabled(captureBlocked);
-
-    if (IlionTheme::LampButton(TrL("Capture image"), IlionTheme::Lamp::Green))
+    const auto upScreen = [&](float height)
     {
+        std::string status, average, foot;
+        bool footBad = false;
+        std::vector<std::pair<std::string, std::string>> rows;
+        const auto row = [&](const char* label, const std::string& value) { rows.emplace_back(IlionTheme::Upper(Tr(label)), value); };
+        std::string what = technology + (implementation != "-" && implementation != technology ? " \xC2\xB7 " + implementation : std::string()) +
+                           (provider.empty() ? "" : " " + provider) + (model.empty() ? "" : " " + model) +
+                           (quality.empty() ? "" : std::string(" \xC2\xB7 ") + Tr(quality.c_str()));
+        if (!confirmed)
+            what = Tr(statusText);
+
+        switch (benchState)
+        {
+        case IlionBenchmark::State::Stabilizing:
+            status = StrFmt("%s %.1f s", Tr("STABILIZING"), IlionBenchmark::StabilizeLeftMs(ctx.now) / 1000.0);
+            break;
+        case IlionBenchmark::State::Recording:
+            status = StrFmt("%s %.0f/%d s", Tr("RECORDING"), IlionBenchmark::ElapsedMs() / 1000.0, IlionBenchmark::RequestedSeconds());
+            break;
+        case IlionBenchmark::State::Processing:
+            status = IlionTheme::Upper(Tr("Calculating..."));
+            break;
+        case IlionBenchmark::State::Aborted:
+            status = IlionTheme::Upper(Tr(IlionBenchmark::AbortReason()));
+            break;
+        case IlionBenchmark::State::Finished:
+            status = CompareText("RESULT", "RESULTADO", "RESULTADO", "РЕЗУЛЬТАТ");
+            break;
+        default:
+            status = CompareText("STAND STILL AND PRESS MEASURE", "QUÉDATE QUIETO Y PULSA MEDIR", "FIQUE PARADO E APERTE MEDIR", "СТОЙТЕ НА МЕСТЕ И НАЖМИТЕ ИЗМЕРИТЬ");
+        }
+
+        if (benchState == IlionBenchmark::State::Finished)
+        {
+            const auto& result = IlionBenchmark::GetResult();
+            const std::string notAvailable = HwNotAvailable();
+            average = StrFmt("%.0f FPS", result.avgFps);
+            // The upscaler of the test, not the one in use now
+            what = result.conditions.upscaler + (result.conditions.quality.empty() ? "" : std::string(" \xC2\xB7 ") + Tr(result.conditions.quality.c_str())) + (result.conditions.resolution.empty() ? "" : " \xC2\xB7 " + result.conditions.resolution);
+            row("Test time", StrFmt("%.1f s (%llu %s)%s", result.durationMs / 1000.0, result.frames, Tr("frames"),
+                                    result.stoppedEarly ? Tr(", stopped early") : ""));
+            row("Average FPS", StrFmt("%.1f", result.avgFps));
+            row("Median FPS", StrFmt("%.1f", result.medianFps));
+            row("1% low", result.low1Valid ? StrFmt("%.1f", result.low1Fps) : notAvailable);
+            row("0.1% low", result.low01Valid ? StrFmt("%.1f", result.low01Fps) : notAvailable);
+            row("Frame time mean / median", StrFmt("%.2f / %.2f ms", result.meanMs, result.medianMs));
+            row("Frame time P95 / P99", StrFmt("%.2f / %.2f ms", result.p95Ms, result.p99Ms));
+            row("Frame time min / max", StrFmt("%.2f / %.2f ms", result.minMs, result.maxMs));
+            row("Variability", StrFmt("%.2f ms (%.1f %%)", result.stdevMs, result.variationPercent));
+            row("Stutter", StrFmt("%llu (%.1f / min, %.0f ms, max %.1f ms)", result.stutterCount,
+                                  result.stutterPerMinute, result.stutterTotalMs, result.stutterLongestMs));
+
+            if (result.conditions.upscaleObservable)
+                row("Frames without upscaling", StrFmt("%llu", result.framesWithoutUpscale));
+
+            const auto hardware = [&](const char* label, HwTelemetry::Metric metric, const char* format)
+            {
+                const auto& stat = result.hardware[metric];
+
+                if (stat.Valid())
+                    row(label, StrFmt(format, stat.Average(), stat.max));
+            };
+
+            hardware("GPU usage", HwTelemetry::GpuUsage, "%.0f / %.0f %%");
+            hardware("GPU temperature", HwTelemetry::GpuTemp, "%.0f / %.0f \xC2\xB0""C");
+            hardware("GPU hotspot", HwTelemetry::GpuHotspot, "%.0f / %.0f \xC2\xB0""C");
+            hardware("VRAM used", HwTelemetry::VramUsed, "%.0f / %.0f MB");
+            hardware("CPU usage", HwTelemetry::CpuUsage, "%.0f / %.0f %%");
+            hardware("CPU temperature", HwTelemetry::CpuTemp, "%.0f / %.0f \xC2\xB0""C");
+            if (result.fgSeen)
+            {
+                foot = StrFmt(CompareText("FG WAS ON (x%d): THESE FPS INCLUDE GENERATED FRAMES", "FG ENCENDIDO (x%d): ESTOS FPS INCLUYEN GENERADOS",
+                                          "FG LIGADO (x%d): ESTES FPS INCLUEM GERADOS", "FG ВКЛЮЧЁН (x%d): FPS С УЧЁТОМ СГЕНЕРИРОВАННЫХ"),
+                              result.fgMultiplier);
+                footBad = true;
+            }
+            else if (!saveError.empty())
+            {
+                foot = Tr(saveError.c_str());
+                footBad = true;
+            }
+            else if (!result.savedPath.empty())
+                foot = std::string(Tr("Saved:")) + " " + wstring_to_string(std::filesystem::path(string_to_wstring(result.savedPath)).filename().wstring());
+        }
+        else
+        {
+            for (const char* label : { "Average FPS", "Median FPS", "1% low", "0.1% low", "Frame time mean / median", "Frame time P95 / P99", "Variability", "Stutter",
+                                       "GPU usage", "GPU temperature", "VRAM used", "CPU usage" })
+                row(label, "---");
+        }
+
+        if (foot.empty())
+        {
+            if (captureState == IlionCapture::State::Requested || captureState == IlionCapture::State::WaitingGpu || captureState == IlionCapture::State::Encoding)
+                foot = Tr("Capturing...");
+            else if (captureState == IlionCapture::State::Done)
+                foot = std::string(Tr("Saved:")) + " " + wstring_to_string(std::filesystem::path(string_to_wstring(IlionCapture::LastFile())).filename().wstring());
+            else if (captureState == IlionCapture::State::Failed)
+            {
+                foot = Tr(IlionCapture::LastError().c_str());
+                footBad = true;
+            }
+        }
+
+        const float width = ImGui::GetContentRegionAvail().x;
+        DrawBenchScreen(ImGui::GetWindowDrawList(), ImGui::GetCursorScreenPos(), width, height, status, average, what,
+                        confirmed || benchState == IlionBenchmark::State::Finished, rows, foot, footBad);
+        ImGui::Dummy(ImVec2(width, height));
+    };
+
+    const auto upFoot = [&]()
+    {
+        const float inner = ImGui::GetStyle().ItemInnerSpacing.x;
+
+        ImGui::BeginDisabled(captureBlocked);
+        if (IlionTheme::Button(StrFmt("%s###Capture image", CompareText("Capture", "Capturar", "Capturar", "Снимок")).c_str()))
+        {
         IlionCapture::Meta meta;
         meta.game = state.gameExe;
         // Not the translated text, the comparison reads it back
@@ -24207,8 +24471,7 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
                                      currentFeature->TargetWidth(), currentFeature->TargetHeight());
         }
 
-        if (const auto fg = state.CurrentFG(); fg != nullptr && fg->IsActive() && !fg->IsPaused())
-            meta.frameGeneration = StrFmt("%s %ux", fg->Name(), fg->GetInterpolatedFrameCount() + 1);
+        meta.frameGeneration = FgForRecords();
 
         if (fsrObservable && active.module != nullptr)
         {
@@ -24232,74 +24495,105 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
 
         if (IlionCapture::Request(meta, CaptureFolder()))
             LOG_INFO("[CAPTURE] requested, fsr version: {}, dll: {}", meta.fsrVersion, meta.dllPath);
-    }
+        }
+        if (captureBlockedWhy != nullptr)
+            ShowTooltip(captureBlockedWhy);
+        else
+            ShowTooltip("Saves the game's image as it is presented, without the ILION menu, as a PNG in ILION\\Captures.\n"
+                        "Stand still in the same spot, capture, switch the FSR version and capture again.\n"
+                        "With frame generation on, the captured frame may be a generated one.");
+        ImGui::EndDisabled();
 
-    ShowTooltip("Saves the game's image as it is presented, without the ILION menu, as a PNG in ILION\\Captures.\n"
-                "Stand still in the same spot, capture, switch the FSR version and capture again.\n"
-                "With frame generation on, the captured frame may be a generated one.");
+        SameLineIfRoom(ButtonWidth(TrL("Compare captures")), inner);
+        if (IlionTheme::Button(TrL("Compare captures")))
+        {
+            showVisualCompare = true;
+            visualCompareReload = true;
+        }
+        ShowTooltip("Opens the saved captures. Pick two or more to see them side by side,\n"
+                    "zoom into the same spot of each and measure them against a reference.");
 
-    ImGui::EndDisabled();
-    ImGui::SameLine();
+        SameLineIfRoom(ButtonWidth(TrL("Compare results")), inner);
+        if (IlionTheme::Button(TrL("Compare results")))
+        {
+            showBenchmarkCompare = true;
+            benchmarkCompareReload = true;
+        }
+        ShowTooltip("Opens the saved tests. Pick two or more to see them side by side,\n"
+                    "with their differences and an automatic conclusion.");
 
-    if (captureBlockedWhy != nullptr)
+        SameLineIfRoom(ButtonWidth(TrL("Final report")), inner);
+        if (IlionTheme::Button(TrL("Final report")))
+        {
+            showFinalReport = true;
+            finalReportReload = true;
+        }
+        ShowTooltip("Integrated final report: performance, stability and visual quality of every DLL\n"
+                    "that has saved tests, with one conclusion.");
+    };
+
+    const auto upMode = [&]()
     {
-        ImGui::TextDisabled("%s", Tr(captureBlockedWhy));
-    }
-    else if (captureState == IlionCapture::State::Requested || captureState == IlionCapture::State::WaitingGpu ||
-             captureState == IlionCapture::State::Encoding)
+        bool comparisonEnabled = FSR4Comparison::Enabled();
+        if (IlionTheme::Checkbox(TrL("Upscaler comparison mode"), &comparisonEnabled))
+        {
+            FSR4Comparison::SetEnabled(comparisonEnabled);
+
+            if (comparisonEnabled && !config->ShowFps.value_or_default())
+                config->ShowFps.set_volatile_value(true);
+        }
+    };
+
+    const float font = ImGui::GetFontSize();
+    const bool halves = ImGui::GetContentRegionAvail().x > font * 52.0f;
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(std::floor(font * 0.7f), std::floor(font * 0.25f)));
+    const bool table = halves && ImGui::BeginTable("##BenchHalves", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings);
+    ImGui::PopStyleVar();
+    if (table)
     {
-        ImGui::TextDisabled("%s", Tr("Capturing..."));
-    }
-    else if (captureState == IlionCapture::State::Done)
-    {
-        ImGui::TextWrapped("%s %s", Tr("Saved:"), IlionCapture::LastFile().c_str());
-    }
-    else if (captureState == IlionCapture::State::Failed)
-    {
-        ImGui::TextColored(toneMapColor(IlionTheme::Themed(ImVec4(1.f, 0.2f, 0.2f, 1.f), IlionTheme::Role::Bad)), "%s", Tr(IlionCapture::LastError().c_str()));
-    }
-    else
-    {
-        ImGui::TextDisabled("%s", Tr("No capture yet"));
-    }
+        const float top = ImGui::GetCursorScreenPos().y;
+        const auto line = [&](const auto& left, const auto& right)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            left();
+            ImGui::TableNextColumn();
+            right();
+        };
+        line(fgTitle, upTitle);
+        line(fgChoice, upChoice);
+        line(fgKeys, upKeys);
 
-    if (!captureTestId.empty())
-        TextWrappedDisabled(Tr("A capture made now is linked to the saved test %s."), captureTestId.c_str());
-    else
-        TextWrappedDisabled("%s", Tr("A capture made now is not linked to any test. To link it, save a test and capture "
-                                     "before clearing its result."));
-
-    // Saved captures side by side and measured, in a window of its own
-    if (IlionTheme::LampButton(TrL("Compare captures"), IlionTheme::Lamp::Neutral))
-    {
-        showVisualCompare = true;
-        visualCompareReload = true;
-    }
-
-    ShowTooltip("Opens the saved captures. Pick two or more to see them side by side,\n"
-                "zoom into the same spot of each and measure them against a reference.");
-    // Existing tools, the same state as their own controls
-    IlionTheme::SectionPlate(Tr("Tools"));
-
-    bool comparisonEnabled = FSR4Comparison::Enabled();
-
-    if (IlionTheme::Checkbox(TrL("Upscaler comparison mode"), &comparisonEnabled))
-    {
-        FSR4Comparison::SetEnabled(comparisonEnabled);
-
-        if (comparisonEnabled && !config->ShowFps.value_or_default())
-            config->ShowFps.set_volatile_value(true);
-    }
-
-    SameLineIfRoom(CheckboxWidth(TrL("Performance overlay")), 16.0f * menuResScale);
-
-    bool fpsEnabled = config->ShowFps.value_or_default();
-
-    if (IlionTheme::Checkbox(TrL("Performance overlay"), &fpsEnabled))
-        config->ShowFps = fpsEnabled;
-
-    if (benchColumns)
+        // The screens take what is left, so the tab never scrolls
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        const float below = (ImGui::GetFrameHeight() + std::floor(font * 0.25f) * 2.0f) * 2.0f + ImGui::GetStyle().ItemSpacing.y;
+        const float height = std::floor(std::clamp(ImGui::GetContentRegionAvail().y - below, font * 12.0f, font * 30.0f));
+        fgScreen(height);
+        ImGui::TableNextColumn();
+        const float split = std::floor(ImGui::GetCursorScreenPos().x - std::floor(font * 0.7f));
+        upScreen(height);
+        line(fgFoot, upFoot);
+        line(fgOverlay, upMode);
         ImGui::EndTable();
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(split, top + font * 0.4f), ImVec2(split, ImGui::GetItemRectMax().y - font * 0.4f), ImGui::GetColorU32(IlionTheme::shell ? IlionTheme::ShellPal::Line : ImGui::GetStyleColorVec4(ImGuiCol_Separator)));
+        return;
+    }
+
+    // Narrow (Compact, classic): one half after the other
+    fgTitle();
+    fgChoice();
+    fgKeys();
+    fgScreen(font * 16.0f);
+    fgFoot();
+    fgOverlay();
+    ImGui::Spacing();
+    upTitle();
+    upChoice();
+    upKeys();
+    upScreen(font * 16.0f);
+    upFoot();
+    upMode();
 }
 
 // BASIC MODE -----------------------------
@@ -24397,7 +24691,7 @@ void MenuCommon::RenderBasicPanel(RenderMenuContext& ctx)
         const auto fg = state.CurrentFG();
         const bool ownFgOn = fg != nullptr && fg->IsActive() && !fg->IsPaused();
         const auto externalFg = GetExternalFgStatus(state.DlssgDetectedInterpolationCount(), state.activeFgNvngx,
-                                                    state.swapchainApi == DX12);
+                                                    state.swapchainApi == DX12 || state.swapchainApi == Vulkan);
         const bool fgOn = ownFgOn || externalFg.kind == ExternalFgStatus::Kind::Active;
 
         std::string fgValue = Tr("Off");
@@ -24686,11 +24980,19 @@ bool MenuCommon::RenderMenu()
 
     // 1) Collect timing and input state before any ImGui drawing.
     UpdateRenderTiming(ctx);
+    {
+        double sum = 0.0;
+        const auto& times = ctx.state.frameTimes;
+        for (size_t i = times.size() - 100; i < times.size(); i++)
+            sum += times[i];
+        IlionDynamicMfg::LogMetrics(sum > 0.0 ? 100000.0 / sum : 0.0);
+    }
     DlssNr::Mochi::Tick(); // ILION 1.5.2: diagnostics log
     NrToggleHotkey(*Config::Instance()); // ILION 1.5.2: F6 = NR on/off
     UpdateFsr4Comparison(ctx.state, ctx.frameTime, ctx.now);
     UpdateBenchmark(ctx.state, ctx.frameTime, ctx.now);
     UpdateMfgCost(ctx.state, ctx.now);
+    UpdateFgCompare(ctx.state, ctx.now, _isVisible);
     NvngxFgRollbackCheck(ctx.config, ctx.state); // ILION 1.5.3: a live FG Nvngx switch that failed puts the config back
     UpdateMenuInputMode(ctx);
     HandleMenuShortcuts(ctx);
@@ -24706,6 +25008,8 @@ bool MenuCommon::RenderMenu()
     RenderNotifications(ctx);
     UpdateFrameTimeAverages(ctx);
     RenderPerformanceOverlay(ctx);
+    if (ctx.newFrame && !_isVisible)
+        DrawFgCompareOnScreen(ctx.io, ctx.now);
 
     // 4) Draw the full settings menu last so popups and child windows keep their existing behavior.
     RenderMainMenuWindow(ctx);

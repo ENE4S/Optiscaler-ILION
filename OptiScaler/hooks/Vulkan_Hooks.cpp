@@ -22,6 +22,8 @@
 #include <fsr4/FSR4DriverProviderVk.h>
 
 #include <misc/FrameLimit.h>
+#include <misc/IlionDynamicMfg.h>
+#include <misc/IlionFgCompare.h>
 #include <misc/DeferredRelease.h>
 #include "Reflex_Hooks.h"
 #include "ExactSwapchain_Vk.h"
@@ -49,6 +51,7 @@
 #include <low_latency/input/input_reflex_vk.h>
 #include <low_latency/input/input_antilag_vk.h>
 #include <low_latency/low_latency_tech/lfx2_device.h>
+#include <misc/VkFgLog.h>
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -328,6 +331,7 @@ static bool FromFGOutput(void* returnAddress)
 static VkResult FGOutputQueuePresent(VkQueue queue, const VkPresentInfoKHR* pPresentInfo)
 {
     MenuCommon::FGOutputPresent();
+    IlionDynamicMfg::NoteOwnOutput(1);
     Lfx2Device::vk_driver_present();
     ScopedVulkanCreatingSC scopedVulkanCreatingSC {};
     return o_QueuePresentKHR(queue, pPresentInfo);
@@ -1443,6 +1447,7 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
                 State::Instance().frameTimeMutex.lock();
                 State::Instance().upscaleTimes.push_back(upscalerTime);
                 State::Instance().upscaleTimes.pop_front();
+                State::Instance().upscaleTimeTick.store(GetTickCount64());
                 State::Instance().frameTimeMutex.unlock();
             }
         }
@@ -1510,6 +1515,7 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
         auto now = Util::MillisecondsNow();
         state.lastFGFrameTime = lastPresentTime > 0.0 ? now - lastPresentTime : 0.0;
         lastPresentTime = now;
+        IlionDynamicMfg::NoteOwnRealFrame();
 
         if (fg->IsActive() && !fg->IsPaused())
             fg->Present();
@@ -1617,6 +1623,15 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
             Lfx2Device::vk_driver_present();
 
         result = o_QueuePresentKHR(queue, &localPresentInfo);
+
+        if (!dxgiBacked && result >= VK_SUCCESS)
+        {
+            IlionDynamicMfg::NoteWrappedPresent();
+            // The FG comparison counts here too; V-Sync is one of the two FIFO modes
+            const int mode = Config::Instance()->VulkanPresentMode.value_or(State::Instance().vkGamePresentMode);
+            IlionFgCompare::NotePresent(mode == VK_PRESENT_MODE_FIFO_KHR || mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
+            VkFgLog::NotePresent(Util::MillisecondsNow());
+        }
     }
 
     // dxvk/vkd3d-proton's are counted by the DXGI swapchain

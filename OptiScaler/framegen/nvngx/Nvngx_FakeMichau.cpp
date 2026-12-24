@@ -102,6 +102,10 @@ void Nvngx_FakeMichau::LoadLibraries()
         return;
     }
 
+    // ILION 1.5.6 Beta 8: also for Vulkan games when the DLL has all it needs there
+    if (!LoadVulkanExports())
+        LOG_WARN("DLSSG-XeFG: this DLL lacks Vulkan entry points, DirectX 12 only");
+
     const auto init = reinterpret_cast<PFN_OptiPluginInit>(KernelBaseProxy::GetProcAddress_()(ngx.dll, OPTI_PLUGIN_INIT_NAME));
     if (init != nullptr)
     {

@@ -1635,7 +1635,8 @@ sl::Result StreamlineHooks::sendDlssgOptions(const sl::ViewportHandle& viewport,
     const bool dynamicAllowed = dlssgDynamicAllowed(providerLimit);
 
     bool enableDynamicMode = Config::Instance()->FGDLSSGOverrideForceDMFG.value_or_default() &&
-                             state.dlssgGameDMFGSupported && dlssgPotentiallyActive && dynamicAllowed;
+                             state.dlssgGameDMFGSupported && dlssgPotentiallyActive && dynamicAllowed &&
+                             state.activeFgNvngx != FGNvngxReplacement::Custom; // ILION: fixed multipliers only there
 
     if (enableDynamicMode)
     {
@@ -2909,7 +2910,12 @@ bool StreamlineHooks::isSlotAlive(const PluginHookSlot& slot)
         return false;
 
     // Safe to read, the module checked above is mapped
-    return memcmp(slot.target, slot.patchBytes, kPatchBytes) == 0;
+    if (memcmp(slot.target, slot.patchBytes, kPatchBytes) == 0)
+        return true;
+
+    // ILION 1.5.6 Beta 8: neither our patch nor the code of a fresh copy: another module (OpenRR-ASI) hooked over ours
+    // and calls it. Hooking again on top made the two call each other until the stack ran out
+    return memcmp(slot.target, slot.cleanBytes, kPatchBytes) != 0;
 }
 
 // Plugin provided function pointers that point into the module that is gone
@@ -2995,6 +3001,7 @@ void StreamlineHooks::releaseSlot(SlPlugin plugin, size_t index, bool detach)
     slot.imageSize = 0;
     slot.path.clear();
     memset(slot.patchBytes, 0, sizeof(slot.patchBytes));
+    memset(slot.cleanBytes, 0, sizeof(slot.cleanBytes));
 
     // Point "active" module to another live copy, if any
     auto& active = activePluginModule(plugin);
@@ -3078,6 +3085,7 @@ void StreamlineHooks::hookPlugin(SlPlugin plugin, HMODULE module)
 
     auto& slot = slots[index];
     slot.original = target;
+    memcpy(slot.cleanBytes, reinterpret_cast<const void*>(target), kPatchBytes);
 
     LOG_TRACE("Hooking slGetPluginFunction in {} (slot {})", name, index);
 

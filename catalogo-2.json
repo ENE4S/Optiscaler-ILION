@@ -1,6 +1,6 @@
 {
  "formato": 2,
- "fecha": "2026-12-23",
+ "fecha": "2026-12-27",
  "mods": [
   {
    "id": "xmx",
@@ -18,7 +18,7 @@
    ],
    "api": "DX12",
    "dependencias": "Su propia libxess_fg de Intel (1.3.1 o 1.3.4) en su carpeta; Setup la coloca.",
-   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx. Con XMX no se cargan las variantes XeMFG.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador. Con XMX no se cargan las variantes XeMFG.",
    "fuente": "github.com/realdody/dlssg-to-xefg-xmx",
    "recomendado": [
     "rdna3"
@@ -40,7 +40,7 @@
    ],
    "api": "DX12 · Vulkan",
    "dependencias": "libxess_fg 1.3.1 o 1.3.4 (la 1.3.1 ya va en la base).",
-   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador.",
    "fuente": "github.com/FakeMichau/dlssg-to-xefg"
   },
   {
@@ -61,7 +61,7 @@
    ],
    "api": "DX12",
    "dependencias": "ILION 1.5.6 o posterior. En RX 6000 y RX 7000, Setup prepara una vez sus shaders en tu PC con el compilador de Microsoft (alrededor de un minuto).",
-   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador.",
    "fuente": "github.com/versodv/noexcuse-fg",
    "setupMinimo": "0.4.8"
   },
@@ -76,13 +76,13 @@
    "version": "ilion-componentes-1",
    "sha256": "9b240643d5d6ab466b66ec321cc7fc5a9d182e3ea93647cbe93e20e7955fe7c2",
    "paquete": "ILION-extras-1.zip",
-   "descripcion": "La DLL de DLSS Enabler que usa ILION, en GPU sin DLSS FG nativo. En el menú: «Enabler» y «FFX + Enabler». Solo DirectX 12.",
+   "descripcion": "La DLL de DLSS Enabler que usa ILION, en GPU sin DLSS FG nativo. En el menú: «Enabler». Solo DirectX 12.",
    "para": [
     "*"
    ],
    "api": "DX12",
    "dependencias": "FidelityFX de la base.",
-   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador.",
    "fuente": "github.com/ENE4S/Optiscaler-ILION (ilion-componentes-1, DLSS Enabler 4.10.0.18, MIT)"
   },
   {
@@ -142,7 +142,7 @@
    ],
    "api": "DX12",
    "dependencias": "Ninguna externa. ILION 1.4.1.1 o posterior.",
-   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador.",
    "fuente": "github.com/apex-compute/ANR"
   },
   {
@@ -207,7 +207,7 @@
    ],
    "api": "DX12",
    "dependencias": "DLL de NVIDIA que descarga el setup de HelixSR.",
-   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador.",
    "fuente": "github.com/lonewolf0622/HelixSR"
   },
   {
@@ -351,7 +351,7 @@
    "autor": "AMD · comunidad",
    "categoria": "integrado",
    "estado": "paquete local",
-   "descripcion": "Se instalan con ILION: FSR 4.1.1 oficial (FidelityFX SDK 2.3.0), Exact, Lossy y Lossy2 (zgauthier2000; Exact y Lossy2 de su publicación del 22-11) y 4.1.1B (comunidad de OptiScaler). Se eligen en el menú de ILION (Escalado › Variante).",
+   "descripcion": "Se instalan con ILION: FSR 4.1.1 oficial (FidelityFX SDK 2.3.0), Exact, Lossy y Lossy2 (zgauthier2000; Exact y Lossy2 de su publicación del 22-11) y 4.1.1B (comunidad de OptiScaler). Se eligen en el menú de ILION (Escalado › Versión).",
    "para": [
     "amd"
    ],
@@ -495,10 +495,10 @@
    "FSR 4 Lite на движке HelixSR для GPU без FSR 4. Большая загрузка (295 МБ); устанавливается только одна DLL.",
    "FSR 4 Lite on HelixSR's engine, for GPUs without FSR 4. Large download (295 MB); only one DLL is installed."
   ],
-  "Se instalan con ILION: FSR 4.1.1 oficial (FidelityFX SDK 2.3.0), Exact, Lossy y Lossy2 (zgauthier2000; Exact y Lossy2 de su publicación del 22-11) y 4.1.1B (comunidad de OptiScaler). Se eligen en el menú de ILION (Escalado › Variante).": [
-   "Instalam-se com o ILION: FSR 4.1.1 oficial (FidelityFX SDK 2.3.0), Exact, Lossy e Lossy2 (zgauthier2000; Exact e Lossy2 da publicação de 22-11) e 4.1.1B (comunidade do OptiScaler). Escolhem-se no menu do ILION (Escalonamento › Variante).",
-   "Устанавливаются с ILION: официальный FSR 4.1.1 (FidelityFX SDK 2.3.0), Exact, Lossy и Lossy2 (zgauthier2000; Exact и Lossy2 из выпуска от 22-11) и 4.1.1B (сообщество OptiScaler). Выбираются в меню ILION (Масштабирование › Вариант).",
-   "Installed with ILION: official FSR 4.1.1 (FidelityFX SDK 2.3.0), Exact, Lossy and Lossy2 (zgauthier2000; Exact and Lossy2 from its 22-11 release) and 4.1.1B (OptiScaler community). Chosen in ILION's menu (Upscaling › Variant)."
+  "Se instalan con ILION: FSR 4.1.1 oficial (FidelityFX SDK 2.3.0), Exact, Lossy y Lossy2 (zgauthier2000; Exact y Lossy2 de su publicación del 22-11) y 4.1.1B (comunidad de OptiScaler). Se eligen en el menú de ILION (Escalado › Versión).": [
+   "Instalam-se com o ILION: FSR 4.1.1 oficial (FidelityFX SDK 2.3.0), Exact, Lossy e Lossy2 (zgauthier2000; Exact e Lossy2 da publicação de 22-11) e 4.1.1B (comunidade do OptiScaler). Escolhem-se no menu do ILION (Escalonamento › Versão).",
+   "Устанавливаются с ILION: официальный FSR 4.1.1 (FidelityFX SDK 2.3.0), Exact, Lossy и Lossy2 (zgauthier2000; Exact и Lossy2 из выпуска от 22-11) и 4.1.1B (сообщество OptiScaler). Выбираются в меню ILION (Масштабирование › Версия).",
+   "Installed with ILION: official FSR 4.1.1 (FidelityFX SDK 2.3.0), Exact, Lossy and Lossy2 (zgauthier2000; Exact and Lossy2 from its 22-11 release) and 4.1.1B (OptiScaler community). Chosen in ILION's menu (Upscaling › Version)."
   ],
   "ILION 1.5.5 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.": [
    "ILION 1.5.5 ou posterior e a nvngx_dlssnr.dll 310.9.16 da NVIDIA (não é baixada: o Setup procura-a nos seus jogos ou pede-a). As redes são construídas uma vez no seu PC.",
@@ -520,30 +520,30 @@
    "Neural Rendering ILION на Radeon RX 7000 и RX 9000 (DLSSNR-AMD от Mochizuki). ВАЖНО: нужен официальный файл NVIDIA nvngx_dlssnr.dll версии 310.9.16, который у вас должен быть заранее (есть в играх с DLSS Neural Rendering). Setup его не скачивает и не включает: ищет его в ваших играх или запрашивает. По умолчанию выключен, масштаб ×0.75: включается в ILION › Графика › Neural Rendering или клавишей F6.",
    "ILION's Neural Rendering on Radeon RX 7000 and RX 9000 (Mochizuki's DLSSNR-AMD). IMPORTANT: it needs NVIDIA's official file nvngx_dlssnr.dll, version 310.9.16, which you must already have (it comes with games that have DLSS Neural Rendering). Setup neither downloads nor includes it: it looks for it in your games or asks for it. It comes off and at ×0.75 scale: turn it on in ILION › Image › Neural Rendering or with F6."
   ],
-  "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx.": [
-   "Nenhum: você pode ter vários e o ILION usa só o que você escolher em Frame Generation › Substituto do Nvngx para FG.",
-   "Нет: можно установить несколько, ILION использует только выбранный в «Генерация кадров › Замена Nvngx для FG».",
-   "None: you can have several and ILION only uses the one you choose in Frame Generation › FG Nvngx Replacement."
+  "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador.": [
+   "Nenhum: você pode ter vários e o ILION usa só o que você escolher em Frame Generation › Gerador.",
+   "Нет: можно установить несколько, ILION использует только выбранный в «Генерация кадров › Генератор».",
+   "None: you can have several and ILION only uses the one you choose in Frame Generation › Generator."
   ],
   "DLSS FG → Intel XeFG con el modelo XMX portado, hasta ×6. Solo DirectX 12.": [
    "DLSS FG → Intel XeFG com o modelo XMX portado, até ×6. Só DirectX 12.",
    "DLSS FG → Intel XeFG с портированной моделью XMX, до ×6. Только DirectX 12.",
    "DLSS FG → Intel XeFG with the ported XMX model, up to ×6. DirectX 12 only."
   ],
-  "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Sustituto de FG Nvngx. Con XMX no se cargan las variantes XeMFG.": [
-   "Nenhum: você pode ter vários e o ILION usa só o que você escolher em Frame Generation › Substituto do Nvngx para FG. Com XMX as variantes XeMFG não são carregadas.",
-   "Нет: можно установить несколько, ILION использует только выбранный в «Генерация кадров › Замена Nvngx для FG». С XMX варианты XeMFG не загружаются.",
-   "None: you can have several and ILION only uses the one you choose in Frame Generation › FG Nvngx Replacement. With XMX the XeMFG variants aren't loaded."
+  "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador. Con XMX no se cargan las variantes XeMFG.": [
+   "Nenhum: você pode ter vários e o ILION usa só o que você escolher em Frame Generation › Gerador. Com XMX as variantes XeMFG não são carregadas.",
+   "Нет: можно установить несколько, ILION использует только выбранный в «Генерация кадров › Генератор». С XMX варианты XeMFG не загружаются.",
+   "None: you can have several and ILION only uses the one you choose in Frame Generation › Generator. With XMX the XeMFG variants aren't loaded."
   ],
   "El original de DLSS FG → Intel XeFG, hasta ×6. DirectX 12, y Vulkan con ILION 1.5.6 o posterior.": [
    "O original de DLSS FG → Intel XeFG, até ×6. DirectX 12, e Vulkan com o ILION 1.5.6 ou posterior.",
    "Оригинальный DLSS FG → Intel XeFG, до ×6. DirectX 12, а также Vulkan с ILION 1.5.6 или новее.",
    "The original DLSS FG → Intel XeFG, up to ×6. DirectX 12, and Vulkan with ILION 1.5.6 or later."
   ],
-  "La DLL de DLSS Enabler que usa ILION, en GPU sin DLSS FG nativo. En el menú: «Enabler» y «FFX + Enabler». Solo DirectX 12.": [
-   "A DLL do DLSS Enabler que o ILION usa, em GPUs sem DLSS FG nativo. No menu: «Enabler» e «FFX + Enabler». Só DirectX 12.",
-   "DLL DLSS Enabler, которую использует ILION, для GPU без родного DLSS FG. В меню: «Enabler» и «FFX + Enabler». Только DirectX 12.",
-   "The DLSS Enabler DLL ILION uses, on GPUs without native DLSS FG. In the menu: «Enabler» and «FFX + Enabler». DirectX 12 only."
+  "La DLL de DLSS Enabler que usa ILION, en GPU sin DLSS FG nativo. En el menú: «Enabler». Solo DirectX 12.": [
+   "A DLL do DLSS Enabler que o ILION usa, em GPUs sem DLSS FG nativo. No menu: «Enabler». Só DirectX 12.",
+   "DLL DLSS Enabler, которую использует ILION, для GPU без родного DLSS FG. В меню: «Enabler». Только DirectX 12.",
+   "The DLSS Enabler DLL ILION uses, on GPUs without native DLSS FG. In the menu: «Enabler». DirectX 12 only."
   ],
   "Enabler (DLSS Enabler, de Artur)": [
    "Enabler (DLSS Enabler, de Artur)",

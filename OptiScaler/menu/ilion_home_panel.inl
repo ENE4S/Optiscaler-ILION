@@ -266,7 +266,7 @@ static std::vector<std::string> WrapWords(ImFont* f, float size, const std::stri
 // One item: picture | headline (up to three lines), excerpt (one or two), outlet · age · category
 static void DrawItem(ImDrawList* dl, ImVec2 a, ImVec2 b, const IlionNews::Item& it, const PictureSlot& slot, float alpha, bool hovered)
 {
-    const float s = U(1.0f);
+    const float s = U(Design() ? 1.18f : 1.0f);
     ImFont* f = fUi;
     const float h = b.y - a.y, w = b.x - a.x;
     // The picture: 16:9 at the full height, unless that takes more than 40 % of the width (then cropped from the centre)
@@ -309,7 +309,7 @@ static void DrawItem(ImDrawList* dl, ImVec2 a, ImVec2 b, const IlionNews::Item& 
         titleSize = std::floor(13.5f * s);
         title = WrapWords(f, titleSize, it.title, tw, 3);
     }
-    float y = a.y;
+    float y = a.y + (Design() ? 0.0f : 2.0f * s); // the headline off the line above
     const float tl = std::floor(titleSize * 1.12f);
     for (const auto& line : title)
     {
@@ -339,7 +339,7 @@ static void DrawNews(ImDrawList* dl, ImVec2 a, ImVec2 b, bool hovered)
     news.KeepAlive();
     const auto snap = news.Get();
     const double now = ImGui::GetTime();
-    const float s = U(1.0f);
+    const float s = U(Design() ? 1.18f : 1.0f);
     ImFont* f = fUi;
     const auto& list = snap.rotation;
     const int n = (int) list.size();
@@ -534,7 +534,7 @@ static void DrawTerminal(ImDrawList* dl, ImVec2 a, ImVec2 b, double frameMs)
     mon.KeepAlive();
     const auto sens = mon.Get();
     const double now = ImGui::GetTime();
-    const float s = U(1.0f);
+    const float s = U(Design() ? 1.18f : 1.0f);
     ImFont* f = IlionTheme::crtFont != nullptr ? IlionTheme::crtFont : fUi;
     const float fs = std::floor(11.5f * s);
     const float lh = std::floor(fs * 1.12f);
@@ -653,20 +653,23 @@ static void Draw(ImDrawList* dl, ImVec2 a, ImVec2 b, double frameMs)
     if (!prefsLoaded)
         LoadPrefs();
     MaintainPictures();
-    const float s = U(1.0f);
+    const float s = U(Design() ? 1.18f : 1.0f);
     const bool terminal = prefs.mode == 1;
     ImGui::PushID("##IlionHomePanel");
 
     // A screen set into the console (as Advisor's): matte surface, thin frame, 1 px bevel; the terminal is a CRT
-    const float r = 4.0f * s;
-    dl->AddRectFilled(a, b, terminal ? Col(crt::Bg) : Col(Mix(pal::Bg, ImVec4(0, 0, 0, 1), 0.25f)), r);
-    dl->AddRect(a, b, Col(terminal ? crt::Dim : pal::Line, terminal ? 0.7f : 1.0f), r, 0, 1.f);
-    dl->AddLine(ImVec2(a.x + r, a.y + 1), ImVec2(b.x - r, a.y + 1), Col(ImVec4(0, 0, 0, 0.55f)), 1.f);
+    const float r = Design() ? IlionTheme::shellCardRound : 4.0f * s;
+    dl->AddRectFilled(a, b, Design() && !terminal ? Col(pal::Panel) : terminal ? Col(crt::Bg) : Col(Mix(pal::Bg, ImVec4(0, 0, 0, 1), 0.25f)), r);
+    if (terminal || !Design())
+        dl->AddRect(a, b, Col(terminal ? crt::Dim : pal::Line, terminal ? 0.7f : 1.0f), r, 0, 1.f);
+    if (!Design())
+        dl->AddLine(ImVec2(a.x + r, a.y + 1), ImVec2(b.x - r, a.y + 1), Col(ImVec4(0, 0, 0, 0.55f)), 1.f);
     if (terminal)
         for (float sy = a.y + 2; sy < b.y - 1; sy += 3.0f * s) // faint scan lines
             dl->AddLine(ImVec2(a.x + 2, sy), ImVec2(b.x - 2, sy), Col(ImVec4(0, 0, 0, 1), 0.18f), 1.0f);
 
-    const ImVec2 in0(a.x + 10 * s, a.y + 6 * s), in1(b.x - 10 * s, b.y - 6 * s);
+    const float inset = Design() ? 12.f : 8.f;
+    const ImVec2 in0(a.x + (Design() ? 14.f : 10.f) * s, a.y + inset * s), in1(b.x - (Design() ? 14.f : 10.f) * s, b.y - inset * s);
     dl->PushClipRect(a, b, true);
 
     // Top line: the name of the mode and the selector AL DÍA | TERMINAL
@@ -699,7 +702,7 @@ static void Draw(ImDrawList* dl, ImVec2 a, ImVec2 b, double frameMs)
     }
     dl->AddLine(ImVec2(in0.x, in0.y + hs + 4 * s), ImVec2(in1.x, in0.y + hs + 4 * s), Col(terminal ? crt::Dim : pal::Line, 0.6f), 1.0f);
 
-    const ImVec2 c0(in0.x, in0.y + hs + 8 * s);
+    const ImVec2 c0(in0.x, in0.y + hs + (Design() ? 8.f : 10.f) * s);
     const bool hovered = ImGui::IsMouseHoveringRect(a, b);
     if (prefs.mode == 1 && (slots[0].tex != nullptr || slots[1].tex != nullptr))
         ReleasePictures(); // TERMINAL restored from the preferences

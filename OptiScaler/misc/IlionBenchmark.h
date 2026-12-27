@@ -114,7 +114,7 @@ class IlionBenchmark
 
         // Frame generation was active for at least one frame, presented frames then include generated ones
         bool fgSeen = false;
-        int fgMultiplier = 1;
+        double fgMultiplier = 0.0; // counted, the mean of the test with one decimal; 0 not measured
 
         HwStat hardware[HwTelemetry::MetricCount];
         uint32_t hardwarePollMs = 500;
@@ -161,7 +161,8 @@ class IlionBenchmark
         _recordedMs = 0.0;
         _framesWithoutUpscale = 0;
         _fgSeen = false;
-        _fgMultiplier = 1;
+        _fgMultiplierSum = 0.0;
+        _fgMultiplierCount = 0;
         _lastHwTick = 0;
         _abortReason = "";
 
@@ -204,7 +205,7 @@ class IlionBenchmark
 
     // Once per presented frame, from the thread that draws the menu
     static void OnFrame(double frameTimeMs, double nowMs, HMODULE activeModule, bool upscaleDispatched, bool fgActive,
-                        int fgMultiplier, const HwTelemetry::Snapshot& hardware)
+                        double fgMultiplier, const HwTelemetry::Snapshot& hardware)
     {
         const auto state = GetState();
 
@@ -244,7 +245,11 @@ class IlionBenchmark
         if (fgActive)
         {
             _fgSeen = true;
-            _fgMultiplier = (std::max)(_fgMultiplier, fgMultiplier);
+            if (fgMultiplier > 0.0)
+            {
+                _fgMultiplierSum += fgMultiplier;
+                _fgMultiplierCount++;
+            }
         }
 
         // One hardware sample per poll of the telemetry thread, not per frame
@@ -469,7 +474,8 @@ class IlionBenchmark
     inline static double _recordedMs = 0.0;
     inline static uint64_t _framesWithoutUpscale = 0;
     inline static bool _fgSeen = false;
-    inline static int _fgMultiplier = 1;
+    inline static double _fgMultiplierSum = 0.0;
+    inline static uint64_t _fgMultiplierCount = 0;
     inline static uint64_t _lastHwTick = 0;
     inline static const char* _abortReason = "";
     inline static HwStat _hardware[HwTelemetry::MetricCount];
@@ -485,7 +491,7 @@ class IlionBenchmark
         result.stoppedEarly = stoppedEarly;
         result.framesWithoutUpscale = _framesWithoutUpscale;
         result.fgSeen = _fgSeen;
-        result.fgMultiplier = _fgMultiplier;
+        result.fgMultiplier = _fgMultiplierCount > 0 ? std::round(_fgMultiplierSum / _fgMultiplierCount * 10.0) / 10.0 : 0.0;
         result.conditions = _conditions;
 
         for (int i = 0; i < HwTelemetry::MetricCount; i++)
@@ -702,7 +708,7 @@ class IlionBenchmark
         add(CsvText(r.conditions.dllPath));
         add(CsvText(r.conditions.frameGeneration));
         add(r.fgSeen ? "1" : "0");
-        add(std::to_string(r.fgMultiplier));
+        add(Number(r.fgMultiplier));
         add(std::to_string(r.requestedSeconds));
         add(r.stoppedEarly ? "1" : "0");
         add(std::to_string(r.frames));

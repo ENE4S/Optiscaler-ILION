@@ -22,6 +22,8 @@
 #include <misc/IdentifyGpu.h>
 #include <menu/ilion_lang.h>
 
+#include <map>
+
 #include "ffx_api.h"
 #include "FfxModule.h"
 #include <detours/detours.h>
@@ -608,23 +610,30 @@ class FfxApiProxy
     static bool SrVariantIsDriver(const std::wstring& name)
     {
         static std::mutex mutex;
-        static std::wstring lastName;
-        static bool lastResult = false;
+        static std::map<std::wstring, bool> known; // each dll is opened once per scan: the menu asks for all of them
+        static uint64_t scan = ~0ull;
 
         if (name.empty())
             return false;
 
+        const auto path = SrVariantDllPath(name); // the first call makes the scan
+        const auto generation = IlionUpscalers::Generation();
+
         std::scoped_lock lock(mutex);
-        if (name != lastName)
+        if (generation != scan)
         {
-            bool driver = false;
-            const auto path = SrVariantDllPath(name);
-            std::string problem;
-            lastResult = !path.empty() && FSR4Versions::Validate(path, &problem, &driver) && driver;
-            lastName = name;
+            known.clear();
+            scan = generation;
         }
 
-        return lastResult;
+        if (const auto found = known.find(name); found != known.end())
+            return found->second;
+
+        bool driver = false;
+        std::string problem;
+        const bool result = !path.empty() && FSR4Versions::Validate(path, &problem, &driver) && driver;
+        known[name] = result;
+        return result;
     }
 
     // ILION 1.5: the DX12 FFX index points at the AMD driver's provider (the catalog's driver entry runs)

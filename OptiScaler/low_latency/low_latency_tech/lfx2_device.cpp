@@ -6,6 +6,8 @@
 #include <hooks/Vulkan_Hooks.h>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -31,6 +33,41 @@ std::atomic<std::shared_ptr<Lfx2Device>> active_instance;
 // Out of band queues are set apart before any output runs
 std::mutex out_of_band_mutex;
 std::unordered_set<ID3D12CommandQueue*> out_of_band_queues;
+
+// Threads that let go of what waits for the GPU. Never destroyed: a thread can still wait when the process ends
+struct Retired
+{
+    VkDevice device;
+    std::shared_ptr<std::atomic_bool> done;
+    std::thread thread;
+};
+
+std::mutex retired_mutex;
+std::vector<Retired>& retired_list = *new std::vector<Retired>();
+
+template <typename T> void retire_on_thread(VkDevice device, T release)
+{
+    std::scoped_lock guard(retired_mutex);
+
+    std::erase_if(retired_list,
+                  [](Retired& entry)
+                  {
+                      if (!entry.done->load(std::memory_order_acquire))
+                          return false;
+
+                      entry.thread.join();
+                      return true;
+                  });
+
+    auto done = std::make_shared<std::atomic_bool>(false);
+    std::thread thread(
+        [release = std::move(release), done]() mutable
+        {
+            release();
+            done->store(true, std::memory_order_release);
+        });
+    retired_list.push_back({ device, std::move(done), std::move(thread) });
+}
 
 // Presents in a row with most of the frame's submissions on another queue that make it the tracked one
 constexpr uint32_t QUEUE_SWITCH_PRESENTS = 8;
@@ -294,6 +331,48 @@ bool Lfx2Device::init_vulkan(VkDevice device)
 }
 
 void Lfx2Device::set_active(std::shared_ptr<Lfx2Device> instance) { active_instance.store(std::move(instance)); }
+
+void Lfx2Device::retire(std::shared_ptr<Lfx2Device> instance)
+{
+    if (instance == nullptr)
+        return;
+
+    auto device = instance->vk_device;
+    retire_on_thread(device,
+                     [instance = std::move(instance)]() mutable
+                     {
+                         // Its hooks may still hold it, the last one to let go would wait for the GPU
+                         while (instance.use_count() > 1)
+                             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+                         instance.reset();
+                         LOG_INFO("LatencyFleX 2: its GPU timing is released");
+                     });
+}
+
+void Lfx2Device::wait_retired(VkDevice device)
+{
+    std::vector<Retired> waiting;
+
+    {
+        std::scoped_lock guard(retired_mutex);
+
+        for (auto it = retired_list.begin(); it != retired_list.end();)
+        {
+            if (it->device != device)
+            {
+                ++it;
+                continue;
+            }
+
+            waiting.push_back(std::move(*it));
+            it = retired_list.erase(it);
+        }
+    }
+
+    for (auto& entry : waiting)
+        entry.thread.join();
+}
 
 Lfx2Device::~Lfx2Device() = default;
 
@@ -898,7 +977,7 @@ void Lfx2Device::vk_use_queue_locked(VkQueue queue, bool marked)
     if (vk_queue.load(std::memory_order_acquire) != VK_NULL_HANDLE)
         LOG_INFO("LatencyFleX 2: the frame's work is on another Vulkan queue, timing that one");
 
-    // The old context waits for the submissions it handed out
+    // The old context waits for the submissions it handed out, on a thread of its own
     tracking.store(false, std::memory_order_release);
 
     if (vk_frame != nullptr)
@@ -906,6 +985,10 @@ void Lfx2Device::vk_use_queue_locked(VkQueue queue, bool marked)
         vk->end_frame(vk_frame);
         vk_frame.reset();
     }
+
+    // It waits for the GPU: not here, with the lock every submission needs
+    if (vk != nullptr)
+        retire_on_thread(vk_device, [old = std::shared_ptr<lfx2::VulkanContext>(std::move(vk))]() mutable { old.reset(); });
 
     vk = std::move(context);
 

@@ -22,10 +22,11 @@
 #include <hooks/Reflex_Hooks.h>
 #include <low_latency/input/input_common.h>
 #include <low_latency/low_latency_tech/ll_latencyflex2.h>
+#include <framegen/overlap/FGOverlapPacer.h>
 #include <menu/menu_overlay_dx.h>
 #include <imgui/ImGuiNotify.hpp>
 #include <wrapped/wrapped_swapchain.h>
-#include <upscalers/IFeature_Dx11.h>
+#include <upscalers/UpscalerInstances.h>
 
 #include <d3d12.h>
 #include <detours/detours.h>
@@ -1242,36 +1243,6 @@ HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Wi
 
     _skipResize1 = true;
 
-    // Release swapchain backbuffers to prevent errors when resizing
-    //    if (State::Instance().activeFgOutput == FGOutput::XeFG)
-    //    {
-    //        for (UINT i = 0; i < 8; i++)
-    //        {
-    //            ID3D12Resource* backBuffer = nullptr;
-    //            auto bbResult = This->GetBuffer(i, IID_PPV_ARGS(&backBuffer));
-    //
-    //            if (bbResult == S_OK)
-    //            {
-    //                LOG_DEBUG("Backbuffer {}: {:X}", i, (size_t) backBuffer);
-    //                auto refCount = backBuffer->Release();
-    //                while (refCount > XEFG_RESOURCE_REF_LIMIT)
-    //                {
-    //                    LOG_DEBUG("Releasing backbuffer {}: RefCount {}", i, refCount);
-    //                    refCount = backBuffer->Release();
-    //                }
-    //
-    // #if (XEFG_RESOURCE_REF_LIMIT == 0)
-    //                oldBackBuffers.push_back(backBuffer);
-    // #endif
-    //            }
-    //            else
-    //            {
-    //                LOG_DEBUG("GetBuffer failed for index {}: {:X}", i, (UINT) bbResult);
-    //                break;
-    //            }
-    //        }
-    //    }
-
     HRESULT result;
     {
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
@@ -1477,36 +1448,6 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
     if (Config::Instance()->OverlayMenu.value_or_default())
         MenuOverlayDx::CleanupRenderTarget(false, NULL);
 
-    // Release swapchain backbuffers to prevent errors when resizing
-    //    if (State::Instance().activeFgOutput == FGOutput::XeFG)
-    //    {
-    //        for (UINT i = 0; i < 8; i++)
-    //        {
-    //            ID3D12Resource* backBuffer = nullptr;
-    //            auto bbResult = This->GetBuffer(i, IID_PPV_ARGS(&backBuffer));
-    //
-    //            if (bbResult == S_OK)
-    //            {
-    //                LOG_DEBUG("Backbuffer {}: {:X}", i, (size_t) backBuffer);
-    //                auto refCount = backBuffer->Release();
-    //                while (refCount > XEFG_RESOURCE_REF_LIMIT)
-    //                {
-    //                    LOG_DEBUG("Releasing backbuffer {}: RefCount {}", i, refCount);
-    //                    refCount = backBuffer->Release();
-    //                }
-    //
-    // #if (XEFG_RESOURCE_REF_LIMIT == 0)
-    //                oldBackBuffers.push_back(backBuffer);
-    // #endif
-    //            }
-    //            else
-    //            {
-    //                LOG_DEBUG("GetBuffer failed for index {}: {:X}", i, (UINT) bbResult);
-    //                break;
-    //            }
-    //        }
-    //    }
-
     HRESULT result;
     {
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
@@ -1711,55 +1652,16 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
     if (fg != nullptr && willPresent && fg->IsActive() && !fg->IsPaused())
     {
-        if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
+        // Dx11wDx12SC reads them for the interop, FG presents from its own thread and the D3D11 context is the game's
+        if (state.swapchainInteropApi == SwapchainInteropApi::None && currentCommandQueue != nullptr &&
+            state.currentFeature != nullptr)
         {
-            std::optional<double> upscalerTimeOpt {};
+            std::optional<DetailedGpuTime> fgTime;
 
-            if (state.swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 && state.currentD3D11Device != nullptr)
-            {
-                // The current feature can be a native D3D12 upscaler on an interop swapchain. Only a D3D11
-                // feature (Dx11wDx12 ones included) takes the immediate context.
-                if (auto dx11Feature = dynamic_cast<IFeature_Dx11*>(currentFeature))
-                {
-                    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
-                    state.currentD3D11Device->GetImmediateContext(context.GetAddressOf());
+            if (auto fgGpuTime = fg->ReadGpuTime(currentCommandQueue))
+                fgTime = DetailedGpuTime { fg->Name(), fgGpuTime.value(), false };
 
-                    if (context)
-                    {
-                        upscalerTimeOpt = dx11Feature->ReadUpscalerTime(context.Get());
-                        if (upscalerTimeOpt.has_value())
-                            dx11Feature->ReadDetailedGpuTimes(context.Get(), state.detailedGpuTimes);
-                    }
-                }
-            }
-            else if (state.swapchainInteropApi == SwapchainInteropApi::None && currentCommandQueue != nullptr)
-            {
-                if (currentFeature->Api() == API::DX12 && !currentFeature->IsWithDx12())
-                {
-                    upscalerTimeOpt = currentFeature->ReadUpscalerTime(currentCommandQueue);
-                    if (upscalerTimeOpt.has_value())
-                        currentFeature->ReadDetailedGpuTimes(currentCommandQueue, state.detailedGpuTimes);
-                }
-
-                if (auto fgGpuTime = fg->ReadGpuTime(currentCommandQueue))
-                {
-                    state.detailedGpuTimes.emplace_back(DetailedGpuTime { fg->Name(), fgGpuTime.value(), false });
-                }
-            }
-
-            if (upscalerTimeOpt.has_value())
-            {
-                auto upscalerTime = upscalerTimeOpt.value();
-                // filter out possibly wrong measured high values
-                if (upscalerTime < 100.0)
-                {
-                    State::Instance().frameTimeMutex.lock();
-                    State::Instance().upscaleTimes.push_back(upscalerTime);
-                    State::Instance().upscaleTimes.pop_front();
-                    State::Instance().upscaleTimeTick.store(GetTickCount64());
-                    State::Instance().frameTimeMutex.unlock();
-                }
-            }
+            UpscalerInstances::ReadGpuTimes(currentCommandQueue, nullptr, std::move(fgTime));
         }
     }
 
@@ -1902,16 +1804,28 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
             Util::GetDeviceRemovedReason(state.currentD3D12Device);
     }
 
-    if (tokenResult == sl::Result::eOk && localToken != nullptr && fgFeatureActive &&
+    const bool marksOwnFrame =
+        tokenResult == sl::Result::eOk && localToken != nullptr && fgFeatureActive &&
         (!ReflexHooks::gameIsSendingMarkers() || !config->FGDLSSGUseGamesReflexMarkers.value_or_default()) &&
-        willPresent && state.activeFgOutput == FGOutput::DLSSG)
-    {
-        if (StreamlineProxy::PCLSetMarker() != nullptr)
-        {
-            ScopedOptiScalerReflex optiScalerCall {};
-            StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentEnd, *localToken);
-        }
+        willPresent && state.activeFgOutput == FGOutput::DLSSG;
 
+    if (marksOwnFrame && StreamlineProxy::PCLSetMarker() != nullptr)
+    {
+        ScopedOptiScalerReflex optiScalerCall {};
+        StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentEnd, *localToken);
+    }
+
+    // FG Output DLSSG: the FG overlap's pacing. Here Streamline's present (the call above) ran on this thread and
+    // queued the frame's wait for the FG set on the game's queue, the wait the overlap moves to its release; the
+    // generated frames go out from Streamline's present thread. Before OptiScaler's Reflex sleep and FPS limiter below
+    // and the game's own sleep and input sampling for the next frame, so it can't add a frame of latency. FG->Mutex
+    // may be held, as it is for that sleep: the GPU's progress doesn't need it and the wait is bounded. Also with FG
+    // paused, the pacing lets go of the queue after a few presents without an early release.
+    if (auto fgDx12 = state.currentFG; willPresent && state.activeFgOutput == FGOutput::DLSSG && fgDx12 != nullptr)
+        FGOverlapPacer::OnPresent(fgDx12->GetCommandQueue());
+
+    if (marksOwnFrame)
+    {
         LOG_DEBUG("Calling ReflexSleep");
         ScopedOptiScalerReflex optiScalerCall {};
         StreamlineProxy::ReflexSleep()(*localToken);
@@ -1931,9 +1845,10 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     if (state.swapchainInteropApi == SwapchainInteropApi::None)
         Hudfix_Dx12::PresentEnd();
 
-    // DXVK's DXGI presents through Vulkan where the limiter already sleeps. ILION: a target cap ("Use target as cap")
-    // is always this limiter's: it counts the real multiplier, Reflex and XeLL pace real frames with the FPS limit only
-    if (willPresent && state.activeFgOutput != FGOutput::NoFG && !IdentifyGpu::getPrimaryGpu().dxgiIsDxvk &&
+    // Also with DXVK's DXGI, the limiter in the Vulkan present leaves the FG outputs to this one. ILION: a target cap
+    // ("Use target as cap") is always this limiter's: it counts the real multiplier, Reflex and XeLL pace real frames
+    // with the FPS limit only
+    if (willPresent && state.activeFgOutput != FGOutput::NoFG &&
         (FrameLimit::targetCapActive() || (!state.reflexLimitsFps && !InputCommon::can_limit_fps())))
     {
         FrameLimit::sleep(fg != nullptr ? fg->IsActive() && !fg->IsPaused() : false);

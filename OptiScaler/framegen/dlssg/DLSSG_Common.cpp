@@ -3,7 +3,9 @@
 #include "DLSSG_Common.h"
 
 #include <hooks/Reflex_Hooks.h>
+#include <framegen/IFGFeature_Dx12.h>
 #include <framegen/nvngx/Nvngx_FG.h>
+#include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 
 #include <magic_enum.hpp>
 
@@ -33,6 +35,8 @@ void DLSSG_Common::Activate()
         if (StreamlineProxy::ReflexSetOptions() != nullptr)
             StreamlineProxy::ReflexSetOptions()(reflexConst);
 
+        _queueParallelism = QueueParallelism();
+
         UpdateTarget();
         _isActive = true;
     }
@@ -44,9 +48,13 @@ void DLSSG_Common::Deactivate()
 
     if (_isActive)
     {
+        WaitForTaggedInputs();
+
         sl::DLSSGOptions options {};
         options.mode = sl::DLSSGMode::eOff;
-        options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
+
+        // Same mode as the eOn options before, it changes only between an eOff and the next eOn
+        options.queueParallelismMode = _queueParallelism;
 
         if (StreamlineProxy::DLSSGSetOptions() != nullptr)
             StreamlineProxy::DLSSGSetOptions()(_viewport, options); // Potential crash point on exit
@@ -86,6 +94,10 @@ void DLSSG_Common::QueryState()
         LimitToProvider();
         LOG_INFO("Max supported interpolations: {} (Streamline's: {})", _maxInterpolationCount,
                  dlssgState.numFramesToGenerateMax);
+
+        // D3D12: the FG overlap logs whether this is the fence its queue hooks saw the game's queue wait on
+        if (dynamic_cast<IFGFeature_Dx12*>(this) != nullptr)
+            FGOverlapStreamlineHost_Dx12::ReportInputsFence(dlssgState.inputsProcessingCompletionFence);
     }
 }
 
@@ -141,7 +153,7 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
     sl::DLSSGOptions options {};
     options.mode = sl::DLSSGMode::eOn;
     options.numFramesToGenerate = targetCount;
-    options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
+    options.queueParallelismMode = _queueParallelism;
 
     // Under a provider limit below Streamline's max the limited count goes with eOn
     if (config->FGDLSSGForceDMFG.value_or_default() && (_supportsDMFG || !_streamlineSupportsDMFG))
@@ -152,14 +164,32 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
 
     auto dlssgSetOptionsResult = StreamlineProxy::DLSSGSetOptions()(_viewport, options);
 
-    if (dlssgSetOptionsResult != sl::Result::eOk)
+    // Only a warning, Streamline applies the options and returns it on every call while over the VRAM budget
+    const bool overVRAMBudget = dlssgSetOptionsResult == sl::Result::eWarnOutOfVRAM;
+    const bool optionsApplied = dlssgSetOptionsResult == sl::Result::eOk || overVRAMBudget;
+
+    if (overVRAMBudget && !_overVRAMBudget)
+        LOG_WARN("Streamline is over the VRAM budget, expect lower performance");
+
+    _overVRAMBudget = overVRAMBudget;
+
+    if (!optionsApplied)
     {
         LOG_ERROR("Couldn't set DLSSG options, error: {}", magic_enum::enum_name(dlssgSetOptionsResult));
     }
-    else if (_framesToInterpolate != targetCount)
+    else
     {
-        LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, targetCount);
-        _framesToInterpolate = targetCount;
+        if (_framesToInterpolate != targetCount)
+        {
+            LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, targetCount);
+            _framesToInterpolate = targetCount;
+        }
+
+        if (_appliedQueueParallelism != _queueParallelism)
+        {
+            LOG_INFO("DLSSG queue parallelism mode: {}", magic_enum::enum_name(_queueParallelism));
+            _appliedQueueParallelism = _queueParallelism;
+        }
     }
 
     sl::ReflexOptions reflexConst = {};
@@ -172,7 +202,7 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
     if (reflexSetOptionsResult != sl::Result::eOk)
         LOG_ERROR("Couldn't set Reflex options, error: {}", magic_enum::enum_name(reflexSetOptionsResult));
 
-    return dlssgSetOptionsResult == sl::Result::eOk;
+    return optionsApplied;
 }
 
 bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, uint32_t mvHeight)

@@ -7,6 +7,7 @@
 #include "NVNGX_Compat.h"
 #include "NVNGX_Parameter.h"
 #include "proxies/Nvngx_Proxy.h"
+#include "upscalers/UpscalerInstances.h"
 
 #include <upscalers/FeatureProvider_Dx12.h>
 #include "upscalers/dlss/DLSSFeature_Dx12.h"
@@ -224,11 +225,6 @@ NVSDK_NGX_Result NVSDK_NGX_D3D12_Init(unsigned long long InApplicationId,
         return NVSDK_NGX_Result_Success;
     }
 
-    // if (State::Instance().activeFgInput == FGInput::NvngxFG)
-    //{
-    //     Nvngx_FG::D3D12_Init(InApplicationId, InApplicationDataPath, InDevice, InFeatureInfo, InSDKVersion);
-    // }
-
     ScopedInitDx12 scopedInit {};
     auto result =
         NVSDK_NGX_D3D12_Init_Ext(InApplicationId, InApplicationDataPath, InDevice, InSDKVersion, &localFeatureInfo);
@@ -379,10 +375,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_Shutdown(void)
 
     D3D12Device = nullptr;
     State::Instance().currentFeature = nullptr;
-
-    // Unhooking and cleaning stuff causing issues during shutdown.
-    // Disabled for now to check if it cause any issues
-    // UnhookAll();
+    UpscalerInstances::Clear();
 
     // Added `&& !State::Instance().isShuttingDown` hack for crash on exit
     if (Config::Instance()->DLSSEnabled.value_or_default() && NVNGXProxy::IsDx12Inited() &&
@@ -391,10 +384,6 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_Shutdown(void)
         auto result = NVNGXProxy::D3D12_Shutdown()();
         NVNGXProxy::SetDx12Inited(false);
     }
-
-    // Unhooking and cleaning stuff causing issues during shutdown.
-    // Disabled for now to check if it cause any issues
-    // HooksDx::UnHook();
 
     // Disabled to prevent crash
     if (State::Instance().currentFG != nullptr && State::Instance().activeFgInput == FGInput::Upscaler)
@@ -822,8 +811,12 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_CreateFeature(ID3D12GraphicsComma
         {
             LOG_INFO("Passthrough to native NGX CreateFeature for feature {}", (int) InFeatureID);
 
-            NVSDK_NGX_Result res = NVNGXProxy::D3D12_CreateFeature()(NVNGXProxy::NgxCommandList(InCmdList), InFeatureID,
-                                                                     InParameters, OutHandle);
+            NVSDK_NGX_Result res = Util::RunWithStackHeadroom(
+                [&]
+                {
+                    return NVNGXProxy::D3D12_CreateFeature()(NVNGXProxy::NgxCommandList(InCmdList), InFeatureID,
+                                                             InParameters, OutHandle);
+                });
 
             if (*OutHandle)
             {
@@ -910,6 +903,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_ReleaseFeature(NVSDK_NGX_Handle* 
 
         if (auto* deviceContext = entry.feature.get())
         {
+            UpscalerInstances::Remove(deviceContext);
+
             // Clear global reference if it matches
             if (deviceContext == State::Instance().currentFeature)
                 State::Instance().currentFeature = nullptr;
@@ -1163,7 +1158,11 @@ static NVSDK_NGX_Result TryEvaluateOptiFeature(ID3D12GraphicsCommandList* InCmdL
         UpscalerInputsDx12::UpscaleEnd(InCmdList, InParameters, feature);
     }
 
-    if (!evalSuccess)
+    if (evalSuccess)
+    {
+        UpscalerInstances::Evaluated(handleId, feature);
+    }
+    else
     {
         LOG_ERROR("Feature evaluation failed for '{}'", feature->Name());
         ImGui::InsertNotification({ ImGuiToastType::Error, 10000, "Upscaler failed to run!" });

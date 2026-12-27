@@ -29,6 +29,10 @@ bool RecentlyActive();
 bool Loaded();
 // The chosen version is installed and the junction to it is in place (after PrepareBeforeLoad)
 bool FilesPresent();
+// The same for what is drawn: its files are looked at on another thread every few seconds, never at a present
+bool FilesPresentSeen();
+std::vector<std::string> VersionsSeen();
+bool InstalledSeen(); // a version is installed, looked at in the same way
 std::filesystem::path IniPath();
 std::filesystem::path ProviderRoot(); // <game>\ILION\NR\Mochizuki
 std::vector<std::string> Versions();  // installed version folders, newest first

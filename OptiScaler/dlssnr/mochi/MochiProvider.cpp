@@ -7,6 +7,7 @@
 #include <Util.h>
 #include <State.h>
 #include <resource.h>
+#include <misc/IlionBackground.h>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -575,6 +576,27 @@ bool FilesPresent()
            std::filesystem::is_directory(DataLink(), ec);
 }
 
+bool FilesPresentSeen()
+{
+    static IlionBackground<bool> files;
+    if (g_version.empty() || !g_error.empty())
+        return false;
+    return *files.Get(2000,
+                      [ini = IniPath(), data = DataLink()]
+                      {
+                          std::error_code ec;
+                          return std::filesystem::exists(ini, ec) && std::filesystem::is_directory(data, ec);
+                      });
+}
+
+std::vector<std::string> VersionsSeen()
+{
+    static IlionBackground<std::vector<std::string>> versions;
+    return *versions.Get(2000, [] { return Versions(); });
+}
+
+bool InstalledSeen() { return !VersionsSeen().empty(); }
+
 std::vector<std::string> Versions()
 {
     std::vector<std::string> out;
@@ -1133,7 +1155,8 @@ Rates RatesNow()
 
 void Tick()
 {
-    if (!Chosen() || !Loaded())
+    // At every present: what is loaded was installed, its folder isn't looked at here
+    if (!Loaded() || Config::Instance()->DlssNrBackend.value_or_default() == "none")
         return;
     const auto now = GetTickCount64();
     const auto rates = RatesNow();

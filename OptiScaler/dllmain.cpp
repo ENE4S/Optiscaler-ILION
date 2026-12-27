@@ -1690,13 +1690,18 @@ static void CheckWorkingMode()
 
     if (d3d12AgilityModule == nullptr && State::Instance().gameQuirks & GameQuirk::LoadD3D12Manually)
     {
-        auto path = Util::ExePath().parent_path() / L"D3D12" / L"D3D12Core.dll";
-        d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
-
-        if (d3d12AgilityModule == nullptr && Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+        // vkd3d-proton has its own d3d12core.dll next to the game or in system32. With Microsoft's in memory it would
+        // get that one by name and only find the one in system32 then.
+        if (!State::Instance().isRunningOnLinux)
         {
-            path = optiDllPath / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+            auto path = Util::ExePath().parent_path() / L"D3D12" / L"D3D12Core.dll";
             d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
+
+            if (d3d12AgilityModule == nullptr && Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+            {
+                path = optiDllPath / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+                d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
+            }
         }
 
         if (d3d12AgilityModule == nullptr)
@@ -2452,8 +2457,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
         // Ensure valid FG configuration
         if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput != FGInput::NoFG &&
-            State::Instance().activeFgInput != FGInput::NvngxFG &&
-            State::Instance().activeFgInput != FGInput::ForceXeLL)
+            State::Instance().activeFgInput != FGInput::NvngxFG)
         {
             spdlog::warn("FG Input {} without an FG Output, using none",
                          magic_enum::enum_name(State::Instance().activeFgInput));
@@ -2822,7 +2826,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
             HookFSR3ExeInputs();
         }
-        // HookFfxExeInputs();
 
         if (State::Instance().activeFgInput == FGInput::FSRFG30)
         {
@@ -2890,15 +2893,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         UeCamera::Shutdown();
         CameraScan::Shutdown();
 
-        // Unhooking and cleaning stuff causing issues during shutdown.
-        // Disabled for now to check if it cause any issues
-        // UnhookApis();
-        // unhookStreamline();
-        // unhookGdi32();
-        // unhookWintrust();
-        // unhookCrypt32();
-        // unhookAdvapi32();
-        // DetachHooks();
+        // Hooks are left in place, removing them caused issues during shutdown
 
         if (skModule != nullptr)
             NtdllProxy::FreeLibrary_Ldr(skModule);

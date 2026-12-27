@@ -689,7 +689,8 @@ static bool CompareKey(const char* label, bool on, float width)
     ImGui::RenderNavCursor(box, id);
     IlionTheme::ShellKey(window->DrawList, box.Min, box.Max, on, hovered, held && hovered);
     window->DrawList->AddText(ImVec2(std::floor(box.Min.x + (width - text.x) * 0.5f), std::floor(box.Min.y + (box.GetHeight() - text.y) * 0.5f)),
-                              ImGui::GetColorU32(ImGuiCol_Text), label, ImGui::FindRenderedTextEnd(label));
+                              on && IlionTheme::Design() ? ImGui::GetColorU32(IlionTheme::OnAccent) : ImGui::GetColorU32(ImGuiCol_Text), label,
+                              ImGui::FindRenderedTextEnd(label));
     return pressed;
 }
 
@@ -707,8 +708,10 @@ static void RenderCompareMultiplier(float room)
     const int limit = std::clamp(IlionDynamicMfg::MaxCountLimit(), 1, 5);
     const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
     const char* off = CompareText("Off", "Sin FG", "Sem FG", "Без FG");
-    const float offWidth = ImGui::CalcTextSize(off).x + ImGui::GetStyle().FramePadding.x * 2.0f;
-    const float width = std::floor(std::min(ImGui::GetFontSize() * 3.0f, (room - offWidth) / (float) limit - gap));
+    float offWidth = ImGui::CalcTextSize(off).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    float width = std::floor(std::min(ImGui::GetFontSize() * 3.0f, (room - offWidth) / (float) limit - gap));
+    if (IlionTheme::Design()) // all of one size
+        offWidth = width = std::floor((room - gap * limit) / (float) (limit + 1));
 
     int asked = 0;
     const bool on = IlionDynamicMfg::ExternalGenerating(&asked);

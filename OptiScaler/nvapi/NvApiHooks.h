@@ -24,5 +24,4 @@ class NvApiHooks
                                                                           NV_OUT_OF_BAND_CQ_TYPE cqType);
     static void* __stdcall hkNvAPI_QueryInterface(unsigned int InterfaceId);
     static void Hook(HMODULE nvapiModule);
-    static void Unhook();
 };

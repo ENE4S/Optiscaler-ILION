@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <menu/PresentRateMeter.h>
+#include <atomic>
 #include <chrono>
 #include <set>
 #include <deque>
@@ -43,8 +44,6 @@ enum class FGInput : uint32_t
     FSRFG,
     FSRFG30,
     XeFG,
-
-    ForceXeLL, // Do not expose this option
 };
 
 template <> struct EnumConfig<FGInput>
@@ -52,9 +51,9 @@ template <> struct EnumConfig<FGInput>
     static constexpr auto default_value = FGInput::NoFG;
 
     static constexpr std::pair<FGInput, std::string_view> mapping[] = {
-        { FGInput::NoFG, "NoFG" },       { FGInput::Upscaler, "Upscaler" },   { FGInput::DLSSG, "DLSSG" },
-        { FGInput::NvngxFG, "NvngxFG" }, { FGInput::FSRFG, "FSRFG" },         { FGInput::FSRFG30, "FSRFG30" },
-        { FGInput::XeFG, "XeFG" },       { FGInput::ForceXeLL, "ForceXeLL" },
+        { FGInput::NoFG, "NoFG" },       { FGInput::Upscaler, "Upscaler" }, { FGInput::DLSSG, "DLSSG" },
+        { FGInput::NvngxFG, "NvngxFG" }, { FGInput::FSRFG, "FSRFG" },       { FGInput::FSRFG30, "FSRFG30" },
+        { FGInput::XeFG, "XeFG" },
     };
 };
 
@@ -88,7 +87,6 @@ enum class FGNvngxReplacement : uint32_t
     Nukems,
     Arturs,
     FFX,
-    Combo,
     HelixSR, // ILION dev.51-exp2: NVIDIA FG Lite, HelixSR 2.0.0's frame generation (framegen/nvngx/Nvngx_HelixSR.h)
     XeMfgXmx, // ILION v1.4.0: realdody's XeMFG XMX, XeSS frame generation up to 6X (Nvngx_XeMfgXmx.h)
     ApexFg,   // ILION v1.4.1.1: Apex Neural Rendering FG (ANR FG), neural frame generation up to 6X (Nvngx_ApexFg.h)
@@ -102,9 +100,13 @@ template <> struct EnumConfig<FGNvngxReplacement>
     static constexpr auto default_value = FGNvngxReplacement::Custom;
 
     static constexpr std::pair<FGNvngxReplacement, std::string_view> mapping[] = {
-        { FGNvngxReplacement::None, "None" },     { FGNvngxReplacement::Nukems, "Nukems" },
-        { FGNvngxReplacement::Arturs, "Arturs" }, { FGNvngxReplacement::FFX, "FFX" },
-        { FGNvngxReplacement::Combo, "Combo" },
+        { FGNvngxReplacement::None, "None" },
+        { FGNvngxReplacement::Nukems, "Nukems" },
+        { FGNvngxReplacement::Arturs, "Arturs" },
+        { FGNvngxReplacement::FFX, "FFX" },
+
+        // FFX + Enabler in older configs, only read: EnumToCode returns the first match, so "Arturs" is what gets saved
+        { FGNvngxReplacement::Arturs, "Combo" },
     };
 };
 
@@ -302,6 +304,7 @@ class State
     std::string NGX_OTA_Dlssd;
 
     feature_version streamlineVersion = { 0, 0, 0 };
+    std::atomic<bool> ffxFgSeen { false }; // the game created FSR 3.1 frame generation in this session
 
     // Has value when Opti was able to hook sl and the game set DLSSG options
     std::optional<int> dlssgMfgMax = std::nullopt;
@@ -490,7 +493,14 @@ class State
     double presentFrameTime = 0.0;
     // Time the game's last present to the FG swapchain took, with the FPS limiter's sleep (V-Sync, a full queue)
     double lastFGPresentMs = 0.0;
+    // For upscaleTimes and detailedGpuTimes, with FG they are updated on a different thread than the menu's
     std::mutex frameTimeMutex;
+
+    double LastUpscalerTime()
+    {
+        std::lock_guard lock(frameTimeMutex);
+        return upscaleTimes.empty() ? 0.0 : upscaleTimes.back();
+    }
 
     // Opti checking if everything is setup correctly on game launch
     // Takes effect up to the first time Opti can show anything on the screen
@@ -523,7 +533,7 @@ class State
     bool menuTargetSrgb = false;
 
     std::optional<ApiUpscalerInput> setInputApiName;
-    ApiUpscalerInput currentInputApiName;
+    ApiUpscalerInput currentInputApiName = ApiUpscalerInput::None;
 
     bool isShuttingDown = false;
     std::set<PVOID> modulesToFree;
@@ -578,20 +588,15 @@ class State
     /// <param name="dllName">Lower case dll name without `.dll` at the end. Leave blank for skipping all dll's</param>
     static void DisableChecks(UINT owner, std::string dllName = "")
     {
-        // if (_skipOwner == 0 || _skipOwner < owner)
-        //{
         _skipOwner = owner;
         _skipChecks = true;
         _skipDllName[_skipOwner] = dllName;
-        //}
     };
 
     static void EnableChecks(UINT owner)
     {
         _skipDllName.erase(_skipOwner);
 
-        // if (_skipOwner == owner)
-        //{
         if (_skipDllName.size() > 0)
         {
             // loop in reverse to get the last added owner
@@ -603,7 +608,6 @@ class State
         }
 
         _skipChecks = (_skipOwner != 0);
-        //}
     };
 
     static void DisableServeOriginal(UINT owner)

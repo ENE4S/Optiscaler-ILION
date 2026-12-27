@@ -13,6 +13,7 @@
 #include <menu/menu_overlay_base.h>
 #include <menu/menu_overlay_dx.h>
 #include <wrapped/wrapped_factory.h>
+#include <upscalers/UpscalerInstances.h>
 
 #include <misc/FrameLimit.h>
 #include <misc/IlionDynamicMfg.h>
@@ -469,59 +470,30 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     InputCommon::update();
 
-    // Upscaler GPU time computation
-    if (willPresent && State::Instance().swapchainInteropApi != SwapchainInteropApi::VkwDx12 &&
-        (fg == nullptr || !fg->IsActive() || fg->IsPaused()))
+    // Upscaler GPU time computation, Dx11wDx12SC does it for DX11 with DX12 interop, the Vulkan bridge its own. FG can
+    // present from its own thread and the D3D11 context is the game's
+    if (willPresent && (fg == nullptr || !fg->IsActive() || fg->IsPaused()) &&
+        State::Instance().swapchainInteropApi != SwapchainInteropApi::Dx11wDx12 &&
+        State::Instance().swapchainInteropApi != SwapchainInteropApi::VkwDx12)
     {
-        if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
+        ID3D11Device* dx11Device = nullptr;
+
+        // If DX12
+        if (cq != nullptr)
+            UpscalerInstances::ReadGpuTimes(cq, nullptr);
+        // If DX11
+        else
+            dx11Device = device;
+
+        if (dx11Device != nullptr)
         {
-            std::optional<double> upscalerTimeOpt {};
+            ID3D11DeviceContext* context = nullptr;
+            dx11Device->GetImmediateContext(&context);
 
-            // If using DX11 with DX12 interop
-            if (State::Instance().swapchainInteropApi == SwapchainInteropApi::Dx11wDx12)
+            if (context != nullptr)
             {
-                if (State::Instance().currentD3D11Device != nullptr &&
-                    (currentFeature->Api() == API::DX11 || currentFeature->IsWithDx12()))
-                {
-                    ID3D11DeviceContext* context = nullptr;
-                    State::Instance().currentD3D11Device->GetImmediateContext(&context);
-
-                    if (upscalerTimeOpt = currentFeature->ReadUpscalerTime(context); upscalerTimeOpt.has_value())
-                        currentFeature->ReadDetailedGpuTimes(context, State::Instance().detailedGpuTimes);
-
-                    context->Release();
-                }
-            }
-            // If DX12
-            else if (cq != nullptr && currentFeature->Api() == API::DX12 && !currentFeature->IsWithDx12())
-            {
-                if (upscalerTimeOpt = currentFeature->ReadUpscalerTime(cq); upscalerTimeOpt.has_value())
-                    currentFeature->ReadDetailedGpuTimes(cq, State::Instance().detailedGpuTimes);
-            }
-            // If DX11
-            else if (device != nullptr && (currentFeature->Api() == API::DX11 || currentFeature->IsWithDx12()))
-            {
-                ID3D11DeviceContext* context = nullptr;
-                device->GetImmediateContext(&context);
-
-                if (upscalerTimeOpt = currentFeature->ReadUpscalerTime(context); upscalerTimeOpt.has_value())
-                    currentFeature->ReadDetailedGpuTimes(context, State::Instance().detailedGpuTimes);
-
+                UpscalerInstances::ReadGpuTimes(nullptr, context);
                 context->Release();
-            }
-
-            if (upscalerTimeOpt.has_value())
-            {
-                auto upscalerTime = upscalerTimeOpt.value();
-                // filter out possibly wrong measured high values
-                if (upscalerTime < 100.0)
-                {
-                    State::Instance().frameTimeMutex.lock();
-                    State::Instance().upscaleTimes.push_back(upscalerTime);
-                    State::Instance().upscaleTimes.pop_front();
-                    State::Instance().upscaleTimeTick.store(GetTickCount64());
-                    State::Instance().frameTimeMutex.unlock();
-                }
             }
         }
     }
@@ -535,14 +507,9 @@ static HRESULT LocalPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
 
     if (willPresent)
     {
-        // Tick feature to let it know if it's frozen
-        if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
-        {
-            if (auto currentFg = State::Instance().currentFG; currentFg != nullptr)
-                currentFeature->TickFrozenCheck(std::max(currentFg->GetInterpolatedFrameCount(), 1u));
-            else
-                currentFeature->TickFrozenCheck();
-        }
+        // Tick features to let them know if they're frozen
+        auto currentFg = State::Instance().currentFG;
+        UpscalerInstances::TickFrozenCheck(currentFg != nullptr ? currentFg->GetInterpolatedFrameCount() : 1);
 
         // Draw overlay
         MenuOverlayDx::Present(pSwapChain, SyncInterval, Flags, pPresentParameters, pDevice, hWnd, isUWP);
@@ -921,26 +888,6 @@ ULONG STDMETHODCALLTYPE WrappedIDXGISwapChain4::Release()
 
             auto refCount = _owner->Release();
 
-            // Disabled for now, cause issues with some games
-            /*
-            IDXGISwapChain* skSC = nullptr;
-            if (_real->QueryInterface(IID_IUnwrappedDXGISwapChain, (void**) &skSC) == S_OK && skSC != nullptr)
-            {
-                skSC->Release();
-                LOG_DEBUG("Found SK swapchain, skip releasing of main swapchain");
-            }
-            else
-            {
-                // Release real swapchain, otherwise it can cause issues when re-creating swapchain with same handle
-                while (refCount > 0)
-                {
-                    LOG_DEBUG("Waiting for real swapchain to be released, refCount: {}", refCount);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    refCount = _real->Release();
-                }
-            }
-            */
-
             LOG_DEBUG("Owner released, refCount: {}", refCount);
         }
 
@@ -1143,57 +1090,6 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers(UINT BufferCount
 
     LOG_DEBUG("BufferCount: {0}, Width: {1}, Height: {2}, NewFormat: {3}, SwapChainFlags: {4:X}", BufferCount, Width,
               Height, (UINT) NewFormat, SwapChainFlags);
-
-    // Release swapchain backbuffers to prevent errors when resizing
-    /*
-
-    const bool outputRequiresRelease =
-        State::Instance().activeFgOutput == FGOutput::FSRFG || State::Instance().activeFgOutput == FGOutput::XeFG;
-
-    if (outputRequiresRelease && State::Instance().currentFG != nullptr)
-    {
-        IDXGISwapChain* skSC = nullptr;
-        if (_real->QueryInterface(IID_IUnwrappedDXGISwapChain, (void**) &skSC) == S_OK && skSC != nullptr)
-        {
-            skSC->Release();
-            LOG_DEBUG("Found SK swapchain, skip releasing backbuffers of main swapchain");
-        }
-        else
-        {
-            LOG_DEBUG("Releasing backbuffers, count: {}", desc.BufferCount);
-
-            for (UINT i = 0; i < desc.BufferCount; i++)
-            {
-                ID3D12Resource* backBuffer = nullptr;
-                auto bbResult = _real->GetBuffer(i, IID_PPV_ARGS(&backBuffer));
-
-                if (bbResult == S_OK)
-                {
-                    backBuffer->AddRef();
-
-                    auto refCount = backBuffer->Release();
-                    refCount = backBuffer->Release();
-                    LOG_DEBUG("Current backbuffer {}, RefCount {}", i, refCount);
-
-                    while (refCount > 1 && refCount < 4294967200ul)
-                    {
-                        refCount = backBuffer->Release();
-                        LOG_DEBUG("Releasing backbuffer {}, RefCount {}", i, refCount);
-                    }
-
-                    LOG_DEBUG("Backbuffer {}, RefCount {}", i, refCount);
-                }
-                else
-                {
-                    LOG_DEBUG("GetBuffer failed for index {}: {:X}", i, (UINT) bbResult);
-                    break;
-                }
-            }
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    */
 
 #ifdef DXGI_DEBUG_ENABLED
     ReportDXGILiveObjects();
@@ -1541,40 +1437,6 @@ HRESULT STDMETHODCALLTYPE WrappedIDXGISwapChain4::ResizeBuffers1(UINT BufferCoun
                 result = _real3->ResizeBuffers(BufferCount, Width, Height, Format, SwapChainFlags);
             }
         }
-        /*
-        else
-        {
-            LOG_DEBUG("Releasing backbuffers, count: {}", desc.BufferCount);
-
-            for (UINT i = 0; i < desc.BufferCount; i++)
-            {
-                ID3D12Resource* backBuffer = nullptr;
-                auto bbResult = _real->GetBuffer(i, IID_PPV_ARGS(&backBuffer));
-
-                if (bbResult == S_OK)
-                {
-                    backBuffer->AddRef();
-
-                    auto refCount = backBuffer->Release();
-                    refCount = backBuffer->Release();
-                    LOG_DEBUG("Current backbuffer {}, RefCount {}", i, refCount);
-
-                    while (refCount > 1 && refCount < 4294967200ul)
-                    {
-                        refCount = backBuffer->Release();
-                        LOG_DEBUG("Releasing backbuffer {}, RefCount {}", i, refCount);
-                    }
-
-                    LOG_DEBUG("Backbuffer {}, RefCount {}", i, refCount);
-                }
-                else
-                {
-                    LOG_DEBUG("GetBuffer failed for index {}: {:X}", i, (UINT) bbResult);
-                    break;
-                }
-            }
-        }
-        */
 
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }

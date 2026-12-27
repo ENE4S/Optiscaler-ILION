@@ -207,47 +207,6 @@ inline void HookNgxApi(HMODULE nvngx)
     }
 }
 
-inline void UnhookApis()
-{
-    // NvApi hook stays, it is only installed when nvapi gets loaded
-    if (Original_D3D11_GetFeatureRequirements != nullptr || Original_D3D12_GetFeatureRequirements != nullptr)
-    {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
-
-        if (Original_D3D11_GetFeatureRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_D3D11_GetFeatureRequirements, Hooked_Dx11_GetFeatureRequirements);
-
-        if (Original_D3D12_GetFeatureRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_D3D12_GetFeatureRequirements, Hooked_Dx12_GetFeatureRequirements);
-
-        if (Original_Vulkan_GetFeatureRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_Vulkan_GetFeatureRequirements, Hooked_Vulkan_GetFeatureRequirements);
-
-        if (Original_Vulkan_GetFeatureInstanceExtensionRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_Vulkan_GetFeatureInstanceExtensionRequirements,
-                         Hooked_Vulkan_GetFeatureInstanceExtensionRequirements);
-
-        if (Original_Vulkan_GetFeatureDeviceExtensionRequirements != nullptr)
-            DetourDetach(&(PVOID&) Original_Vulkan_GetFeatureDeviceExtensionRequirements,
-                         Hooked_Vulkan_GetFeatureDeviceExtensionRequirements);
-
-        auto detourResult = DetourTransactionCommit();
-        if (detourResult != NO_ERROR)
-        {
-            LOG_ERROR("Failed to unhook NVSDK_NGX_XXXXXX_GetFeatureRequirements: {:X}", detourResult);
-        }
-        else
-        {
-            Original_D3D11_GetFeatureRequirements = nullptr;
-            Original_D3D12_GetFeatureRequirements = nullptr;
-            Original_Vulkan_GetFeatureRequirements = nullptr;
-            Original_Vulkan_GetFeatureInstanceExtensionRequirements = nullptr;
-            Original_Vulkan_GetFeatureDeviceExtensionRequirements = nullptr;
-        }
-    }
-}
-
 #pragma endregion
 
 typedef uint32_t (*PFN_NVSDK_NGX_GetSnippetVersion)(void);
@@ -698,16 +657,24 @@ class NVNGXProxy
         {
             LOG_DEBUG("module.D3D11_Init_ProjectID!");
 
-            nvResult = module.D3D11_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
-                                                   State::Instance().NVNGX_EngineVersion.c_str(),
-                                                   State::Instance().NVNGX_ApplicationDataPath.c_str(), InDevice,
-                                                   State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = Util::RunWithStackHeadroom(
+                [&]
+                {
+                    return module.D3D11_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
+                                                       State::Instance().NVNGX_EngineVersion.c_str(),
+                                                       State::Instance().NVNGX_ApplicationDataPath.c_str(), InDevice,
+                                                       State::Instance().NVNGX_Version, &fcInfo);
+                });
         }
         else if (module.D3D11_Init_Ext != nullptr)
         {
             LOG_DEBUG("module.D3D11_Init_Ext!");
-            nvResult = module.D3D11_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
-                                             InDevice, State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = Util::RunWithStackHeadroom(
+                [&]
+                {
+                    return module.D3D11_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
+                                                 InDevice, State::Instance().NVNGX_Version, &fcInfo);
+                });
         }
 
         LOG_DEBUG("result: {0:X}", (UINT) nvResult);
@@ -725,16 +692,24 @@ class NVNGXProxy
         {
             LOG_INFO("module.D3D12_Init_ProjectID!");
 
-            nvResult = module.D3D12_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
-                                                   State::Instance().NVNGX_EngineVersion.c_str(),
-                                                   State::Instance().NVNGX_ApplicationDataPath.c_str(), InDevice,
-                                                   State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = Util::RunWithStackHeadroom(
+                [&]
+                {
+                    return module.D3D12_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
+                                                       State::Instance().NVNGX_EngineVersion.c_str(),
+                                                       State::Instance().NVNGX_ApplicationDataPath.c_str(), InDevice,
+                                                       State::Instance().NVNGX_Version, &fcInfo);
+                });
         }
         else if (module.D3D12_Init_Ext != nullptr)
         {
             LOG_INFO("module.D3D12_Init_Ext!");
-            nvResult = module.D3D12_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
-                                             InDevice, State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = Util::RunWithStackHeadroom(
+                [&]
+                {
+                    return module.D3D12_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
+                                                 InDevice, State::Instance().NVNGX_Version, &fcInfo);
+                });
         }
 
         LOG_INFO("result: {0:X}", (UINT) nvResult);
@@ -753,24 +728,37 @@ class NVNGXProxy
         if (State::Instance().NVNGX_ProjectId != "" && module.VULKAN_Init_ProjectID_Ext != nullptr)
         {
             LOG_DEBUG("module.VULKAN_Init_ProjectID_Ext!");
-            nvResult = module.VULKAN_Init_ProjectID_Ext(
-                ProjectIdForDlss(), State::Instance().NVNGX_Engine, State::Instance().NVNGX_EngineVersion.c_str(),
-                State::Instance().NVNGX_ApplicationDataPath.c_str(), InInstance, InPD, InDevice, InGIPA, InGDPA,
-                State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = Util::RunWithStackHeadroom(
+                [&]
+                {
+                    return module.VULKAN_Init_ProjectID_Ext(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
+                                                            State::Instance().NVNGX_EngineVersion.c_str(),
+                                                            State::Instance().NVNGX_ApplicationDataPath.c_str(),
+                                                            InInstance, InPD, InDevice, InGIPA, InGDPA,
+                                                            State::Instance().NVNGX_Version, &fcInfo);
+                });
         }
         else if (State::Instance().NVNGX_ProjectId != "" && module.VULKAN_Init_ProjectID != nullptr)
         {
             LOG_DEBUG("module.VULKAN_Init_ProjectID!");
-            nvResult = module.VULKAN_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
-                                                    State::Instance().NVNGX_EngineVersion.c_str(),
-                                                    State::Instance().NVNGX_ApplicationDataPath.c_str(), InInstance,
-                                                    InPD, InDevice, State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = Util::RunWithStackHeadroom(
+                [&]
+                {
+                    return module.VULKAN_Init_ProjectID(ProjectIdForDlss(), State::Instance().NVNGX_Engine,
+                                                        State::Instance().NVNGX_EngineVersion.c_str(),
+                                                        State::Instance().NVNGX_ApplicationDataPath.c_str(), InInstance,
+                                                        InPD, InDevice, State::Instance().NVNGX_Version, &fcInfo);
+                });
         }
         else if (module.VULKAN_Init_Ext != nullptr)
         {
             LOG_DEBUG("module.VULKAN_Init_Ext!");
-            nvResult = module.VULKAN_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
-                                              InInstance, InPD, InDevice, State::Instance().NVNGX_Version, &fcInfo);
+            nvResult = Util::RunWithStackHeadroom(
+                [&]
+                {
+                    return module.VULKAN_Init_Ext(AppIdForDlss(), State::Instance().NVNGX_ApplicationDataPath.c_str(),
+                                                  InInstance, InPD, InDevice, State::Instance().NVNGX_Version, &fcInfo);
+                });
         }
 
         LOG_DEBUG("result: {0:X}", (UINT) nvResult);

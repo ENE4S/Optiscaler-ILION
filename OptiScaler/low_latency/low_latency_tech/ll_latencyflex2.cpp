@@ -37,6 +37,15 @@ void LatencyFlex2::deinit()
         lfx2->set_sleep_mode(false, 0);
         Lfx2Device::set_active(nullptr);
 
+        // The caller holds the lock every marker needs to change the output. Waiting for the GPU here hung the game:
+        // its work waited for frame generation's thread, and that one for the lock
+        if (lfx2->is_native_vulkan())
+        {
+            Lfx2Device::retire(std::move(lfx2));
+            LOG_INFO("LatencyFleX 2 deinitialized");
+            return;
+        }
+
         // Its hooks may still hold it, it goes before the game's device does
         while (lfx2.use_count() > 1)
             std::this_thread::yield();

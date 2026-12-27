@@ -19,6 +19,7 @@ class Nvngx_DllProxy : public IFGNvngx
     int reportedAvailable = 1;
     feature_version antighostingVersion {};
     int reportedInterpolationTime = 0;
+    int reportedCaptureList = 0;
 
     virtual void LoadLibraries() = 0;
 
@@ -73,7 +74,8 @@ class Nvngx_DllProxy : public IFGNvngx
         return complete;
     }
 
-    // Fills reportedMaxFakeFrames, reportedAvailable, antighostingVersion and reportedInterpolationTime from
+    // Fills reportedMaxFakeFrames, reportedAvailable, antighostingVersion, reportedInterpolationTime and
+    // reportedCaptureList from
     // PopulateParameters, D3D12's or else Vulkan's
     void QueryReportedParameters();
 
@@ -99,6 +101,7 @@ class Nvngx_DllProxy : public IFGNvngx
     feature_version extraVersion() override { return antighostingVersion; }
     bool supportsDispatchFlags() override { return antighostingVersion.major != 0 || antighostingVersion.minor != 0; }
     bool supportsInterpolationTime() override { return reportedInterpolationTime != 0; }
+    bool supportsCaptureList() override { return reportedCaptureList != 0; }
 
     // D3D12
     NVSDK_NGX_Result D3D12_Init(unsigned long long InApplicationId, const wchar_t* InApplicationDataPath,

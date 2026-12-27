@@ -515,6 +515,7 @@ static void DrawGpuTuning()
         ImGui::TextColored(Tone(color), "%s", name);
         ImGui::PopFont();
     };
+    const ImVec4 chosen = pal::Orange; // of what is open or picked: Button only fills with orange the key that matters in white
     const auto button = [&](const char* id, const char* label, bool selected, const ImVec4& color)
     {
         const bool pressed = Button(id, label, ImVec2(ImGui::GetContentRegionAvail().x / S, 40), selected, color, 16);
@@ -549,10 +550,10 @@ static void DrawGpuTuning()
     if (ImGui::BeginTable("##GpuPages", 2, Grid))
     {
         ImGui::TableNextColumn();
-        if (button("##GpuFanPage", Lx("FANS", "VENTILADORES", "VENTOINHAS", "\320\222\320\225\320\235\320\242\320\230\320\233\320\257\320\242\320\236\320\240\320\253"), page == 0, pal::Orange))
+        if (button("##GpuFanPage", Lx("FANS", "VENTILADORES", "VENTOINHAS", "\320\222\320\225\320\235\320\242\320\230\320\233\320\257\320\242\320\236\320\240\320\253"), page == 0, chosen))
             page = 0;
         ImGui::TableNextColumn();
-        if (button("##GpuUndervoltPage", Lx("UNDERVOLT", "UNDERVOLT", "UNDERVOLT", "\320\220\320\235\320\224\320\225\320\240\320\222\320\236\320\233\320\254\320\242"), page == 1, pal::Orange))
+        if (button("##GpuUndervoltPage", Lx("UNDERVOLT", "UNDERVOLT", "UNDERVOLT", "\320\220\320\235\320\224\320\225\320\240\320\222\320\236\320\233\320\254\320\242"), page == 1, chosen))
             page = 1;
         ImGui::EndTable();
     }
@@ -687,7 +688,7 @@ static void DrawGpuTuning()
             ImGui::SetItemTooltip(Lx("Restores only the last curve from this session. ADLX offers no separate switch to automatic fan control.", "Restaura solo la \303\272ltima curva de esta sesi\303\263n. ADLX no ofrece un cambio independiente a modo autom\303\241tico.", "Restaura apenas a \303\272ltima curva desta sess\303\243o. O ADLX n\303\243o oferece uma op\303\247\303\243o separada para o controle autom\303\241tico.", "\320\222\320\276\321\201\321\201\321\202\320\260\320\275\320\260\320\262\320\273\320\270\320\262\320\260\320\265\321\202 \321\202\320\276\320\273\321\214\320\272\320\276 \320\277\320\276\321\201\320\273\320\265\320\264\320\275\321\216\321\216 \320\272\321\200\320\270\320\262\321\203\321\216 \321\215\321\202\320\276\320\263\320\276 \321\201\320\265\320\260\320\275\321\201\320\260. \320\222 ADLX \320\275\320\265\321\202 \320\276\321\202\320\264\320\265\320\273\321\214\320\275\320\276\320\263\320\276 \320\277\320\265\321\200\320\265\320\272\320\273\321\216\321\207\320\260\321\202\320\265\320\273\321\217 \320\260\320\262\321\202\320\276\320\274\320\260\321\202\320\270\321\207\320\265\321\201\320\272\320\276\320\263\320\276 \321\203\320\277\321\200\320\260\320\262\320\273\320\265\320\275\320\270\321\217 \320\262\320\265\320\275\321\202\320\270\320\273\321\217\321\202\320\276\321\200\320\260\320\274\320\270."));
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(!curveAvailable || !state.fanEditable || state.autoTuning);
-            if (button("##GpuCustomFan", Lx("CUSTOM", "PERSONALIZADO", "PERSONALIZADO", "\320\222\320\240\320\243\320\247\320\235\320\243\320\256"), customFan, pal::Orange))
+            if (button("##GpuCustomFan", Lx("CUSTOM", "PERSONALIZADO", "PERSONALIZADO", "\320\222\320\240\320\243\320\247\320\235\320\243\320\256"), customFan, chosen))
                 customFan = true;
             ImGui::EndDisabled();
             ImGui::TableNextColumn();

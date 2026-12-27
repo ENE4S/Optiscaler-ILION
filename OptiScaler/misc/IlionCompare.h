@@ -260,7 +260,7 @@ class IlionCompare
             test.model = text("model");
             test.quality = text("quality");
             test.fgSeen = text("fg_seen") == "1";
-            test.fgMultiplier = (int) number("fg_multiplier").value;
+            test.fgMultiplier = (int) (number("fg_multiplier").value + 0.5);
             test.requestedSeconds = (int) number("requested_s").value;
             test.stoppedEarly = text("stopped_early") == "1";
 

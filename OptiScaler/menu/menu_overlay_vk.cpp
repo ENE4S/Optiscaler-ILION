@@ -313,12 +313,12 @@ static void CreateVulkanObjects(VkDevice device, VkPhysicalDevice pd, VkInstance
     {
         VkDescriptorPoolSize sampler_pool_size = {};
         sampler_pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sampler_pool_size.descriptorCount = 8; // required by ImGui 1.92
+        sampler_pool_size.descriptorCount = 256; // font atlases, a style change keeps the old ones a few frames, and images
 
         VkDescriptorPoolCreateInfo desc_pool_info = {};
         desc_pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         desc_pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-        desc_pool_info.maxSets = 8;
+        desc_pool_info.maxSets = 256;
         desc_pool_info.poolSizeCount = 1;
         desc_pool_info.pPoolSizes = &sampler_pool_size;
 
@@ -593,7 +593,10 @@ void MenuOverlayVk::DestroyVulkanObjects(bool shutdown, VkDevice device, VkSwapc
     if (ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().BackendRendererUserData != nullptr &&
         ImGui::GetIO().BackendRendererName != nullptr &&
         strcmp(ImGui::GetIO().BackendRendererName, "imgui_impl_vulkan") == 0)
+    {
+        MenuCommon::DropDrawn();
         ImGui_ImplVulkan_Shutdown(false);
+    }
 
     if (_vkRenderPass != VK_NULL_HANDLE)
     {
@@ -754,7 +757,8 @@ bool MenuOverlayVk::QueuePresent(VkQueue queue, VkPresentInfoKHR* pPresentInfo)
 
         if (MenuOverlayBase::RenderMenu())
         {
-            ImGui::Render();
+            if (!MenuCommon::DrawnReused())
+                ImGui::Render();
 
             uint32_t idx = pPresentInfo->pImageIndices[0];
             ImGui_ImplVulkanH_Frame* fd = &_ImVulkan_Frames[idx];

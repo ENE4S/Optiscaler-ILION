@@ -24,6 +24,10 @@
 #include <magic_enum.hpp>
 #include "detours/detours.h"
 #include <shaders/reproject/mouseInputs/InputCollection.h>
+#include <hooks/Reflex_Hooks.h>
+#include <framegen/overlap/FGOverlap.h>
+#include <framegen/overlap/FGOverlapPacer.h>
+#include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 
 #include <intrin.h>
 #include <psapi.h>
@@ -371,12 +375,6 @@ sl::Result StreamlineHooks::hkslInit(const sl::Preferences& pref, uint64_t sdkVe
         return o_slInit(localPref, sdkVersion);
     }
 
-    // bool hookSetTag =
-    //     (State::Instance().activeFgInput == FGInput::NvngxFG || State::Instance().activeFgInput == FGInput::DLSSG);
-
-    // if (hookSetTag)
-    //     localPref->flags &= ~(sl::PreferenceFlags::eAllowOTA | sl::PreferenceFlags::eLoadDownloadedPlugins);
-
     // To prevent mixed up OTA situations
     if (Config::Instance()->DisableOTA.value_or_default())
     {
@@ -563,6 +561,17 @@ static const sl::ResourceTag* WithoutBackbufferTag(const sl::ResourceTag* tags, 
     return kept.data();
 }
 
+// The FG overlap copies the game's images for the evaluates of the game's own Streamline and has to know their states.
+// OptiScaler's Streamline gets its tags from DLSSG_Dx12, which reports them itself
+static void ReportTags(const sl::ResourceTag* tags, uint32_t numTags)
+{
+    if (State::Instance().activeFgInput != FGInput::NvngxFG)
+        return;
+
+    for (uint32_t i = 0; i < numTags; i++)
+        FGOverlapStreamlineHost_Dx12::ReportTag(tags[i]);
+}
+
 sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const sl::ResourceTag* tags,
                                        uint32_t numTags, sl::CommandBuffer* cmdBuffer)
 {
@@ -657,6 +666,8 @@ sl::Result StreamlineHooks::hkslSetTag(const sl::ViewportHandle& viewport, const
     if (numTags == 0)
         return sl::Result::eOk;
 
+    ReportTags(tags, numTags);
+
     auto result = o_slSetTag(viewport, tags, numTags, cmdBuffer);
     return result;
 }
@@ -747,6 +758,8 @@ sl::Result StreamlineHooks::hkslSetTagForFrame(const sl::FrameToken& frame, cons
 
     if (numResources == 0)
         return sl::Result::eOk;
+
+    ReportTags(resources, numResources);
 
     auto result = o_slSetTagForFrame(frame, viewport, resources, numResources, cmdBuffer);
     return result;
@@ -1782,6 +1795,7 @@ sl::Result StreamlineHooks::hkslDLSSGGetState(const sl::ViewportHandle& viewport
 
     sl::Result result {};
     bool streamlineDMFG = false;
+    void* inputsFence = nullptr;
 
     const auto originalStructVersion = state.structVersion;
     if (originalStructVersion < 4)
@@ -1811,16 +1825,21 @@ sl::Result StreamlineHooks::hkslDLSSGGetState(const sl::ViewportHandle& viewport
 
         streamlineDMFG = newState.bIsDynamicMFGSupported == sl::eTrue;
         State::Instance().dlssgFramesActuallyPresented = newState.numFramesActuallyPresented;
+        inputsFence = newState.inputsProcessingCompletionFence;
     }
     else
     {
         result = o_slDLSSGGetState(viewport, state, options);
         streamlineDMFG = state.bIsDynamicMFGSupported == sl::eTrue;
         State::Instance().dlssgFramesActuallyPresented = state.numFramesActuallyPresented;
+        inputsFence = state.inputsProcessingCompletionFence;
     }
 
     if (result == sl::Result::eOk)
         State::Instance().dlssgFramesPresentedTick = GetTickCount64();
+    // The FG overlap logs whether this is the fence its queue hooks saw the game's queue wait on
+    if (result == sl::Result::eOk)
+        FGOverlapStreamlineHost_Dx12::ReportInputsFence(inputsFence);
 
     if (!streamlineDMFG)
     {
@@ -1920,9 +1939,6 @@ sl::Result StreamlineHooks::hkslReflexSetOptions(const sl::ReflexOptions& option
     if (o_slReflexSetOptions == nullptr)
         return sl::Result::eErrorFeatureMissing;
 
-    reflexGamesLastMode = options.mode;
-    reflexGamesLastOptions = options;
-
     sl::ReflexOptions newOptions = options;
 
     if (Config::Instance()->FN_ForceReflex == ForceReflex::ForceEnable)
@@ -1939,12 +1955,6 @@ sl::Result StreamlineHooks::hkslReflexSleep(const sl::FrameToken& frame)
 {
     if (o_slReflexSleep == nullptr)
         return sl::Result::eErrorFeatureMissing;
-
-    // if (State::Instance().activeFgOutput == FGOutput::DLSSG && StreamlineProxy::IsD3D12Inited() &&
-    //     Config::Instance()->FGDLSSGUseGamesReflexMarkers.value_or_default())
-    //{
-    //     return StreamlineProxy::ReflexSleep()(frame);
-    // }
 
     return o_slReflexSleep(frame);
 }
@@ -2075,8 +2085,6 @@ bool StreamlineHooks::hkreflex_slSetConstants_sl1(const void* data, uint32_t fra
     static sl1::ReflexConstants constants {};
     constants = *(const sl1::ReflexConstants*) data;
 
-    reflexGamesLastMode = (sl::ReflexMode) constants.mode;
-
     LOG_DEBUG("mode: {}, frameIndex: {}, id: {}", (uint32_t) constants.mode, frameIndex, id);
 
     if (Config::Instance()->FN_ForceReflex == ForceReflex::ForceEnable)
@@ -2119,15 +2127,46 @@ void* StreamlineHooks::hkreflex_slGetPluginFunction(PFN_slGetPluginFunction orig
     }
 
     // TODO: Hopefully a game doesn't call both, maybe separate
+    // DLSSG via Nvngx: the FG overlap's pacing waits at the game's present end marker (PaceGamePresent). Only with
+    // the overlap on when the game loads Streamline, it changes nothing otherwise.
     if (strcmp(functionName, "slReflexSetMarker") == 0 &&
         (State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers ||
-         State::Instance().activeFgInput == FGInput::DLSSG))
+         State::Instance().activeFgInput == FGInput::DLSSG ||
+         (State::Instance().activeFgInput == FGInput::NvngxFG && FGOverlap::Mode() != FGOverlapMode::Off)))
     {
         o_slPCLSetMarker = (decltype(&slPCLSetMarker)) original(functionName);
         return &hkslPCLSetMarker;
     }
 
     return original(functionName);
+}
+
+// FG Input DLSSG via Nvngx: the FG overlap's pacing for the game's own Streamline. Not in OptiScaler's wrapped
+// swapchain: Streamline presents the real and generated frames from its own present thread, a wait there would hold
+// back the generated frames' presents and not the game. The game's present end marker comes once per frame, on the
+// thread that called Present, after Streamline queued the frame's wait for the FG set on the game's queue (the wait
+// the overlap moves to its release) and before the game's sleep and input sampling for the next frame. After the
+// marker went to Streamline: Reflex sees the wait like a sleep, outside the present.
+static void PaceGamePresent(sl::PCLMarker marker, const sl::FrameToken& frame)
+{
+    static std::atomic_uint32_t lastFrame = 0;
+
+    auto& state = State::Instance();
+
+    // OptiScaler's own Streamline and the flip meter pace in their own present path
+    if (marker != sl::PCLMarker::ePresentEnd || state.activeFgInput != FGInput::NvngxFG ||
+        state.activeFgOutput == FGOutput::DLSSG || state.activeFgOutput == FGOutput::FlipMeter ||
+        ReflexHooks::optiScalerCall)
+    {
+        return;
+    }
+
+    // Some games send a marker twice
+    const uint32_t frameId = frame;
+    if (lastFrame.exchange(frameId) == frameId)
+        return;
+
+    FGOverlapPacer::OnPresent();
 }
 
 sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::FrameToken& frame)
@@ -2146,11 +2185,14 @@ sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::Fra
         return o_slPCLSetMarker(marker, frame);
     }
 
-    // if (State::Instance().activeFgOutput == FGOutput::DLSSG && StreamlineProxy::IsD3D12Inited() &&
-    //     Config::Instance()->FGDLSSGUseGamesReflexMarkers.value_or_default())
-    //{
-    //     return StreamlineProxy::PCLSetMarker()(marker, frame);
-    // }
+    // DLSSG via Nvngx hooks this only for the FG overlap's pacing, the rest is for the DLSSG input and game quirks
+    if (State::Instance().activeFgInput == FGInput::NvngxFG &&
+        !(State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers))
+    {
+        auto result = o_slPCLSetMarker(marker, frame);
+        PaceGamePresent(marker, frame);
+        return result;
+    }
 
     // HACK for broken games
     if (State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers)
@@ -2212,7 +2254,9 @@ sl::Result StreamlineHooks::hkslPCLSetMarker(sl::PCLMarker marker, const sl::Fra
         }
     }
 
-    return o_slPCLSetMarker(marker, frame);
+    auto result = o_slPCLSetMarker(marker, frame);
+    PaceGamePresent(marker, frame);
+    return result;
 }
 
 bool StreamlineHooks::hkpcl_slOnPluginLoad(sl::param::IParameters* params, const char* loaderJSON,
@@ -2241,9 +2285,12 @@ void* StreamlineHooks::hkpcl_slGetPluginFunction(PFN_slGetPluginFunction origina
 {
     // LOG_DEBUG("{}", functionName);
 
+    // DLSSG via Nvngx: the FG overlap's pacing waits at the game's present end marker (PaceGamePresent). Only with
+    // the overlap on when the game loads Streamline, it changes nothing otherwise.
     if (strcmp(functionName, "slPCLSetMarker") == 0 &&
         (State::Instance().gameQuirks & GameQuirk::FixSlSimulationMarkers ||
-         State::Instance().activeFgInput == FGInput::DLSSG))
+         State::Instance().activeFgInput == FGInput::DLSSG ||
+         (State::Instance().activeFgInput == FGInput::NvngxFG && FGOverlap::Mode() != FGOverlapMode::Off)))
     {
         o_slPCLSetMarker = (decltype(&slPCLSetMarker)) original(functionName);
         return &hkslPCLSetMarker;
@@ -2348,33 +2395,6 @@ void* StreamlineHooks::hkcommon_slGetPluginFunction(PFN_slGetPluginFunction orig
     }
 
     return original(functionName);
-}
-
-void StreamlineHooks::updateForceReflex()
-{
-    // Not needed for Streamline v1 as slSetConstants is sent every frame
-    if (o_slReflexSetOptions)
-    {
-        // Game's chain can point to its stack
-        sl::ReflexOptions options = reflexGamesLastOptions;
-        options.next = nullptr;
-
-        auto forceReflex = Config::Instance()->FN_ForceReflex.value_or_default();
-
-        if (forceReflex == ForceReflex::ForceEnable)
-            options.mode = sl::ReflexMode::eLowLatencyWithBoost;
-        else if (forceReflex == ForceReflex::ForceDisable)
-            options.mode = sl::ReflexMode::eOff;
-        else if (forceReflex == ForceReflex::InGame)
-            options.mode = reflexGamesLastMode;
-
-        auto result = o_slReflexSetOptions(options);
-        if (result != sl::Result::eOk)
-        {
-            LOG_WARN("Failed to update Reflex mode with error code: {} ({:X})", magic_enum::enum_name(result),
-                     (UINT) result);
-        }
-    }
 }
 
 void StreamlineHooks::requestDlssgOptionsUpdate(const char* reason)
@@ -2962,30 +2982,14 @@ void StreamlineHooks::clearPluginPointersInRange(uintptr_t base, size_t size)
 }
 
 // Caller holds pluginMutex(plugin)
-void StreamlineHooks::releaseSlot(SlPlugin plugin, size_t index, bool detach)
+void StreamlineHooks::releaseSlot(SlPlugin plugin, size_t index)
 {
     auto& slot = pluginSlots[(size_t) plugin][index];
 
     if (slot.module == nullptr)
         return;
 
-    const bool alive = isSlotAlive(slot);
-
-    if (detach && alive)
-    {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
-        DetourDetach(&(PVOID&) slot.original, (PVOID) slotDetour(plugin, index));
-
-        if (auto r = DetourTransactionCommit(); r != NO_ERROR)
-        {
-            LOG_ERROR("Failed to unhook {} ({:X}): {:X}", pluginName(plugin), (size_t) slot.module, r);
-            return;
-        }
-
-        LOG_DEBUG("Unhooked {} at {:X}", pluginName(plugin), (size_t) slot.module);
-    }
-    else if (!alive)
+    if (!isSlotAlive(slot))
     {
         // Never touch the memory, it's gone or belongs to another image now
         LOG_DEBUG("{} at {:X} is no longer loaded, releasing its hook slot", pluginName(plugin), (size_t) slot.module);
@@ -3028,7 +3032,7 @@ void StreamlineHooks::releaseDeadSlots(SlPlugin plugin)
         const auto& slot = pluginSlots[(size_t) plugin][i];
 
         if (slot.module != nullptr && !isSlotAlive(slot))
-            releaseSlot(plugin, i, false);
+            releaseSlot(plugin, i);
     }
 }
 
@@ -3123,13 +3127,6 @@ void StreamlineHooks::hookPlugin(SlPlugin plugin, HMODULE module)
     LOG_TRACE("Hooked {} at {:X} (slot {}): {}", name, (size_t) module, index, wstring_to_string(slot.path));
 }
 
-// Caller holds pluginMutex(plugin)
-void StreamlineHooks::unhookPlugin(SlPlugin plugin)
-{
-    for (size_t i = 0; i < kMaxPluginInstances; i++)
-        releaseSlot(plugin, i, true);
-}
-
 bool StreamlineHooks::isPluginHooked(SlPlugin plugin)
 {
     for (const auto& slot : pluginSlots[(size_t) plugin])
@@ -3183,12 +3180,6 @@ void StreamlineHooks::onModuleFreed(PVOID module)
 
 // SL DLSS
 
-void StreamlineHooks::unhookDlss()
-{
-    LOG_FUNC();
-    unhookPlugin(SlPlugin::Dlss);
-}
-
 void StreamlineHooks::hookDlss(HMODULE slDlss)
 {
     LOG_FUNC();
@@ -3196,12 +3187,6 @@ void StreamlineHooks::hookDlss(HMODULE slDlss)
 }
 
 // SL DLSSD
-
-void StreamlineHooks::unhookDlssd()
-{
-    LOG_FUNC();
-    unhookPlugin(SlPlugin::Dlssd);
-}
 
 void StreamlineHooks::hookDlssd(HMODULE slDlssd)
 {
@@ -3211,12 +3196,6 @@ void StreamlineHooks::hookDlssd(HMODULE slDlssd)
 
 // SL DLSSG
 
-void StreamlineHooks::unhookDlssg()
-{
-    LOG_FUNC();
-    unhookPlugin(SlPlugin::Dlssg);
-}
-
 void StreamlineHooks::hookDlssg(HMODULE slDlssg)
 {
     LOG_FUNC();
@@ -3224,12 +3203,6 @@ void StreamlineHooks::hookDlssg(HMODULE slDlssg)
 }
 
 // Local SL DLSSG
-
-void StreamlineHooks::unhookLocalDlssg()
-{
-    LOG_FUNC();
-    unhookPlugin(SlPlugin::LocalDlssg);
-}
 
 void StreamlineHooks::hookLocalDlssg(HMODULE slDlssg)
 {
@@ -3239,12 +3212,6 @@ void StreamlineHooks::hookLocalDlssg(HMODULE slDlssg)
 
 // SL REFLEX
 
-void StreamlineHooks::unhookReflex()
-{
-    LOG_FUNC();
-    unhookPlugin(SlPlugin::Reflex);
-}
-
 void StreamlineHooks::hookReflex(HMODULE slReflex)
 {
     LOG_FUNC();
@@ -3253,12 +3220,6 @@ void StreamlineHooks::hookReflex(HMODULE slReflex)
 
 // SL PCL
 
-void StreamlineHooks::unhookPcl()
-{
-    LOG_FUNC();
-    unhookPlugin(SlPlugin::Pcl);
-}
-
 void StreamlineHooks::hookPcl(HMODULE slPcl)
 {
     LOG_FUNC();
@@ -3266,15 +3227,6 @@ void StreamlineHooks::hookPcl(HMODULE slPcl)
 }
 
 // SL COMMON
-
-void StreamlineHooks::unhookCommon()
-{
-    LOG_FUNC();
-    unhookPlugin(SlPlugin::Common);
-
-    systemCaps = nullptr;
-    systemCapsSl15 = nullptr;
-}
 
 void StreamlineHooks::hookCommon(HMODULE slCommon)
 {

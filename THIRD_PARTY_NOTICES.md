@@ -43,8 +43,9 @@ of them carry (AMD FidelityFX, Intel XeSS, NVAPI), are downloaded from their own
 | `external/latencyflex` | LatencyFleX header | Apache-2.0 (Tatsuyuki Ishi), `LICENSE` in the folder |
 | `external/nlohmann` | JSON for Modern C++ | MIT (Niels Lohmann) |
 | `external/freetype` | FreeType 2.13.3 headers | FreeType Licence (FTL) or GPLv2, at the choice of the user; `LICENSE.TXT`, `docs/FTL.TXT` and `docs/GPLv2.TXT` in the folder |
-| `OptiScaler/menu/font` | Hack typeface by Source Foundry, <https://github.com/source-foundry/Hack>, as a font file and as data in two headers | MIT for the work of the Hack project and Bitstream Vera Licence for Bitstream Vera Sans Mono, on which it is based; `LICENSE.md` in the folder |
+| `OptiScaler/menu/font` | Hack typeface by Source Foundry, <https://github.com/source-foundry/Hack>, as a font file and as data in a header | MIT for the work of the Hack project and Bitstream Vera Licence for Bitstream Vera Sans Mono, on which it is based; `LICENSE.md` in the folder |
 | `OptiScaler/menu/font` (ILION) | Russo One by Jovanny Lemonad and Share Tech Mono by Carrois Type Design, from Google Fonts <https://github.com/google/fonts>, as data in `RussoOne_Compressed.h` and `ShareTechMono_Compressed.h`, embedded unchanged | SIL Open Font License 1.1, Reserved Font Names "Russo" and "Share"; `OFL-RussoOne.txt` and `OFL-ShareTechMono.txt` in the folder |
+| `OptiScaler/include/imgui/imgui_modern_font.h` | Bitmap font of OptiScaler's "Modern" menu theme, converted by OptiScaler from `sserife.fon` of the Wine project, <https://www.winehq.org>, with some characters redrawn | LGPL-2.1-or-later (the Wine project authors), notice in the file |
 | `OptiScaler/include/flag-set-cpp` | flag-set-cpp by Mart Somermaa, <https://github.com/mrts/flag-set-cpp> | MIT, `LICENCE` in the folder |
 | `OptiScaler/include/sha1` | SHA-1 by Steve Reid and others | Public domain, as the file states |
 | `OptiScaler/include/spdlog_sink` | Log sink by OptiScaler, adapted from spdlog | MIT (Gabi Melman); the `LICENSE` of spdlog is in the folder |

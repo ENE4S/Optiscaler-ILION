@@ -5,7 +5,10 @@
 
 #include <cstring>
 #include <initializer_list>
+#include <algorithm>
 #include <string>
+#include <map>
+#include <vector>
 
 // Industrial look of ILION: the palette, the style built from it and the two controls that are drawn by hand.
 // Only what things look like lives here. The controls take and return exactly what the ImGui ones they stand in
@@ -33,6 +36,8 @@ inline bool TerminalLike() { return skin == Skin::Terminal || skin == Skin::Crt;
 // dll (Share Tech Mono for text, Russo One for names), Consolas merged in for the signs they lack. Null: the menu's.
 inline ImFont* terminalFont = nullptr;
 inline ImFont* modernFont = nullptr;
+inline ImFont* segoeFont = nullptr;     // ILION designs: the blue design's text and figures
+inline ImFont* segoeBoldFont = nullptr;
 inline ImFont* crtFont = nullptr;
 inline ImFont* crtTitleFont = nullptr;
 
@@ -120,8 +125,17 @@ enum class Role
     Active, // the name of a technology that is running (upscaler in use, FG and its multiplier)
 };
 
+inline bool shell = false;
+inline std::string drawnPage; // the page of the menu that is open, for the log
+inline bool shellLight = false; // the ground is light: the colours of the figures go dark
+
 inline ImVec4 Themed(const ImVec4& original, Role role)
 {
+    if (shell && shellLight) // the white style: the same meanings, dark enough to be read on it
+        return role == Role::Good   ? ImVec4(0.118f, 0.478f, 0.118f, 1.0f)
+               : role == Role::Warn ? ImVec4(0.525f, 0.369f, 0.000f, 1.0f)
+               : role == Role::Bad  ? ImVec4(0.702f, 0.125f, 0.102f, 1.0f)
+                                    : ImVec4(0.659f, 0.263f, 0.000f, 1.0f);
     if (!industrial || skin == Skin::Industrial)
         return original;
 
@@ -211,7 +225,41 @@ inline ImVec4 Shade(const ImVec4& color, float factor)
 
 // ILION dev.58: the controls of the menu drawn with the components of the new interface (menu/ilion_shell.inl), set
 // only while it draws. Each control keeps its own behaviour, only its look changes.
-inline bool shell = false;
+
+// ILION designs: 0 the interface as published, 1 green (tiles), 2 blue (settings). Flat parts without halos nor
+// relief; only the drawing changes. shellRound is the radius of its controls and shellCardRound of its cards, in pixels
+inline int shellDesign = 0;
+inline float shellRound = 8.0f, shellCardRound = 12.0f;
+inline bool Design() { return shell && shellDesign != 0; }
+inline float letter = 1.0f; // how much bigger the small letters are: only Clean Olive in full has them bigger
+inline bool White() { return shell && shellDesign == 3; } // white and orange: square, light, with thin lines
+inline ImVec4 OnAccent { 0.05f, 0.08f, 0.09f, 1.f }; // text over a part filled with the accent
+
+// Width all the keys of a row take in the new designs: the one of the longest name
+inline float rowKeyWidth = 0.0f;
+inline float rowKeyExact = 0.0f; // a width shared out among the keys of a row, which then fill it
+struct EqualKeys
+{
+    float before = rowKeyWidth;
+    EqualKeys(const char* const* names, int count)
+    {
+        rowKeyWidth = 0.0f;
+        for (int i = 0; i < count; i++)
+            rowKeyWidth = ImMax(rowKeyWidth, ImGui::CalcTextSize(names[i], nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+    }
+    ~EqualKeys() { rowKeyWidth = before; }
+};
+
+// Keys of one size: the width of a key goes up in even steps, so the keys of a row come out equal
+inline float KeyWidth(float natural)
+{
+    if (!Design())
+        return natural;
+    if (rowKeyExact > 0.0f)
+        return rowKeyExact;
+    const float step = ImFloor(ImGui::GetFontSize() * 3.0f);
+    return ImMax(step * 2.0f, ImCeil(ImMax(natural, rowKeyWidth) / step) * step);
+}
 
 namespace ShellPal
 {
@@ -232,13 +280,28 @@ inline ImVec4 Red { 1.00f, 0.26f, 0.20f, 1.f };
 // ILION: colours of information values, the same in every theme (all dark): they mark a reading, never a state (the
 // state keeps green / yellow / orange / red). Electric blue: multipliers (2X, 3X...), as in the FPS band below. Cyan:
 // the final (output) resolution, apart from the internal one
-inline const ImVec4 InfoBlue { 0.25f, 0.70f, 1.00f, 1.f };
-inline const ImVec4 InfoCyan { 0.30f, 0.88f, 0.95f, 1.f };
+inline ImVec4 InfoBlue { 0.25f, 0.70f, 1.00f, 1.f };
+inline ImVec4 InfoCyan { 0.30f, 0.88f, 0.95f, 1.f };
 
 // ILION: the band colour of a frame rate, as Home's FPS figure has always used it: under 60 red, 90 plain text, 111
 // electric blue, 145 green, 200 yellow, else orange. One criterion for every place that colours an FPS figure
+// The same scale of colours over a light ground: green, gold, orange and red that are read on it
+inline ImVec4 LightGood { 0.13f, 0.42f, 0.09f, 1.f };
+inline ImVec4 LightFair { 0.50f, 0.35f, 0.00f, 1.f };
+inline ImVec4 LightHigh { 0.68f, 0.26f, 0.00f, 1.f };
+inline ImVec4 LightBad { 0.72f, 0.11f, 0.09f, 1.f };
 inline ImVec4 FpsBand(double fps)
 {
+    if (shellLight)
+        return fps < 60 ? LightBad : fps < 90 ? ShellPal::Text : fps < 111 ? InfoBlue : fps < 145 ? LightGood : fps < 200 ? LightFair : LightHigh;
+    // The new designs have an accent of their own: the bands keep the colours of always, whatever the accent is
+    if (shellDesign != 0)
+        return fps < 60    ? ImVec4(1.00f, 0.26f, 0.20f, 1.f)
+               : fps < 90  ? ImVec4(0.93f, 0.95f, 0.92f, 1.f)
+               : fps < 111 ? InfoBlue
+               : fps < 145 ? ImVec4(0.69f, 1.00f, 0.10f, 1.f)
+               : fps < 200 ? ImVec4(1.00f, 0.84f, 0.10f, 1.f)
+                           : ImVec4(1.00f, 0.48f, 0.10f, 1.f);
     return fps < 60    ? ShellPal::Red
            : fps < 90  ? ShellPal::Text
            : fps < 111 ? InfoBlue
@@ -247,12 +310,54 @@ inline ImVec4 FpsBand(double fps)
                        : ShellPal::Orange;
 }
 
+// ILION designs: pilots of their own colours whatever the accent is, what stands out in the information panel, and
+// one scale for the figures that can be good or bad (green, yellow, orange, red). Load and power of the GPU are neither
+inline ImVec4 PilotOn { 0.22f, 1.00f, 0.08f, 1.f };
+inline ImVec4 PilotOff { 1.00f, 0.25f, 0.22f, 1.f };
+inline ImVec4 InfoLime { 0.69f, 1.00f, 0.10f, 1.f };   // ILION's name
+inline ImVec4 InfoGold { 1.00f, 0.76f, 0.22f, 1.f };   // the game being played
+inline ImVec4 InfoAmber { 1.00f, 0.60f, 0.20f, 1.f };  // the resolution it is upscaled from
+inline ImVec4 Level(double value, double good, double fair, double high)
+{
+    if (shellLight)
+        return value < good ? LightGood : value < fair ? LightFair : value < high ? LightHigh : LightBad;
+    return value < good   ? ImVec4(0.45f, 0.95f, 0.35f, 1.f)
+           : value < fair ? ImVec4(1.00f, 0.84f, 0.10f, 1.f)
+           : value < high ? ImVec4(1.00f, 0.55f, 0.15f, 1.f)
+                          : ImVec4(1.00f, 0.30f, 0.25f, 1.f);
+}
+inline ImVec4 TempLevel(double c) { return Level(c, 65.0, 80.0, 90.0); }
+inline ImVec4 HotspotLevel(double c) { return Level(c, 80.0, 95.0, 105.0); }
+inline ImVec4 LoadLevel(double percent) { return Level(percent, 60.0, 80.0, 95.0); }
+inline ImVec4 LatencyLevel(double ms) { return Level(ms, 25.0, 40.0, 60.0); }
+inline ImVec4 UpscalerLevel(double ms) { return Level(ms, 3.0, 6.0, 10.0); }
+// The colour of a frame generation multiplier: blue, amber, orange, red and a neon pink for 6X
+inline ImVec4 MultiplierTone(int times)
+{
+    if (shellLight)
+        return times <= 2 ? InfoBlue : times == 3 ? LightFair : times == 4 ? LightHigh : times == 5 ? LightBad : ImVec4(0.66f, 0.05f, 0.50f, 1.f);
+    return times <= 2   ? InfoBlue
+           : times == 3 ? ImVec4(1.00f, 0.76f, 0.10f, 1.f)
+           : times == 4 ? ImVec4(1.00f, 0.45f, 0.12f, 1.f)
+           : times == 5 ? ImVec4(1.00f, 0.18f, 0.18f, 1.f)
+                        : ImVec4(1.00f, 0.16f, 0.82f, 1.f);
+}
+inline ImVec4 VramLevel(double gb) // as ILION has always told it: 8, 12 and 16 GB
+{
+    if (shellLight)
+        return gb < 8.0 ? ShellPal::Text : gb <= 12.0 ? LightFair : gb <= 16.0 ? InfoBlue : LightBad;
+    return gb < 8.0 ? ShellPal::Text : gb <= 12.0 ? ImVec4(1.00f, 0.84f, 0.10f, 1.f) : gb <= 16.0 ? InfoBlue : ImVec4(1.00f, 0.30f, 0.25f, 1.f);
+}
+
 // ILION dev.70: the theme of the new interface. 0 Industrial (the palette above, as approved), 1 Clean Olive (an olive
 // palette, quieter: less glow around pilots and keys, no decorative stripes). Every component reads ShellPal,
 // shellGlow and shellDecor, so the theme changes nothing else
 inline float shellGlow = 1.0f; // strength of the halos and glows
 inline bool shellDecor = true; // purely decorative parts (the diagonal stripes of the header)
 inline bool shellLemonPilots = false; // ILION dev.72: Clean Olive's pilots (see ShellPilot)
+// The option chosen of several: the accent of the style; in Clean Olive, whose accent is close to its ground, the bright green
+inline ImVec4 Heading() { return White() ? ShellPal::Text : ShellPal::Green; } // the title of a panel
+inline ImVec4 Chosen() { return shellLemonPilots ? PilotOn : ShellPal::Green; }
 
 // ILION dev.72: the colour of a lit pilot. In Clean Olive a green pilot is lost against the olive palette: there the
 // positive one (on, active, loaded) is a bright lemon and the waiting one (estimate, chosen but not running) a golden
@@ -270,14 +375,106 @@ inline ImVec4 ShellPilot(const ImVec4& colour)
     return colour;
 }
 
+// How dark the ground is: 0 the one of each style, down to -1 black, up to 1 lighter. Set before SetShellTheme
+inline float shellGround = 0.0f;
 inline void SetShellTheme(int theme)
 {
     static int applied = 0; // ShellPal starts as Industrial
-    if (theme == applied)
+    static float ground = 0.0f;
+    if (theme == applied && ground == shellGround)
         return;
     applied = theme;
+    ground = shellGround;
+    struct Ground
+    {
+        ~Ground()
+        {
+            if (shellGround == 0.0f)
+                return;
+            if (shellLight)
+            {
+                // The light ground: down to a middle grey, up to white, the letters as they are
+                for (ImVec4* c : { &ShellPal::Bg, &ShellPal::Panel, &ShellPal::PanelHi, &ShellPal::Field, &ShellPal::Line })
+                {
+                    const float t = shellGround < 0.0f ? -shellGround * 0.20f : shellGround * 0.65f, to = shellGround < 0.0f ? 0.0f : 1.0f;
+                    *c = ImVec4(c->x + (to - c->x) * t, c->y + (to - c->y) * t, c->z + (to - c->z) * t, 1.f);
+                }
+                return;
+            }
+            // Black at one end; at the other, a grey of the same tint. The letters go to white as the ground gets black
+            for (ImVec4* c : { &ShellPal::Bg, &ShellPal::Panel, &ShellPal::PanelHi, &ShellPal::Field, &ShellPal::Line })
+            {
+                const bool edge = c == &ShellPal::Line, high = c == &ShellPal::PanelHi, bg = c == &ShellPal::Bg;
+                if (shellGround < 0.0f)
+                {
+                    const float keep = 1.0f + shellGround * (bg ? 1.0f : edge ? 0.10f : high ? 0.30f : c == &ShellPal::Field ? 0.38f : 0.66f);
+                    *c = ImVec4(c->x * keep, c->y * keep, c->z * keep, 1.f);
+                }
+                else
+                {
+                    const float more = 1.0f + shellGround * 1.1f, add = shellGround * 0.030f;
+                    *c = ImVec4(ImMin(c->x * more + add, 0.42f), ImMin(c->y * more + add, 0.42f), ImMin(c->z * more + add, 0.46f), 1.f);
+                }
+            }
+            const float white = ImAbs(shellGround) * 0.45f;
+            for (ImVec4* c : { &ShellPal::Text, &ShellPal::Text2, &ShellPal::Dim })
+                *c = ImVec4(c->x + (1.f - c->x) * white, c->y + (1.f - c->y) * white, c->z + (1.f - c->z) * white, 1.f);
+        }
+    } after;
 
-    if (theme == 1)
+    const auto hex = [](unsigned c) { return ImVec4(((c >> 16) & 255) / 255.f, ((c >> 8) & 255) / 255.f, (c & 255) / 255.f, 1.f); };
+    // The colours of the figures are the same in every dark style
+    shellLight = theme == 4;
+    OnAccent = shellLight ? hex(0xF3F4F3) : ImVec4(0.05f, 0.08f, 0.09f, 1.f);
+    InfoBlue = shellLight ? hex(0x0B5394) : ImVec4(0.25f, 0.70f, 1.00f, 1.f);
+    InfoCyan = shellLight ? hex(0x005F6B) : ImVec4(0.30f, 0.88f, 0.95f, 1.f);
+    PilotOn = shellLight ? hex(0x1C8A2B) : ImVec4(0.22f, 1.00f, 0.08f, 1.f);
+    PilotOff = shellLight ? hex(0xBB2019) : ImVec4(1.00f, 0.25f, 0.22f, 1.f);
+    InfoLime = shellLight ? hex(0x2E7416) : ImVec4(0.69f, 1.00f, 0.10f, 1.f);
+    InfoGold = shellLight ? hex(0x7D5700) : ImVec4(1.00f, 0.76f, 0.22f, 1.f);
+    InfoAmber = shellLight ? hex(0xA34000) : ImVec4(1.00f, 0.60f, 0.20f, 1.f);
+
+    if (theme == 4 || theme == 6)
+    {
+        // White and orange: a white toned down to a light grey, black letters and a burnt orange. 6: the overlay over the
+        // game with it, which stays dark to be read over any picture
+        const bool light = theme == 4;
+        ShellPal::Bg = hex(light ? 0xBDC3C5 : 0x121517);
+        ShellPal::Panel = hex(light ? 0xD8DCDC : 0x1B2023);
+        ShellPal::PanelHi = hex(light ? 0xC8CECF : 0x343B3F);
+        ShellPal::Field = hex(light ? 0xC3C9CB : 0x262C30);
+        ShellPal::Line = hex(light ? 0xAAB1B4 : 0x30373B);
+        ShellPal::Text = hex(light ? 0x1B2023 : 0xF0F1F0);
+        ShellPal::Text2 = hex(light ? 0x434B50 : 0xC6CBCD);
+        ShellPal::Dim = hex(light ? 0x737C80 : 0x9AA2A5);
+        ShellPal::Green = hex(light ? 0xAD3800 : 0xFF8A3D);
+        ShellPal::Orange = light ? hex(0xA84300) : ImVec4(1.00f, 0.55f, 0.22f, 1.f);
+        ShellPal::Yellow = light ? hex(0x865E00) : ImVec4(1.00f, 0.84f, 0.10f, 1.f);
+        ShellPal::Red = light ? hex(0xB3201A) : ImVec4(1.00f, 0.38f, 0.33f, 1.f);
+        shellGlow = 0.0f;
+        shellDecor = false;
+        shellLemonPilots = false;
+    }
+    else if (theme == 2 || theme == 3)
+    {
+        const bool green = theme == 2;
+        ShellPal::Bg = hex(green ? 0x101213 : 0x0B0F16);
+        ShellPal::Panel = hex(green ? 0x1A1D1F : 0x141A24);
+        ShellPal::PanelHi = hex(green ? 0x34393C : 0x2E3A4E);
+        ShellPal::Field = hex(green ? 0x25292B : 0x1F2836);
+        ShellPal::Line = hex(green ? 0x2B2F31 : 0x263041);
+        ShellPal::Text = hex(green ? 0xECEFEA : 0xF1F5FB);
+        ShellPal::Text2 = hex(green ? 0xC3CAC4 : 0xC2CCDD);
+        ShellPal::Dim = hex(green ? 0x9CA59E : 0x9BA7BB);
+        ShellPal::Green = hex(green ? 0xA6D97A : 0x74ABFF);
+        ShellPal::Orange = ImVec4(1.00f, 0.55f, 0.22f, 1.f);
+        ShellPal::Yellow = ImVec4(1.00f, 0.84f, 0.10f, 1.f);
+        ShellPal::Red = ImVec4(1.00f, 0.38f, 0.33f, 1.f);
+        shellGlow = 0.0f;
+        shellDecor = false;
+        shellLemonPilots = false;
+    }
+    else if (theme == 1 || theme == 5) // 5: its menu in full, with the names a little lighter
     {
         ShellPal::Bg = ImVec4(0.078f, 0.090f, 0.059f, 1.f);
         ShellPal::Panel = ImVec4(0.106f, 0.122f, 0.082f, 1.f);
@@ -285,7 +482,7 @@ inline void SetShellTheme(int theme)
         ShellPal::Field = ImVec4(0.118f, 0.136f, 0.090f, 1.f);
         ShellPal::Line = ImVec4(0.200f, 0.227f, 0.149f, 1.f);
         ShellPal::Text = ImVec4(0.902f, 0.910f, 0.855f, 1.f);
-        ShellPal::Text2 = ImVec4(0.640f, 0.660f, 0.550f, 1.f);
+        ShellPal::Text2 = theme == 5 ? ImVec4(0.735f, 0.755f, 0.640f, 1.f) : ImVec4(0.640f, 0.660f, 0.550f, 1.f);
         ShellPal::Dim = ImVec4(0.420f, 0.440f, 0.360f, 1.f);
         ShellPal::Green = ImVec4(0.710f, 0.790f, 0.353f, 1.f);
         ShellPal::Orange = ImVec4(0.790f, 0.510f, 0.243f, 1.f);
@@ -323,6 +520,12 @@ inline ImVec4 ShellMix(const ImVec4& a, const ImVec4& b, float t)
 // A pilot lamp of the new interface: halo, core and highlight when lit, a dark glass with a thin ring when out
 inline void ShellLed(ImDrawList* draw, const ImVec2& c, float r, const ImVec4& color, bool lit, bool hovered = false)
 {
+    if (Design())
+    {
+        draw->AddCircleFilled(c, r, ImGui::GetColorU32(lit ? color : hovered ? ShellPal::Text2 : ShellMix(ShellPal::Field, ShellPal::Text2, 0.35f)));
+        return;
+    }
+
     // ILION dev.73: Clean Olive's lit lens: a short halo close to it, a thin dark rim that sets it off the olive, the
     // lens and a brighter core. Same size and place; Industrial keeps the drawing below
     if (lit && shell && shellLemonPilots)
@@ -354,6 +557,23 @@ inline void ShellLed(ImDrawList* draw, const ImVec2& c, float r, const ImVec4& c
 inline void ShellKey(ImDrawList* draw, const ImVec2& p, const ImVec2& q, bool on, bool hovered, bool down,
                      const ImVec4& accent = ShellPal::Green)
 {
+    if (Design())
+    {
+        const bool danger = &accent == &ShellPal::Red; // not a chosen one: only tinted
+        if (White())
+        {
+            draw->AddRectFilled(p, q, ImGui::GetColorU32(on && !danger ? ShellPal::Text : on ? ShellMix(ShellPal::Panel, accent, hovered ? 0.25f : 0.12f) : down ? ShellPal::Field : hovered ? ShellPal::PanelHi : ShellPal::Panel), shellRound);
+            if (!on || danger)
+                draw->AddRect(p, q, ImGui::GetColorU32(danger && on ? accent : hovered ? ShellPal::Text : ShellPal::Dim), shellRound);
+            return;
+        }
+        const ImVec4 fill = on ? danger ? ShellMix(ShellPal::Panel, accent, down ? 0.42f : hovered ? 0.36f : 0.26f)
+                                        : ShellMix(accent, ShellPal::Text, down ? 0.3f : hovered ? 0.15f : 0.0f)
+                               : down ? ShellMix(ShellPal::PanelHi, ShellPal::Text, 0.1f) : hovered ? ShellPal::PanelHi : ShellPal::Field;
+        draw->AddRectFilled(p, q, ImGui::GetColorU32(fill), shellRound);
+        return;
+    }
+
     const float rounding = ImMax(2.0f, ImGui::GetStyle().FrameRounding);
     const ImVec4 top = on ? ShellMix(ShellPal::Panel, accent, 0.22f) : (hovered ? ShellPal::PanelHi : ShellPal::Field);
     const ImVec4 bottom = ShellMix(top, ImVec4(0, 0, 0, 1), down ? 0.1f : 0.35f);
@@ -653,6 +873,9 @@ inline std::string Upper(const char* text)
     const char* end = ImGui::FindRenderedTextEnd(text);
     std::string out(text, end);
 
+    if (Design()) // the new designs write names as they are, not in capitals
+        return out;
+
     for (size_t i = 0; i < out.size(); i++)
     {
         const unsigned char c = (unsigned char) out[i];
@@ -825,7 +1048,7 @@ inline void DrawPanelFrame(ImDrawList* draw, const ImVec2& min, const ImVec2& ma
 {
     if (shell)
     {
-        draw->AddRect(min, max, ImGui::GetColorU32(ShellPal::Line), 4.0f * scale);
+        draw->AddRect(min, max, ImGui::GetColorU32(ShellPal::Line), Design() ? shellRound : 4.0f * scale);
         return;
     }
 
@@ -981,9 +1204,18 @@ inline void DrawWell(ImDrawList* draw, const ImVec2& min, const ImVec2& max, boo
 {
     if (shell)
     {
-        const float rounding = ImMax(2.0f, ImGui::GetStyle().FrameRounding);
+        if (White())
+        {
+            // No box: the value over a line
+            if (hovered)
+                draw->AddRectFilled(min, max, ImGui::GetColorU32(ShellPal::PanelHi), shellRound);
+            draw->AddLine(ImVec2(min.x, max.y - 1.0f), ImVec2(max.x, max.y - 1.0f), ImGui::GetColorU32(hovered ? ShellPal::Text : ShellPal::Dim), 1.0f);
+            return;
+        }
+        const float rounding = Design() ? shellRound : ImMax(2.0f, ImGui::GetStyle().FrameRounding);
         draw->AddRectFilled(min, max, ImGui::GetColorU32(hovered ? ShellPal::PanelHi : ShellPal::Field), rounding);
-        draw->AddRect(min, max, ImGui::GetColorU32(hovered ? ShellMix(ShellPal::Line, ShellPal::Green, 0.4f) : ShellPal::Line), rounding);
+        if (!Design())
+            draw->AddRect(min, max, ImGui::GetColorU32(hovered ? ShellMix(ShellPal::Line, ShellPal::Green, 0.4f) : ShellPal::Line), rounding);
         return;
     }
 
@@ -1025,6 +1257,8 @@ inline void DrawWell(ImDrawList* draw, const ImVec2& min, const ImVec2& max, boo
     draw->AddLine(ImVec2(min.x, max.y - 1.0f), ImVec2(max.x, max.y - 1.0f), ImGui::GetColorU32(hovered ? MetalLight : Metal));
     draw->AddLine(ImVec2(max.x - 1.0f, min.y), ImVec2(max.x - 1.0f, max.y), ImGui::GetColorU32(hovered ? Metal : MetalDark));
 }
+
+#include "ilion_tiles.inl"
 
 // --- Controls ------------------------------------------------------------------------------------------------
 // Each one takes and returns what the ImGui control it stands in for does, with the same id.
@@ -1068,6 +1302,27 @@ inline bool ShellSwitch(const char* label, bool* value, const bool* activity, co
     const bool lit = activity ? *activity : *value;
     const ImVec2 t0(pos.x, pos.y + ImFloor((height - trackH) * 0.5f)), t1(pos.x + trackW, t0.y + trackH);
     ImDrawList* draw = window->DrawList;
+    if (White())
+    {
+        draw->AddRectFilled(t0, t1, ImGui::GetColorU32(*value ? ShellMix(ShellPal::Field, accent, lit ? 1.0f : 0.55f) : hovered ? ShellPal::Text2 : ShellPal::Dim), shellRound);
+        const float in = ImMax(2.0f, ImFloor(trackH * 0.12f)), side = trackH - in * 2.0f, x = *value ? t1.x - in - side : t0.x + in;
+        draw->AddRectFilled(ImVec2(x, t0.y + in), ImVec2(x + side, t1.y - in), ImGui::GetColorU32(OnAccent), shellRound * 0.6f);
+        if (labelSize.x > 0.0f)
+            ImGui::RenderText(ImVec2(pos.x + trackW + style.ItemInnerSpacing.x * 1.5f, pos.y + style.FramePadding.y), label);
+        return pressed;
+    }
+    if (Design())
+    {
+        // Filled with the accent when on; an activity that isn't running yet leaves it half lit
+        draw->AddRectFilled(t0, t1, ImGui::GetColorU32(*value ? ShellMix(ShellPal::Field, accent, lit ? 1.0f : 0.45f)
+                                                              : ShellMix(ShellPal::Field, ShellPal::Text2, hovered ? 0.35f : 0.2f)), trackH * 0.5f);
+        const float k = ImFloor(trackH * 0.5f);
+        draw->AddCircleFilled(ImVec2(*value ? t1.x - k : t0.x + k, (t0.y + t1.y) * 0.5f), trackH * 0.36f,
+                              ImGui::GetColorU32(*value ? OnAccent : ShellPal::Text));
+        if (labelSize.x > 0.0f)
+            ImGui::RenderText(ImVec2(pos.x + trackW + style.ItemInnerSpacing.x * 1.5f, pos.y + style.FramePadding.y), label);
+        return pressed;
+    }
     draw->AddRectFilled(t0, t1, ImGui::GetColorU32(*value ? ShellMix(ShellPal::Bg, accent, 0.25f) : ShellPal::Bg), trackH * 0.5f);
     draw->AddRect(t0, t1,
                   ImGui::GetColorU32(*value ? accent : hovered ? ShellMix(ShellPal::Line, accent, 0.4f) : ShellPal::Line),
@@ -1154,6 +1409,9 @@ inline bool Switch(const char* label, bool* value, const bool* activity = nullpt
 // The on/off control of the theme in use
 inline bool Checkbox(const char* label, bool* value, const bool* activity = nullptr, const ImVec4* tint = nullptr)
 {
+    if (Tiles::On())
+        return Tiles::Switch(label, value);
+
     if (industrial) return Switch(label, value, activity, tint);
     if (!activity) return ImGui::Checkbox(label, value);
     ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(0, 0, 0, 0));
@@ -1169,6 +1427,22 @@ inline bool Checkbox(const char* label, bool* value, const bool* activity = null
 // The button of the theme in use. Same size as ImGui::Button, the colours pushed for a button apply to its cap.
 inline bool Button(const char* label, const ImVec2& sizeArg = ImVec2(0.0f, 0.0f))
 {
+    if (Tiles::On())
+    {
+        Tiles::Block block(label, true, true);
+        const bool lit = Tiles::page.lit;
+        Tiles::page.lit = false;
+        if (!block.shown)
+            return false;
+        if (lit) // what it starts is running
+            for (const ImGuiCol colour : { ImGuiCol_Button, ImGuiCol_ButtonHovered })
+                ImGui::PushStyleColor(colour, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        const bool pressed = Button(label, ImVec2(block.control.GetWidth(), block.control.GetHeight()));
+        if (lit)
+            ImGui::PopStyleColor(2);
+        return pressed;
+    }
+
     if (!industrial)
         return ImGui::Button(label, sizeArg);
 
@@ -1177,13 +1451,31 @@ inline bool Button(const char* label, const ImVec2& sizeArg = ImVec2(0.0f, 0.0f)
     if (window->SkipItems)
         return false;
 
+    // A name longer than its key goes in a smaller letter, the key keeps its size
+    if (const float given = sizeArg.x > 0.0f ? sizeArg.x : rowKeyExact; given > 0.0f && Design())
+    {
+        const std::string text(label, ImGui::FindRenderedTextEnd(label));
+        const float room = given - ImGui::GetFontSize() * 0.8f;
+        const float fitted = Tiles::FitSize(ImGui::GetFont(), ImGui::GetFontSize(), ImGui::GetFontSize() * 0.6f, room, text.c_str());
+        if (fitted < ImGui::GetFontSize())
+        {
+            const float height = sizeArg.y > 0.0f ? sizeArg.y : ImGui::GetFrameHeight();
+            ImGui::PushFont(ImGui::GetFont(), fitted);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, ImMax(0.0f, (height - ImGui::GetFontSize()) * 0.5f)));
+            const bool pressed = Button(label, ImVec2(given, height));
+            ImGui::PopStyleVar();
+            ImGui::PopFont();
+            return pressed;
+        }
+    }
+
     ImGuiContext& g = *GImGui;
     const ImGuiStyle& style = g.Style;
     const ImGuiID id = window->GetID(label);
     const ImVec2 labelSize = ImGui::CalcTextSize(label, nullptr, true);
 
     const ImVec2 pos = window->DC.CursorPos;
-    const ImVec2 size = ImGui::CalcItemSize(sizeArg, labelSize.x + style.FramePadding.x * 2.0f,
+    const ImVec2 size = ImGui::CalcItemSize(sizeArg, KeyWidth(labelSize.x + style.FramePadding.x * 2.0f),
                                             labelSize.y + style.FramePadding.y * 2.0f);
     const ImRect bounds(pos, ImVec2(pos.x + size.x, pos.y + size.y));
 
@@ -1202,11 +1494,18 @@ inline bool Button(const char* label, const ImVec2& sizeArg = ImVec2(0.0f, 0.0f)
             ImGui::GetStyleColorVec4(down ? ImGuiCol_ButtonActive : hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button),
             hovered, down);
 
-    const float sink = down ? 1.0f : 0.0f;
+    const float sink = down && !Design() ? 1.0f : 0.0f;
 
+    // The chosen key of the new designs is filled with the accent: its name goes dark (the test of DrawKey)
+    const ImVec4 face = ImGui::GetStyleColorVec4(hovered ? ImGuiCol_ButtonHovered : ImGuiCol_Button), chosen = ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive);
+    const bool filled = Design() && !down && face.x == chosen.x && face.y == chosen.y && face.z == chosen.z;
+    if (filled)
+        ImGui::PushStyleColor(ImGuiCol_Text, OnAccent);
     ImGui::RenderTextClipped(ImVec2(bounds.Min.x + style.FramePadding.x + sink, bounds.Min.y + style.FramePadding.y + sink),
                              ImVec2(bounds.Max.x - style.FramePadding.x + sink, bounds.Max.y - style.FramePadding.y + sink),
-                             label, nullptr, &labelSize, style.ButtonTextAlign, &bounds);
+                             label, nullptr, &labelSize, Design() ? ImVec2(0.5f, 0.5f) : style.ButtonTextAlign, &bounds);
+    if (filled)
+        ImGui::PopStyleColor();
 
     return pressed;
 }
@@ -1221,13 +1520,16 @@ inline float LampButtonWidth(const char* label)
 
     const float height = ImFloor(ImGui::GetFrameHeight() * 1.45f);
 
-    return height + ImGui::CalcTextSize(Upper(label).c_str()).x + style.FramePadding.x * 2.0f + style.ItemInnerSpacing.x;
+    return KeyWidth(height + ImGui::CalcTextSize(Upper(label).c_str()).x + style.FramePadding.x * 2.0f + style.ItemInnerSpacing.x);
 }
 
 // A main key of a module: taller, its name in upper case and a pilot lamp in the colour of what it does. The
 // lamp is lit while the key can be pressed and out while it is disabled. The plain button in the classic theme.
 inline bool LampButton(const char* label, Lamp kind = Lamp::Neutral)
 {
+    if (Tiles::On() || (rowKeyExact > 0.0f && Design()))
+        return Button(label);
+
     if (!industrial)
         return ImGui::Button(label);
 
@@ -1237,7 +1539,6 @@ inline bool LampButton(const char* label, Lamp kind = Lamp::Neutral)
         return false;
 
     ImGuiContext& g = *GImGui;
-    const ImGuiStyle& style = g.Style;
     const ImGuiID id = window->GetID(label);
     const std::string text = Upper(label);
     const ImVec2 textSize = ImGui::CalcTextSize(text.c_str());
@@ -1278,6 +1579,9 @@ inline bool LampButton(const char* label, Lamp kind = Lamp::Neutral)
 // A key of something that can't be undone: red, with a red lamp. The plain button in the classic theme.
 inline bool DangerButton(const char* label)
 {
+    if (Tiles::On())
+        return Button(label);
+
     if (!industrial)
         return ImGui::Button(label);
 
@@ -1296,6 +1600,12 @@ inline bool DangerButton(const char* label)
 // In the classic theme it is ImGui::SameLine and nothing else.
 inline void SameLineIfFits(const char* nextLabel, float spacing = -1.0f)
 {
+    if (rowKeyExact > 0.0f && Design())
+    {
+        ImGui::SameLine();
+        return;
+    }
+
     if (!industrial)
     {
         ImGui::SameLine(0.0f, spacing);
@@ -1328,6 +1638,23 @@ inline void DrawSliderRail(ImDrawList* draw, const ImVec2& min, const ImVec2& ma
         const float rail = ImMax(2.0f, ImFloor((max.y - min.y) * 0.13f));
         const float knob = ImMax(4.0f, ImFloor((max.y - min.y) * 0.30f));
         const ImVec2 r0(min.x + 2.0f, middle - rail), r1(max.x - 2.0f, middle + rail);
+        if (White())
+        {
+            draw->AddRectFilled(ImVec2(r0.x, middle - 1.5f), ImVec2(r1.x, middle + 1.5f), ImGui::GetColorU32(ShellPal::Dim));
+            if (center > r0.x)
+                draw->AddRectFilled(ImVec2(r0.x, middle - 2.5f), ImVec2(center, middle + 2.5f), ImGui::GetColorU32(ShellPal::Green));
+            const float half = ImFloor(knob * 0.55f), tall = hovered || active ? knob * 1.15f : knob;
+            draw->AddRectFilled(ImVec2(center - half, middle - tall), ImVec2(center + half, middle + tall), ImGui::GetColorU32(ShellPal::Text), shellRound * 0.6f);
+            return;
+        }
+        if (Design())
+        {
+            draw->AddRectFilled(r0, r1, ImGui::GetColorU32(ShellMix(ShellPal::Field, ShellPal::Text2, 0.2f)), rail);
+            if (center > r0.x)
+                draw->AddRectFilled(r0, ImVec2(center, r1.y), ImGui::GetColorU32(ShellPal::Green), rail);
+            draw->AddCircleFilled(ImVec2(center, middle), hovered || active ? knob * 1.12f : knob, ImGui::GetColorU32(ShellPal::Text));
+            return;
+        }
         draw->AddRectFilled(r0, r1, ImGui::GetColorU32(ShellPal::Line), rail);
         if (center > r0.x)
             draw->AddRectFilledMultiColor(r0, ImVec2(center, r1.y), ImGui::GetColorU32(ShellMix(ShellPal::Green, ShellPal::Bg, 0.4f)),
@@ -1427,12 +1754,14 @@ inline bool PhysicalSlider(const char* label, float fraction, float stepCount, c
     const ImGuiStyle& style = g.Style;
     const float width = ImGui::CalcItemWidth();
     const float height = ImGui::GetFrameHeight();
-    const ImVec2 valueSize = ImGui::CalcTextSize(valueText);
-    const float display = ImFloor(ImClamp(valueSize.x + style.FramePadding.x * 2.0f, height * 2.4f, width * 0.5f));
+    const float valueFont = Design() ? Tiles::FitSize(ImGui::GetFont(), ImGui::GetFontSize(), ImGui::GetFontSize() * 0.55f, width * 0.5f - ImGui::GetFontSize() * 0.8f, valueText)
+                                    : ImGui::GetFontSize();
+    const ImVec2 valueSize = ImGui::GetFont()->CalcTextSizeA(valueFont, FLT_MAX, 0.0f, valueText);
+    const float display = ImFloor(ImClamp(valueSize.x + style.FramePadding.x * 2.0f, Design() ? ImMin(height * 2.4f, width * 0.42f) : height * 2.4f, width * 0.5f));
     const float rail = width - display - style.ItemInnerSpacing.x;
 
     // No room for the parts: the stock slider
-    if (rail < height * 2.0f)
+    if (rail < height * (Design() ? 1.2f : 2.0f))
         return slider();
 
     const bool active = g.ActiveId == id;
@@ -1450,8 +1779,8 @@ inline bool PhysicalSlider(const char* label, float fraction, float stepCount, c
     // Display of the value
     DrawWell(window->DrawList, displayMin, displayMax, hovered);
     window->DrawList->PushClipRect(displayMin, displayMax, true);
-    window->DrawList->AddText(ImVec2(ImFloor(displayMin.x + (display - valueSize.x) * 0.5f), min.y + style.FramePadding.y),
-                              ImGui::GetColorU32(LampGreen), valueText);
+    window->DrawList->AddText(ImGui::GetFont(), valueFont, ImVec2(ImFloor(displayMin.x + (display - valueSize.x) * 0.5f), ImFloor(min.y + style.FramePadding.y + (ImGui::GetFontSize() - valueFont) * 0.5f)),
+                              ImGui::GetColorU32(Design() ? ShellPal::Text : LampGreen), valueText);
     window->DrawList->PopClipRect();
 
     // Name, where the stock slider writes it
@@ -1493,19 +1822,69 @@ inline bool PhysicalSlider(const char* label, float fraction, float stepCount, c
 inline bool SliderFloat(const char* label, float* value, float min, float max, const char* format = "%.3f",
                         ImGuiSliderFlags flags = 0)
 {
+    if (Tiles::On())
+    {
+        Tiles::Block block(label);
+        return block.shown && SliderFloat(Tiles::Bare(label).c_str(), value, min, max, format, flags);
+    }
+
     // A logarithmic scale puts the cursor somewhere else, that one keeps the stock look
-    if (!industrial || max <= min || (flags & ImGuiSliderFlags_Logarithmic) != 0)
+    // but in the pages of blocks, where its place is worked out as ImGui does from zero
+    const bool logarithmic = (flags & ImGuiSliderFlags_Logarithmic) != 0, blocks = Tiles::page.on && Tiles::page.inside && min == 0.0f;
+    if (!industrial || max <= min || (logarithmic && !blocks))
         return ImGui::SliderFloat(label, value, min, max, format, flags);
 
     char text[64];
     ImFormatString(text, IM_ARRAYSIZE(text), format != nullptr ? format : "%.3f", *value);
+    if (logarithmic)
+    {
+        const float least = ImPow(0.1f, (float) ImParseFormatPrecision(format, 3));
+        const float at = *value <= least || max <= least ? 0.0f : ImClamp(ImLog(*value / least) / ImLog(max / least), 0.0f, 1.0f);
+        return PhysicalSlider(label, at, 0.0f, text, [&]() { return ImGui::SliderFloat(label, value, min, max, format, flags); });
+    }
 
     return PhysicalSlider(label, (*value - min) / (max - min), 0.0f, text,
                           [&]() { return ImGui::SliderFloat(label, value, min, max, format, flags); });
 }
 
+// A figure to type with its keys, a block of its own in the pages of blocks
+inline bool InputInt(const char* label, int* value, int step = 1, int fast = 100, ImGuiInputTextFlags flags = 0)
+{
+    if (!Tiles::On())
+        return ImGui::InputInt(label, value, step, fast, flags);
+    Tiles::Block block(label);
+    return block.shown && ImGui::InputInt(Tiles::Bare(label).c_str(), value, step, fast, flags);
+}
+inline bool InputFloat(const char* label, float* value, float step = 0.0f, float fast = 0.0f, const char* format = "%.3f", ImGuiInputTextFlags flags = 0)
+{
+    if (!Tiles::On())
+        return ImGui::InputFloat(label, value, step, fast, format, flags);
+    Tiles::Block block(label);
+    return block.shown && ImGui::InputFloat(Tiles::Bare(label).c_str(), value, step, fast, format, flags);
+}
+// Controls that keep ImGui's own look outside the pages of blocks
+inline bool RawCheckbox(const char* label, bool* value) { return Tiles::On() ? Checkbox(label, value) : ImGui::Checkbox(label, value); }
+inline bool RawButton(const char* label) { return Tiles::On() ? Button(label) : ImGui::Button(label); }
+inline bool RawSliderFloat(const char* label, float* value, float min, float max, const char* format = "%.3f", ImGuiSliderFlags flags = 0)
+{
+    return Tiles::On() ? SliderFloat(label, value, min, max, format, flags) : ImGui::SliderFloat(label, value, min, max, format, flags);
+}
+// A branch of options, with its content in view in the pages of blocks
+inline bool TreeNode(const char* label) { return Tiles::On() ? Tiles::page.open : ImGui::TreeNode(label); }
+inline void TreePop()
+{
+    if (!Tiles::On())
+        ImGui::TreePop();
+}
+
 inline bool SliderInt(const char* label, int* value, int min, int max, const char* format = "%d", ImGuiSliderFlags flags = 0)
 {
+    if (Tiles::On())
+    {
+        Tiles::Block block(label);
+        return block.shown && SliderInt(Tiles::Bare(label).c_str(), value, min, max, format, flags);
+    }
+
     if (!industrial || max <= min || (flags & ImGuiSliderFlags_Logarithmic) != 0)
         return ImGui::SliderInt(label, value, min, max, format, flags);
 
@@ -1539,7 +1918,7 @@ inline void ShellComboLimit(const char* label)
     const ImGuiWindow* root = window->RootWindow;
     const bool mainWindow = root != nullptr && std::strstr(root->Name, "IlionShell") != nullptr;
     const float top = root != nullptr ? root->Pos.y + fs * 0.5f : 0.0f;
-    const float bottom = root != nullptr ? root->Pos.y + root->Size.y - (mainWindow ? fs * 6.8f : fs * 0.5f) : ImGui::GetIO().DisplaySize.y;
+    const float bottom = root != nullptr ? root->Pos.y + root->Size.y - (Design() ? fs * 1.0f : mainWindow ? fs * 6.8f : fs * 0.5f) : ImGui::GetIO().DisplaySize.y;
     const float fieldTop = window->DC.CursorPos.y;
     const float below = bottom - (fieldTop + ImGui::GetFrameHeight());
     const float above = fieldTop - top;
@@ -1547,7 +1926,7 @@ inline void ShellComboLimit(const char* label)
     float height = ImMin(maxHeight, below);
 
     // Not enough room under the field: the list opens upwards, its bottom on the field's top
-    if (below < ImMin(maxHeight, fs * 9.0f) && above > below)
+    if (below < ImMin(maxHeight, fs * (Design() ? 18.0f : 9.0f)) && above > below)
     {
         height = ImMin(maxHeight, above);
         const ImGuiID popup = ImHashStr("##ComboPopup", 0, window->GetID(label));
@@ -1585,6 +1964,61 @@ inline std::string FitText(const char* text, float maxWidth)
 inline bool BeginCombo(const char* label, const char* preview, ImGuiComboFlags flags = 0, const ImVec4* previewColour = nullptr,
                        const char* accent = nullptr, const ImVec4* accentColour = nullptr)
 {
+    if (Tiles::On())
+    {
+        Tiles::Block block(label);
+        if (!block.shown)
+            return false;
+        // The whole name of what is chosen, in a smaller letter when it is long; without its remark when even so it is cut
+        const float room = block.control.GetWidth() - ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.x * 2.6f;
+        std::string brief;
+        if (preview != nullptr)
+            brief.assign(preview, ImGui::FindRenderedTextEnd(preview));
+        preview = brief.c_str();
+        if (ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize() * 0.86f, FLT_MAX, 0.0f, preview).x > room)
+            if (const char* remark = std::strstr(preview, " ("); remark != nullptr && remark != preview)
+            {
+                brief.resize(remark - preview);
+                preview = brief.c_str();
+            }
+        const float size = Tiles::FitSize(ImGui::GetFont(), ImGui::GetFontSize(), 14.0f * Tiles::page.u, room, preview);
+        const float height = ImGui::GetFrameHeight();
+        ImGui::PushFont(ImGui::GetFont(), size);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(ImGui::GetStyle().FramePadding.x, (height - ImGui::GetFontSize()) * 0.5f));
+        // The list stands out from the blocks under it
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, ShellPal::PanelHi);
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(ShellPal::Green.x, ShellPal::Green.y, ShellPal::Green.z, 0.55f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * Tiles::page.u, 12.0f * Tiles::page.u));
+        // A value with a colour of its own (the multiplier) tints its field
+        const bool tinted = Tiles::page.tinted;
+        const ImVec4 tint = Tiles::page.tint;
+        Tiles::page.tinted = false;
+        if (tinted)
+            previewColour = &tint;
+        // The screen ends for it where the menu does: a list that doesn't fit under its field opens over it
+        ImVec2& screen = ImGui::GetMainViewport()->Size;
+        const ImVec2 whole = screen;
+        if (const ImGuiWindow* root = ImGui::GetCurrentWindow()->RootWindow; root != nullptr)
+            screen.y = ImMin(screen.y, root->Pos.y + root->Size.y - ImGui::GetMainViewport()->Pos.y);
+        const bool open = BeginCombo(Tiles::Bare(label).c_str(), preview, flags, previewColour, accent, accentColour);
+        if (tinted)
+            block.window()->DrawList->AddRect(block.control.Min, block.control.Max, ImGui::GetColorU32(tint), shellRound, 0, ImMax(2.0f * Tiles::page.u, 1.0f));
+        screen = whole;
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(2);
+        // The style goes back before the list is drawn: these are the last two pushed
+        ImGui::PopStyleVar();
+        ImGui::PopFont();
+        if (open)
+        {
+            // The names of the list in the letter of the value in its field
+            block.End();
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::SetWindowFontScale(size / ImGui::GetFontSize());
+        }
+        return open;
+    }
+
     ShellComboLimit(label);
 
     // The value inside its field: the field minus the arrow key and the padding on both sides
@@ -1635,7 +2069,7 @@ inline bool BeginCombo(const char* label, const char* preview, ImGuiComboFlags f
     if (window->SkipItems || flags != 0 || preview == nullptr)
     {
         const bool green = skin == Skin::Industrial;
-        ImGui::PushStyleColor(ImGuiCol_Button, shell ? ShellMix(ShellPal::Panel, ShellPal::Green, 0.10f) : green ? ImVec4(0.10f, 0.42f, 0.08f, 1.0f) : OliveDim);
+        ImGui::PushStyleColor(ImGuiCol_Button, Design() ? ShellPal::Field : shell ? ShellMix(ShellPal::Panel, ShellPal::Green, 0.10f) : green ? ImVec4(0.10f, 0.42f, 0.08f, 1.0f) : OliveDim);
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, shell ? ShellMix(ShellPal::Panel, ShellPal::Green, 0.22f) : green ? ImVec4(0.14f, 0.60f, 0.10f, 1.0f) : Olive);
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, shell ? ShellMix(ShellPal::Panel, ShellPal::Green, 0.30f) : green ? LampGreenDim : OliveLit);
 
@@ -1655,15 +2089,17 @@ inline bool BeginCombo(const char* label, const char* preview, ImGuiComboFlags f
     const ImVec2 min = window->DC.CursorPos;
     const ImVec2 fieldMax(min.x + width - height, min.y + height);
 
-    DrawWell(window->DrawList, min, fieldMax, hovered);
+    // The new designs: field and arrow in one piece
+    DrawWell(window->DrawList, min, Design() ? ImVec2(min.x + width, min.y + height) : fieldMax, hovered);
 
     window->DrawList->PushClipRect(ImVec2(min.x + 2.0f, min.y), ImVec2(fieldMax.x - 2.0f, fieldMax.y), true);
-    AddTextAccent(window->DrawList, ImVec2(min.x + style.FramePadding.x, min.y + style.FramePadding.y),
+    AddTextAccent(window->DrawList, ImVec2(White() ? ImMax(min.x + 4.0f, fieldMax.x - ImGui::CalcTextSize(preview).x - 6.0f) : min.x + style.FramePadding.x, min.y + style.FramePadding.y),
                   ImGui::GetColorU32(previewColour != nullptr ? *previewColour : shell ? ShellPal::Text : LampGreen), preview,
                   accented ? accent : nullptr, accented ? ImGui::GetColorU32(*accentColour) : 0);
     window->DrawList->PopClipRect();
 
-    DrawKey(window->DrawList, ImRect(ImVec2(fieldMax.x, min.y), ImVec2(min.x + width, min.y + height)),
+    if (!Design())
+        DrawKey(window->DrawList, ImRect(ImVec2(fieldMax.x, min.y), ImVec2(min.x + width, min.y + height)),
             skin != Skin::Industrial            ? (hovered ? Olive : OliveDim)
             : hovered ? ImVec4(0.14f, 0.55f, 0.10f, 1.0f) : ImVec4(0.10f, 0.40f, 0.08f, 1.0f),
             hovered, false);
@@ -1688,10 +2124,33 @@ inline bool BeginCombo(const char* label, const char* preview, ImGuiComboFlags f
     return open;
 }
 
+// ImGui::Combo, a block of its own in the pages of the new designs
+inline bool Combo(const char* label, int* value, const char* const* items, int count)
+{
+    if (!Tiles::On())
+        return ImGui::Combo(label, value, items, count);
+
+    bool changed = false;
+    if (BeginCombo(label, *value >= 0 && *value < count ? items[*value] : ""))
+    {
+        for (int i = 0; i < count; i++)
+            if (ImGui::Selectable(items[i], i == *value) && i != *value)
+            {
+                *value = i;
+                changed = true;
+            }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
 // One of several options of which one is chosen: a lamp without a plate, lit on the chosen one. Same arguments,
 // id and result as ImGui::RadioButton.
 inline bool RadioButton(const char* label, bool chosen)
 {
+    if (Tiles::On())
+        return false; // the pages that need one draw its options as parts of one field
+
     if (!industrial)
         return ImGui::RadioButton(label, chosen);
 
@@ -1745,6 +2204,9 @@ inline bool RadioButton(const char* label, int* value, int option)
 // background made invisible over the key.
 inline bool CollapsingHeader(const char* label, ImGuiTreeNodeFlags flags = 0)
 {
+    if (Tiles::On())
+        return Tiles::page.open;
+
     if (!industrial)
         return ImGui::CollapsingHeader(label, flags);
 
@@ -1814,7 +2276,7 @@ inline void SectionPlate(const char* text)
         ImGui::PopStyleColor();
         const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
         const float y = ImFloor((a.y + b.y) * 0.5f);
-        if (b.x + 10.0f < window->WorkRect.Max.x)
+        if (!Design() && b.x + 10.0f < window->WorkRect.Max.x)
             window->DrawList->AddLine(ImVec2(b.x + 10.0f, y), ImVec2(window->WorkRect.Max.x, y), ImGui::GetColorU32(ShellPal::Line));
         return;
     }
@@ -2450,6 +2912,12 @@ inline float CardCut() { return ImFloor(ImGui::GetStyle().WindowPadding.x * 0.75
 inline void DrawCardBody(ImDrawList* draw, const ImVec2& min, const ImVec2& max)
 {
     // New interface: the compact panel with a fine edge
+    if (Design())
+    {
+        draw->AddRectFilled(min, max, ImGui::GetColorU32(ShellPal::Panel), shellCardRound);
+        return;
+    }
+
     if (shell)
     {
         draw->AddRectFilled(min, max, ImGui::GetColorU32(ShellPal::Panel), 4.0f);
@@ -2541,6 +3009,9 @@ inline void DrawCardBody(ImDrawList* draw, const ImVec2& min, const ImVec2& max)
 inline void DrawCardBand(ImDrawList* draw, float left, float top, float right, float bottom)
 {
     // New interface: a short green mark at the head of the card and a fine rule under its name
+    if (Design())
+        return; // the name alone heads the card
+
     if (shell)
     {
         draw->AddRectFilled(ImVec2(left + 1.0f, top + 6.0f), ImVec2(left + 4.0f, bottom - 4.0f), ImGui::GetColorU32(ShellPal::Green), 1.0f);

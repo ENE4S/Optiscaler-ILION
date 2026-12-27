@@ -138,12 +138,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
                 }
             }
 
-            if (auto forceXell = readBool("fakenvapi", "ForceXeLL"); forceXell.has_value() && forceXell.value())
-            {
-                FGInput.set_volatile_value(FGInput::ForceXeLL);
-                FGOutput.set_volatile_value(FGOutput::XeFG);
-            }
-
             auto ftInput = readInt("FrameGen", "FTInput");
             if (ftInput.has_value() && ftInput.value() >= 0 &&
                 ftInput.value() <= (FGOutput.value_or_default() == FGOutput::XeFG ? 2 : 1))
@@ -174,6 +168,11 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             FGModifyBufferState.set_from_config(readBool("FrameGen", "ModifyBufferState"));
             FGModifySCIndex.set_from_config(readBool("FrameGen", "ModifySCIndex"));
             FGHudCutoff.set_from_config(readFloat("FrameGen", "HudCutoff"));
+
+            FGOverlap.set_from_config(readString("FrameGen", "Overlap", true).transform(CodeToEnum<FGOverlapMode>));
+            FGOverlapMaxFrames.set_from_config(readInt("FrameGen", "OverlapMaxFrames"));
+            if (FGOverlapMaxFrames.has_value() && (FGOverlapMaxFrames.value() < 0 || FGOverlapMaxFrames.value() > 8))
+                FGOverlapMaxFrames.reset();
         }
 
         // FSR FG
@@ -207,8 +206,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             FGUseShards.set_from_config(readBool("OptiFG", "UseShards"));
             FGAlwaysTrackHeaps.set_from_config(readBool("OptiFG", "AlwaysTrackHeaps"));
             FGResourceBlocking.set_from_config(readBool("OptiFG", "ResourceBlocking"));
-            FGMakeDepthCopy.set_from_config(readBool("OptiFG", "MakeDepthCopy"));
-            FGMakeMVCopy.set_from_config(readBool("OptiFG", "MakeMVCopy"));
             FGHudfixDisableRTV.set_from_config(readBool("OptiFG", "HudfixDisableRTV"));
             FGHudfixDisableSRV.set_from_config(readBool("OptiFG", "HudfixDisableSRV"));
             FGHudfixDisableUAV.set_from_config(readBool("OptiFG", "HudfixDisableUAV"));
@@ -625,6 +622,11 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             MenuClassicLayout.set_from_config(readBool("Menu", "ClassicLayout"));
             MenuUiTheme.set_from_config(readString("Menu", "UiTheme", true));
             MenuUiPresentation.set_from_config(readString("Menu", "UiPresentation", true));
+            MenuStyleSeen.set_from_config(readBool("Menu", "UiStyleSeen"));
+            MenuExpert.set_from_config(readBool("Menu", "UiExpert"));
+            MenuDoctor.set_from_config(readBool("Menu", "UiDoctor"));
+            if (auto setting = readFloat("Menu", "UiGround"); setting.has_value())
+                MenuGround.set_from_config(std::clamp(setting.value(), -1.0f, 1.0f));
             MenuSidebarWide.set_from_config(readBool("Menu", "SidebarWide"));
             IlionInfoLine.set_from_config(readBool("Menu", "IlionInfoLine"));
             CustomTabCards.set_from_config(readString("Menu", "CustomTabCards"));
@@ -670,10 +672,26 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
                 BabaNeuralDebugView.set_from_config(std::clamp(setting.value(), 0, 2));
 
             if (auto setting = readInt("CAS", "OptiSharpenModel"); setting.has_value())
-                OptiSharpenModel.set_from_config(std::clamp(setting.value(), 0, 3));
+                OptiSharpenModel.set_from_config(std::clamp(setting.value(), 0, 2));
 
             if (auto setting = readInt("CAS", "OptiSharpenDebugView"); setting.has_value())
                 OptiSharpenDebugView.set_from_config(std::clamp(setting.value(), 0, 2));
+
+            if (auto setting = readFloat("CAS", "OptiSharpenTexture"); setting.has_value())
+                OptiSharpenTexture.set_from_config(std::clamp(setting.value(), 0.0f, 3.0f));
+
+#ifdef OPTI_LIMITER_TEST
+            if (auto setting = readInt("CAS", "LimiterPreset"); setting.has_value())
+                LimiterPreset.set_from_config(std::clamp(setting.value(), 0, 2));
+
+            LimiterShowPreset.set_from_config(readBool("CAS", "LimiterShowPreset"));
+
+            for (int i = 0; i < 3; i++)
+            {
+                if (auto setting = readFloat("CAS", LimiterSharpnessKeys[i]); setting.has_value())
+                    LimiterSharpness[i].set_from_config(std::clamp(setting.value(), 0.0f, 1.0f));
+            }
+#endif
 
             MotionSharpnessDebug.set_from_config(readBool("CAS", "SharpenerDebug"));
         }
@@ -730,9 +748,26 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             OutputScalingEnabled.set_from_config(readBool("OutputScaling", "Enabled"));
 
             if (auto v = readEnum<Scaler>("OutputScaling", "Downscaler"))
+            {
+                // Values from older ini files, these scalers no longer exist. Use the remaining one closest in look
+                switch (static_cast<uint32_t>(*v))
+                {
+                case 2: // Catmull-Rom
+                case 3: // Lanczos2
+                case 5: // Kaiser2
+                    v = Scaler::Bicubic;
+                    break;
+                case 6: // Kaiser3
+                    v = Scaler::Lanczos3;
+                    break;
+                }
+
                 OutputScalingDownscaler.set_from_config(*v);
+            }
             else
+            {
                 OutputScalingDownscaler.reset();
+            }
 
             if (auto setting = readFloat("OutputScaling", "Multiplier"); setting.has_value())
                 OutputScalingMultiplier.set_from_config(std::clamp(setting.value(), 0.5f, 3.0f));
@@ -860,7 +895,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
         {
             DxgiSpoofing.set_from_config(readBool("Spoofing", "Dxgi"));
             DxgiFactoryWrapping.set_from_config(readBool("Spoofing", "DxgiFactoryWrapping"));
-            DxgiBlacklist.set_from_config(readString("Spoofing", "DxgiBlacklist"));
             DxgiVRAM.set_from_config(readInt("Spoofing", "DxgiVRAM"));
             VulkanSpoofing.set_from_config(readBool("Spoofing", "Vulkan"));
             VulkanExtensionSpoofing.set_from_config(readBool("Spoofing", "VulkanExtensionSpoofing"));
@@ -889,13 +923,11 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
         // fakenvapi
         {
             UseFakenvapi.set_from_config(readBool("fakenvapi", "UseFakenvapi"));
-            ForceXeLL.set_from_config(readBool("fakenvapi", "ForceXeLL"));
-            FN_ForceLatencyFlex.set_from_config(readBool("fakenvapi", "ForceLatencyFlex"));
 
-            if (auto v = readEnum<LFXMode>("fakenvapi", "LatencyFlexMode"))
-                FN_LatencyFlexMode.set_from_config(*v);
+            if (auto v = readEnum<LFX1Mode>("fakenvapi", "LatencyFlex1Mode"))
+                FN_LatencyFlex1Mode.set_from_config(*v);
             else
-                FN_LatencyFlexMode.reset();
+                FN_LatencyFlex1Mode.reset();
 
             if (auto v = readEnum<ForceReflex>("fakenvapi", "ForceReflex"))
                 FN_ForceReflex.set_from_config(*v);
@@ -909,7 +941,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             // so the user's own values stay in the ini for Manual
             if (IlionLatencyMode.has_value() && IlionLatencyMode.value() == 0)
             {
-                FN_ForceLatencyFlex.set_volatile_value(false);
                 FN_ForceReflex.set_volatile_value(ForceReflex::InGame);
             }
             else if (IlionLatencyMode.has_value() && IlionLatencyMode.value() == 2)
@@ -964,7 +995,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             LoadSpecialK.set_from_config(readBool("Plugins", "LoadSpecialK"));
             LoadReShade.set_from_config(readBool("Plugins", "LoadReShade"));
             ReShadeAddedEffects.set_from_config(readString("ReShade", "AddedEffects"));
-            LoadCustomAmdxc64OnRdna2.set_from_config(readBool("Plugins", "LoadCustomAmdxc64OnRdna2"));
             LoadAsiPlugins.set_from_config(readBool("Plugins", "LoadAsiPlugins"));
             NvidiaMfgUnlock.set_from_config(readBool("Plugins", "NvidiaMfgUnlock"));
             LateAsiPluginsDelay.set_from_config(readInt("Plugins", "LateAsiPluginsDelay"));
@@ -1017,7 +1047,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
                         DLSSFeaturePath.set_volatile_value(d4r);
                 }
             }
-            NvapiDllPath.set_from_config(readWString("Libraries", "NvapiPath"));
 
             FfxDx12Path.set_from_config(readWString("Libraries", "FfxDx12Path"));
             FfxDx12SRPath.set_from_config(readWString("Libraries", "FfxDx12SRPath"));
@@ -1035,7 +1064,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
         }
 
         // Relative paths are based on Opti's folder
-        for (auto path : { &MainDllPath, &NvngxPath, &NVNGX_DLSS_Library, &DLSSFeaturePath, &NvapiDllPath, &FfxDx12Path,
+        for (auto path : { &MainDllPath, &NvngxPath, &NVNGX_DLSS_Library, &DLSSFeaturePath, &FfxDx12Path,
                            &FfxDx12SRPath, &FfxDx12FGPath, &FfxDx12RRPath, &FfxDx12RCPath, &FfxVkPath, &FfxVkSRPath,
                            &FfxVkFGPath, &XeSSLibrary, &XeFGLibrary, &XeLLLibrary, &XeSSDx11Library, &PluginPath })
         {
@@ -1052,6 +1081,13 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             {
                 if (auto v = readEnum<FSR4Support>("FSR", "Fsr4ForceModel"))
                     Fsr4GpuSupport.set_from_config(*v);
+            }
+
+            // Named LatencyFlexMode before LatencyFleX 2
+            if (!FN_LatencyFlex1Mode.has_value())
+            {
+                if (auto v = readEnum<LFX1Mode>("fakenvapi", "LatencyFlexMode"))
+                    FN_LatencyFlex1Mode.set_from_config(*v);
             }
         }
 
@@ -1618,6 +1654,12 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->FGModifyBufferState.value_for_config()).c_str());
         ini.SetValue("FrameGen", "ModifySCIndex", GetBoolValue(Instance()->FGModifySCIndex.value_for_config()).c_str());
         ini.SetValue("FrameGen", "HudCutoff", GetFloatValue(Instance()->FGHudCutoff.value_for_config()).c_str());
+
+        std::string overlap =
+            Instance()->FGOverlap.value_for_config().transform(EnumToCode<FGOverlapMode>).value_or("auto");
+        ini.SetValue("FrameGen", "Overlap", overlap.c_str());
+        ini.SetValue("FrameGen", "OverlapMaxFrames",
+                     GetIntValue(Instance()->FGOverlapMaxFrames.value_for_config()).c_str());
     }
 
     // FSR FG output
@@ -1755,8 +1797,6 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->FGAlwaysTrackHeaps.value_for_config()).c_str());
         ini.SetValue("OptiFG", "ResourceBlocking",
                      GetBoolValue(Instance()->FGResourceBlocking.value_for_config()).c_str());
-        ini.SetValue("OptiFG", "MakeDepthCopy", GetBoolValue(Instance()->FGMakeDepthCopy.value_for_config()).c_str());
-        ini.SetValue("OptiFG", "MakeMVCopy", GetBoolValue(Instance()->FGMakeMVCopy.value_for_config()).c_str());
 
         ini.SetValue("OptiFG", "HudfixDisableRTV",
                      GetBoolValue(Instance()->FGHudfixDisableRTV.value_for_config()).c_str());
@@ -1974,6 +2014,20 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
         ini.SetValue("CAS", "OptiSharpenModel", GetIntValue(Instance()->OptiSharpenModel.value_for_config()).c_str());
         ini.SetValue("CAS", "OptiSharpenDebugView",
                      GetIntValue(Instance()->OptiSharpenDebugView.value_for_config()).c_str());
+        ini.SetValue("CAS", "OptiSharpenTexture",
+                     GetFloatValue(Instance()->OptiSharpenTexture.value_for_config()).c_str());
+
+#ifdef OPTI_LIMITER_TEST
+        ini.SetValue("CAS", "LimiterPreset", GetIntValue(Instance()->LimiterPreset.value_for_config()).c_str());
+        ini.SetValue("CAS", "LimiterShowPreset",
+                     GetBoolValue(Instance()->LimiterShowPreset.value_for_config()).c_str());
+
+        for (int i = 0; i < 3; i++)
+        {
+            ini.SetValue("CAS", LimiterSharpnessKeys[i],
+                         GetFloatValue(Instance()->LimiterSharpness[i].value_for_config()).c_str());
+        }
+#endif
 
         ini.SetValue("CAS", "SharpenerDebug",
                      GetBoolValue(Instance()->MotionSharpnessDebug.value_for_config()).c_str());
@@ -2093,6 +2147,10 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
         ini.SetValue("Menu", "ClassicLayout", GetBoolValue(Instance()->MenuClassicLayout.value_for_config()).c_str());
         ini.SetValue("Menu", "UiTheme", Instance()->MenuUiTheme.value_for_config_or("auto").c_str());
         ini.SetValue("Menu", "UiPresentation", Instance()->MenuUiPresentation.value_for_config_or("auto").c_str());
+        ini.SetValue("Menu", "UiStyleSeen", GetBoolValue(Instance()->MenuStyleSeen.value_for_config()).c_str());
+        ini.SetValue("Menu", "UiExpert", GetBoolValue(Instance()->MenuExpert.value_for_config()).c_str());
+        ini.SetValue("Menu", "UiDoctor", GetBoolValue(Instance()->MenuDoctor.value_for_config()).c_str());
+        ini.SetValue("Menu", "UiGround", GetFloatValue(Instance()->MenuGround.value_for_config()).c_str());
         ini.SetValue("Menu", "SidebarWide", GetBoolValue(Instance()->MenuSidebarWide.value_for_config()).c_str());
         ini.SetValue("Menu", "IlionInfoLine", GetBoolValue(Instance()->IlionInfoLine.value_for_config()).c_str());
         ini.SetValue("Menu", "CustomTabCards", Instance()->CustomTabCards.value_for_config_or("auto").c_str());
@@ -2263,7 +2321,6 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
         ini.SetValue("Spoofing", "Dxgi", GetBoolValue(Instance()->DxgiSpoofing.value_for_config()).c_str());
         ini.SetValue("Spoofing", "DxgiFactoryWrapping",
                      GetBoolValue(Instance()->DxgiFactoryWrapping.value_for_config()).c_str());
-        ini.SetValue("Spoofing", "DxgiBlacklist", Instance()->DxgiBlacklist.value_for_config_or("auto").c_str());
         ini.SetValue("Spoofing", "Vulkan", GetBoolValue(Instance()->VulkanSpoofing.value_for_config()).c_str());
         ini.SetValue("Spoofing", "VulkanExtensionSpoofing",
                      GetBoolValue(Instance()->VulkanExtensionSpoofing.value_for_config()).c_str());
@@ -2304,8 +2361,6 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
         ini.SetValue("Plugins", "LoadSpecialK", GetBoolValue(Instance()->LoadSpecialK.value_for_config()).c_str());
         ini.SetValue("Plugins", "LoadReShade", GetBoolValue(Instance()->LoadReShade.value_for_config()).c_str());
         ini.SetValue("ReShade", "AddedEffects", Instance()->ReShadeAddedEffects.value_for_config_or("auto").c_str());
-        ini.SetValue("Plugins", "LoadCustomAmdxc64OnRdna2",
-                     GetBoolValue(Instance()->LoadCustomAmdxc64OnRdna2.value_for_config()).c_str());
         ini.SetValue("Plugins", "LoadAsiPlugins", GetBoolValue(Instance()->LoadAsiPlugins.value_for_config()).c_str());
         ini.SetValue("Plugins", "NvidiaMfgUnlock", GetBoolValue(Instance()->NvidiaMfgUnlock.value_for_config()).c_str());
         ini.SetValue("Plugins", "LateAsiPluginsDelay",
@@ -2315,11 +2370,8 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
     // fakenvapi
     {
         ini.SetValue("fakenvapi", "UseFakenvapi", GetBoolValue(Instance()->UseFakenvapi.value_for_config()).c_str());
-        ini.SetValue("fakenvapi", "ForceXeLL", GetBoolValue(Instance()->ForceXeLL.value_for_config()).c_str());
-        ini.SetValue("fakenvapi", "ForceLatencyFlex",
-                     GetBoolValue(Instance()->FN_ForceLatencyFlex.value_for_config()).c_str());
-        ini.SetValue("fakenvapi", "LatencyFlexMode",
-                     GetIntValue(Instance()->FN_LatencyFlexMode.value_for_config()).c_str());
+        ini.SetValue("fakenvapi", "LatencyFlex1Mode",
+                     GetIntValue(Instance()->FN_LatencyFlex1Mode.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "ForceReflex", GetIntValue(Instance()->FN_ForceReflex.value_for_config()).c_str());
         ini.SetValue("fakenvapi", "IlionLatencyMode",
                      GetIntValue(Instance()->IlionLatencyMode.value_for_config()).c_str());
@@ -2382,8 +2434,6 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
                      wstring_to_string(Instance()->DLSSFeaturePath.value_for_config_or(L"auto")).c_str());
         ini.SetValue("Libraries", "NvngxDlssPath",
                      wstring_to_string(Instance()->NVNGX_DLSS_Library.value_for_config_or(L"auto")).c_str());
-        ini.SetValue("Libraries", "NvapiPath",
-                     wstring_to_string(Instance()->NvapiDllPath.value_for_config_or(L"auto")).c_str());
 
         ini.SetValue("Libraries", "FfxDx12Path",
                      wstring_to_string(Instance()->FfxDx12Path.value_for_config_or(L"auto")).c_str());
@@ -2416,6 +2466,7 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
     {
         ini.Delete("FSR", "Fsr4ForceEnableInt8");
         ini.Delete("FSR", "Fsr4ForceModel");
+        ini.Delete("fakenvapi", "LatencyFlexMode");
         ini.Delete("Nukems", "MakeDepthCopy", true);
     }
 
@@ -2456,6 +2507,10 @@ bool Config::SaveMenuPreferences()
     const std::string classicLayout = GetBoolValue(Instance()->MenuClassicLayout.value_for_config());
     const std::string uiTheme = Instance()->MenuUiTheme.value_for_config_or("auto");
     const std::string uiPresentation = Instance()->MenuUiPresentation.value_for_config_or("auto");
+    const std::string uiStyleSeen = GetBoolValue(Instance()->MenuStyleSeen.value_for_config());
+    const std::string uiExpert = GetBoolValue(Instance()->MenuExpert.value_for_config());
+    const std::string uiDoctor = GetBoolValue(Instance()->MenuDoctor.value_for_config());
+    const std::string uiGround = GetFloatValue(Instance()->MenuGround.value_for_config());
     const std::string sidebarWide = GetBoolValue(Instance()->MenuSidebarWide.value_for_config());
     const std::string infoLine = GetBoolValue(Instance()->IlionInfoLine.value_for_config());
     const std::string reshadeAdded = Instance()->ReShadeAddedEffects.value_for_config_or("auto");
@@ -2470,6 +2525,10 @@ bool Config::SaveMenuPreferences()
     ini.SetValue("Menu", "ClassicLayout", classicLayout.c_str());
     ini.SetValue("Menu", "UiTheme", uiTheme.c_str());
     ini.SetValue("Menu", "UiPresentation", uiPresentation.c_str());
+    ini.SetValue("Menu", "UiStyleSeen", uiStyleSeen.c_str());
+    ini.SetValue("Menu", "UiExpert", uiExpert.c_str());
+    ini.SetValue("Menu", "UiDoctor", uiDoctor.c_str());
+    ini.SetValue("Menu", "UiGround", uiGround.c_str());
     ini.SetValue("Menu", "SidebarWide", sidebarWide.c_str());
     ini.SetValue("Menu", "IlionInfoLine", infoLine.c_str());
     ini.SetValue("ReShade", "AddedEffects", reshadeAdded.c_str());
@@ -2486,6 +2545,10 @@ bool Config::SaveMenuPreferences()
     file.SetValue("Menu", "ClassicLayout", classicLayout.c_str());
     file.SetValue("Menu", "UiTheme", uiTheme.c_str());
     file.SetValue("Menu", "UiPresentation", uiPresentation.c_str());
+    file.SetValue("Menu", "UiStyleSeen", uiStyleSeen.c_str());
+    file.SetValue("Menu", "UiExpert", uiExpert.c_str());
+    file.SetValue("Menu", "UiDoctor", uiDoctor.c_str());
+    file.SetValue("Menu", "UiGround", uiGround.c_str());
     file.SetValue("Menu", "SidebarWide", sidebarWide.c_str());
     file.SetValue("Menu", "IlionInfoLine", infoLine.c_str());
     file.SetValue("ReShade", "AddedEffects", reshadeAdded.c_str());

@@ -211,11 +211,9 @@ enum class Scaler : uint32_t
 {
     FSR1 = 0,
     Bicubic = 1,
-    CatmullRom = 2,
-    Lanczos2 = 3,
+    // Don't reuse 2, 3, 5 and 6. Older ini files have them for scalers that no longer exist, Config::Reload maps
+    // them to the remaining ones
     Lanczos3 = 4,
-    Kaiser2 = 5,
-    Kaiser3 = 6,
     Magic = 7,
     Count
 };
@@ -228,7 +226,7 @@ enum class ForceReflex : uint32_t
     Count
 };
 
-enum class LFXMode : uint32_t
+enum class LFX1Mode : uint32_t
 {
     Conservative,
     Aggressive,
@@ -252,7 +250,7 @@ enum class LowLatencyMode : uint32_t
 {
     None,
     Auto,
-    LatencyFlex,
+    LatencyFlex1, // The original LatencyFleX
     AntiLag2,
     XeLL,
     AntiLagVk,
@@ -260,6 +258,25 @@ enum class LowLatencyMode : uint32_t
     FpsLimiter,
     LatencyFlex2, // OptiScaler's LatencyFleX 2, D3D12, D3D11 on DXVK and Vulkan
     _
+};
+
+// Overlap of the frame generation with the game's next frame (framegen/overlap/), where the game's next frame may start
+enum class FGOverlapMode : uint32_t
+{
+    Off,
+    AfterFirstFrame, // after the first generated frame of the set
+    AfterCapture,    // after the capture of the set's inputs
+};
+
+template <> struct EnumConfig<FGOverlapMode>
+{
+    static constexpr auto default_value = FGOverlapMode::Off;
+
+    static constexpr std::pair<FGOverlapMode, std::string_view> mapping[] = {
+        { FGOverlapMode::Off, "off" },
+        { FGOverlapMode::AfterFirstFrame, "afterfirstframe" },
+        { FGOverlapMode::AfterCapture, "aftercapture" },
+    };
 };
 
 // What fills the parts of the screen that nothing else covers, the values are the shaders' EdgeMode
@@ -341,6 +358,22 @@ template <> struct EnumConfig<ReprojectionCameraTranslation>
         { ReprojectionCameraTranslation::OrbitOnly, "orbit" },
         { ReprojectionCameraTranslation::None, "none" }
     };
+};
+
+enum class MenuTheme : uint32_t
+{
+    Dark,
+    Light,
+    Modern, // Comes with its own colors, font and sizes
+};
+
+template <> struct EnumConfig<MenuTheme>
+{
+    static constexpr auto default_value = MenuTheme::Dark;
+
+    static constexpr std::pair<MenuTheme, std::string_view> mapping[] = { { MenuTheme::Dark, "dark" },
+                                                                          { MenuTheme::Light, "light" },
+                                                                          { MenuTheme::Modern, "modern" } };
 };
 
 class Config
@@ -432,7 +465,6 @@ class Config
     CustomOptional<std::wstring, NoDefault> NvngxPath;
     CustomOptional<std::wstring, NoDefault> NVNGX_DLSS_Library;
     CustomOptional<std::wstring, NoDefault> DLSSFeaturePath;
-    CustomOptional<std::wstring, NoDefault> NvapiDllPath;
 
     // Sharpness
     CustomOptional<SharpenShader> SharpnessShader { SharpenShader::RCAS };
@@ -455,9 +487,18 @@ class Config
     CustomOptional<int> BabaNeuralDebugView { 0 };         // 0 = normal, 1 = sharpening map, 2 = residual map
 
     // OptiSharpen
-    // 0 = Natural D10, 1 = B50-E1, 2 = Crisp D10 p50, 3 = GT-16-Rich (fp32 on Dx11, fp16 packed on Dx12 / Vulkan)
-    CustomOptional<int> OptiSharpenModel { 0 };
-    CustomOptional<int> OptiSharpenDebugView { 0 }; // 0 = normal, 1 = sharpening map, 2 = change magnitude
+    // 0 = Natural D10, 1 = B50-E1, 2 = Crisp D10 p50 (fp32 on Dx11, fp16 packed on Dx12 / Vulkan)
+    CustomOptional<int> OptiSharpenModel { 1 };
+    CustomOptional<int> OptiSharpenDebugView { 0 };    // 0 = normal, 1 = sharpening map, 2 = change magnitude
+    CustomOptional<float> OptiSharpenTexture { 1.5f }; // 0 = off, 1.5 = light, 2.9 = strong
+#ifdef OPTI_LIMITER_TEST
+    // B50-E1 limiter comparison, test builds only. 0 = production, 1 = Low-P off, 2 = Low-P, HC and HM off
+    CustomOptional<int> LimiterPreset { 0 };
+    CustomOptional<bool> LimiterShowPreset { true };
+    CustomOptional<float, NoDefault> LimiterSharpness[3]; // Per preset, no value means Sharpness
+    static constexpr const char* LimiterSharpnessKeys[3] = { "LimiterSharpnessProduction", "LimiterSharpnessLowPOff",
+                                                             "LimiterSharpnessAllOff" };
+#endif
 
     // MAS
     CustomOptional<bool> MotionSharpnessEnabled { false };
@@ -578,7 +619,11 @@ class Config
     CustomOptional<std::string> MenuLanguage { "es" };
     CustomOptional<bool> MenuBasicMode { false };
     CustomOptional<bool> MenuClassicLayout { false }; // ILION dev.57: the menu as it was before the new interface
-    CustomOptional<std::string> MenuUiTheme { "industrial" }; // ILION dev.70: industrial, olive or traditional (ClassicLayout=true is traditional)
+    CustomOptional<std::string> MenuUiTheme { "industrial" }; // industrial, olive, green, blue or white (ClassicLayout=true of old versions: industrial)
+    CustomOptional<bool> MenuStyleSeen { false }; // the notice of the new styles was answered: it is shown once
+    CustomOptional<float> MenuGround { 0.0f };   // the ground of the styles: -1 black, 0 as each style is, 1 lighter
+    CustomOptional<bool> MenuDoctor { true };     // ILION designs: the Doctor of frame generation and upscaling
+    CustomOptional<bool> MenuExpert { false };    // ILION designs: the complete cards in a last tab of each section
     CustomOptional<std::string> MenuUiPresentation { "full" }; // ILION dev.73: full or compact, for Industrial and Clean Olive
     CustomOptional<bool> MenuSidebarWide { false };   // ILION dev.57: the sidebar of the new interface with names
     CustomOptional<bool> MenuEssentialMode { false }; // ILION: Essential mode, the full tabs under a strip of status screens. BasicMode wins
@@ -633,7 +678,6 @@ class Config
     CustomOptional<bool> MipmapBiasOverrideAll { false };
 
     CustomOptional<int, NoDefault> AnisotropyOverride; // disabled by default
-    CustomOptional<bool> OverrideShaderSampler { true };
     CustomOptional<bool> AnisotropyModifyComp { true };
     CustomOptional<bool> AnisotropyModifyMinMax { true };
     CustomOptional<bool> AnisotropySkipPointFilter { true };
@@ -747,8 +791,7 @@ class Config
     CustomOptional<bool, SoftDefault> DxgiSpoofing { true };
     CustomOptional<bool> DxgiFactoryWrapping { false };
     CustomOptional<bool, SoftDefault> StreamlineSpoofing { true };
-    CustomOptional<std::string, NoDefault> DxgiBlacklist; // disabled by default
-    CustomOptional<int, NoDefault> DxgiVRAM;              // disabled by default
+    CustomOptional<int, NoDefault> DxgiVRAM; // disabled by default
     CustomOptional<bool, SoftDefault> VulkanSpoofing { false };
     CustomOptional<bool, SoftDefault> VulkanExtensionSpoofing { false };
     CustomOptional<int, NoDefault> VulkanVRAM; // disabled by default
@@ -776,7 +819,6 @@ class Config
     CustomOptional<bool> LoadSpecialK { false };
     CustomOptional<bool> LoadReShade { false };
     CustomOptional<std::string, NoDefault> ReShadeAddedEffects; // ILION: effects added to the ReShade panel, "file|technique;..."
-    CustomOptional<bool> LoadCustomAmdxc64OnRdna2 { false };
     CustomOptional<bool> LoadAsiPlugins { true }; // ILION 1.5.1: on, as the 1.4.1.2 ini had it (XeMFG variants, MFG-Unlocker, OptiPatcher)
     // ILION v1.4.1.3: NVIDIA's DLSS FG stays at 2X on RTX 40/30/20 (Streamline reports one generated frame), and so do the
     // DLSSG replacements (XMX, DLSSG-XeFG, ANR FG). MFG-Unlocker (dashdogy, its XeMFG variant folder) lifts that limit.
@@ -807,12 +849,16 @@ class Config
     CustomOptional<FrameTimeSource> FTInput { FrameTimeSource::Input };
     CustomOptional<bool> FGReprojectionEnabled { false }; // WIP Not saved or loaded
 
+    // FG overlap, D3D12 with DLSSG via Nvngx as FG Input, or the DLSSG or Flip Meter output. Vulkan with the DLSSG
+    // output: anything but Off is DLSSGQueueParallelismMode::eBlockNoClientQueues
+    CustomOptional<FGOverlapMode> FGOverlap { FGOverlapMode::Off };
+    // Most generated frames of a set the game's next frame runs beside, 0 = no limit
+    CustomOptional<int> FGOverlapMaxFrames { 3 };
+
     // OptiFG
     // Unset (auto) follows the game's DLSSG state when FG Input is DLSSG, use IsFGEnabled() to read
     CustomOptional<bool, SoftDefault> FGEnabled { false };
     CustomOptional<bool> FGUseMutexForSwapchain { true };
-    CustomOptional<bool> FGMakeMVCopy { true };
-    CustomOptional<bool> FGMakeDepthCopy { true };
     CustomOptional<bool> FGResourceFlip { false };
     CustomOptional<bool> FGResourceFlipOffset { false };
     CustomOptional<bool> FGHudlessFlip { false };
@@ -935,9 +981,7 @@ class Config
 
     // fakenvapi
     CustomOptional<bool, SoftDefault> UseFakenvapi { true };
-    CustomOptional<bool> ForceXeLL { false };
-    CustomOptional<bool> FN_ForceLatencyFlex { false };
-    CustomOptional<LFXMode> FN_LatencyFlexMode { LFXMode::Conservative };
+    CustomOptional<LFX1Mode> FN_LatencyFlex1Mode { LFX1Mode::Conservative };
     CustomOptional<ForceReflex> FN_ForceReflex { ForceReflex::InGame };
     // ILION Intelligent Activation: 0 automatic, 1 manual, 2 off. Not set: derived from the options above
     CustomOptional<int, NoDefault> IlionLatencyMode;

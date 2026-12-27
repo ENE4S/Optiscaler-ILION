@@ -9,16 +9,15 @@
 
 namespace IlionShell
 {
-constexpr float W = 1600.0f;
-constexpr float H = 1000.0f;
+static float W = 1600.0f; // 1760 in the designs on trial, which have the information panel at the right
+static float H = 1000.0f; // 1012 in the designs on trial: air under the last row
 // ILION dev.73: the Compact presentation's window, in the same design units (so the same scale and fonts)
 constexpr float kCompactW = 720.0f;
 constexpr float kCompactH = 960.0f;
 constexpr float kSputnikW = 1120.0f; // ILION v1.4.1.1: SPUTNIK, one screen
 constexpr float kSputnikH = 760.0f;
 static float sputnikH = kSputnikH;             // the window's height, from the blocks measured last frame
-static float sputnikContent[3] = { 96.f, 180.f, 90.f }; // each block's controls, measured (units)
-static bool sputnikDrawing = false; // the Home controls drawn for SPUTNIK: no Dynamic MFG, latency essentials only
+static float sputnikContent[3] = { 170.f, 170.f, 170.f }; // each block's controls, measured (units)
 
 static float S = 1.0f;
 static ImVec2 O;
@@ -54,6 +53,7 @@ namespace pal
 inline const ImVec4& Bg = IlionTheme::ShellPal::Bg;
 inline const ImVec4& Panel = IlionTheme::ShellPal::Panel;
 inline const ImVec4& PanelHi = IlionTheme::ShellPal::PanelHi;
+inline const ImVec4& Field = IlionTheme::ShellPal::Field;
 inline const ImVec4& Line = IlionTheme::ShellPal::Line;
 inline const ImVec4& Text = IlionTheme::ShellPal::Text;
 inline const ImVec4& Text2 = IlionTheme::ShellPal::Text2;
@@ -68,6 +68,11 @@ static ImVec4 Mix(const ImVec4& a, const ImVec4& b, float t)
 {
     return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t);
 }
+
+using IlionTheme::Design;
+// Background of fields and of lists: the palette's own in the new designs
+static ImVec4 FieldTone() { return Design() ? IlionTheme::ShellPal::Field : ImVec4(0.07f, 0.082f, 0.075f, 1.f); }
+static ImVec4 PopupTone() { return Design() ? Mix(IlionTheme::ShellPal::Bg, IlionTheme::ShellPal::Panel, 0.6f) : ImVec4(0.05f, 0.06f, 0.055f, 0.98f); }
 
 static ImVec4 Tone(const ImVec4& c, float a = 1.f) { return toneMapColor(ImVec4(c.x, c.y, c.z, c.w * a)); }
 static ImU32 Col(const ImVec4& c, float a = 1.f) { return ImGui::GetColorU32(Tone(c, a)); }
@@ -102,6 +107,8 @@ static void SetApplied(Apply a)
 // ---------------------------------------------------------------------------------------------------------------------
 static ImVec4 LedColor(Led l)
 {
+    if (Design() && (l == Led::Green || l == Led::Red))
+        return l == Led::Green ? IlionTheme::PilotOn : IlionTheme::PilotOff;
     switch (l)
     {
     case Led::Green:
@@ -122,6 +129,14 @@ static void LedAt(ImDrawList* dl, ImVec2 c, float r, Led l)
 {
     const ImVec4 col = LedColor(l);
     const ImVec2 pc = P(c);
+
+    if (Design())
+    {
+        if (l != Led::Off)
+            dl->AddCircleFilled(pc, U(r * 1.8f), Col(col, 0.22f));
+        dl->AddCircleFilled(pc, U(r), Col(l != Led::Off ? col : Mix(pal::Panel, pal::Text2, 0.45f)));
+        return;
+    }
 
     if (l != Led::Off && IlionTheme::shellLemonPilots)
     {
@@ -147,15 +162,19 @@ static void LedAt(ImDrawList* dl, ImVec2 c, float r, Led l)
     }
 }
 
+// Clean Olive in full has its small letters bigger; the figures and the brand stay as they are
+static float Fs(float size) { return IlionTheme::letter == 1.0f || size >= 24.f ? size : (std::min)(size * IlionTheme::letter, 24.f); }
+static float Fs(ImFont* f, float size) { return f == fUi ? Fs(size) : size; }
+
 static void Text(ImFont* f, float size, ImVec2 p, const ImVec4& c, const char* t)
 {
-    ImGui::GetWindowDrawList()->AddText(f, U(size), P(p), Col(c), t);
+    ImGui::GetWindowDrawList()->AddText(f, U(Fs(f, size)), P(p.x, p.y - (Fs(f, size) - size) * 0.5f), Col(c), t);
 }
 
 // Size in units of the prototype
 static ImVec2 Measure(ImFont* f, float size, const char* t)
 {
-    const ImVec2 px = f->CalcTextSizeA(U(size), FLT_MAX, 0.f, t);
+    const ImVec2 px = f->CalcTextSizeA(U(Fs(f, size)), FLT_MAX, 0.f, t);
     return ImVec2(px.x / S, px.y / S);
 }
 
@@ -353,6 +372,11 @@ static float HeaderFacts(ImFont* f, float size, float rightX, float y, float sep
 static void PanelRect(ImVec2 a, ImVec2 b, bool hi = false, const ImVec4* accent = nullptr)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (Design())
+    {
+        dl->AddRectFilled(P(a), P(b), Col(hi ? pal::PanelHi : pal::Panel), IlionTheme::shellCardRound);
+        return;
+    }
     dl->AddRectFilled(P(a), P(b), Col(hi ? pal::PanelHi : pal::Panel), U(4.f));
     dl->AddRect(P(a), P(b), Col(accent ? *accent : pal::Line, accent ? 0.9f : 1.f), U(4.f), 0, accent ? U(1.5f) : 1.f);
 }
@@ -366,6 +390,33 @@ static bool Button(const char* id, const char* label, ImVec2 size, bool on = fal
     const bool hov = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 q(p.x + size.x, p.y + size.y);
+    if (Design())
+    {
+        if (fsize == 17.f)
+            fsize = 20.f;
+        // The chosen one filled with the accent; the name centred, smaller only when it doesn't fit
+        if (IlionTheme::White())
+        {
+            // Square, with a thin edge; the chosen one in black, and in orange the one that matters
+            const bool main = &accent == &pal::Orange;
+            const ImVec4 fill = main ? Mix(pal::Green, pal::Text, held ? 0.3f : hov ? 0.15f : 0.f) : on ? pal::Text : held ? pal::Field : hov ? pal::PanelHi : pal::Panel;
+            dl->AddRectFilled(P(p), P(q), Col(fill), IlionTheme::shellRound);
+            if (!main && !on)
+                dl->AddRect(P(p), P(q), Col(hov ? pal::Text : pal::Dim), IlionTheme::shellRound, 0, 1.f);
+            while (fsize > 13.f && Measure(fUi, fsize, label).x > size.x - 20)
+                fsize -= 0.5f;
+            const ImVec2 t = Measure(fUi, fsize, label);
+            Text(fUi, fsize, ImVec2(p.x + (size.x - t.x) * 0.5f, p.y + (size.y - t.y) * 0.5f), main || on ? IlionTheme::OnAccent : pal::Text, label);
+            return pressed;
+        }
+        const ImVec4 fill = on ? pal::Green : held ? Mix(pal::PanelHi, pal::Text, 0.1f) : hov ? pal::PanelHi : pal::Field;
+        dl->AddRectFilled(P(p), P(q), Col(fill), IlionTheme::shellRound);
+        while (fsize > 13.f && Measure(fUi, fsize, label).x > size.x - 20)
+            fsize -= 0.5f;
+        const ImVec2 t = Measure(fUi, fsize, label);
+        dl->AddText(fUi, U(Fs(fsize)), P(p.x + (size.x - t.x) * 0.5f, p.y + (size.y - t.y) * 0.5f), Col(on ? IlionTheme::OnAccent : pal::Text), label);
+        return pressed;
+    }
     const ImVec4 top = on ? Mix(pal::Panel, accent, 0.22f) : (hov ? pal::PanelHi : ImVec4(0.07f, 0.082f, 0.075f, 1.f));
     const ImVec4 bot = Mix(top, ImVec4(0, 0, 0, 1), held ? 0.1f : 0.35f);
     dl->AddRectFilledMultiColor(P(p), P(q), Col(top), Col(top), Col(bot), Col(bot));
@@ -375,8 +426,10 @@ static bool Button(const char* id, const char* label, ImVec2 size, bool on = fal
     dl->AddRect(P(p), P(q), Col(on ? accent : (hov ? Mix(pal::Line, accent, 0.4f) : pal::Line)), U(4.f), 0,
                 on ? U(1.6f) : 1.f);
     dl->AddLine(P(p.x + 2, p.y + 1), P(q.x - 2, p.y + 1), Col(ImVec4(1, 1, 1, on ? 0.10f : 0.05f)));
+    while (IlionTheme::letter > 1.0f && fsize > 13.f && Measure(fUi, fsize, label).x > size.x - 12)
+        fsize -= 0.5f;
     const ImVec2 ts = Measure(fUi, fsize, label);
-    dl->AddText(fUi, U(fsize), P(p.x + (size.x - ts.x) * 0.5f, p.y + (size.y - ts.y) * 0.5f), Col(on ? pal::Text : pal::Text2),
+    dl->AddText(fUi, U(Fs(fsize)), P(p.x + (size.x - ts.x) * 0.5f, p.y + (size.y - ts.y) * 0.5f), Col(on ? pal::Text : pal::Text2),
                 label);
     return pressed;
 }
@@ -390,6 +443,8 @@ static void SaveSettingsNow()
 {
     saveFlashOk = Config::Instance()->SaveIni();
     saveFlashAt = ImGui::GetTime();
+    if (saveFlashOk)
+        IlionChanges::Saved();
 }
 
 static void DrawSaveFlash()
@@ -408,19 +463,19 @@ static void DrawSaveFlash()
 // Style of the drop-down lists of the system, around BeginCombo
 static void PushComboStyle()
 {
-    ImGui::PushFont(fUi, U(18.f));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, Tone(pal::Panel));
+    ImGui::PushFont(fUi, U(Fs(18.f)));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, Tone(Design() ? pal::Field : pal::Panel));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, Tone(pal::PanelHi));
     ImGui::PushStyleColor(ImGuiCol_Border, Tone(pal::Line));
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, Tone(ImVec4(0.05f, 0.06f, 0.055f, 0.98f)));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, Tone(PopupTone()));
     ImGui::PushStyleColor(ImGuiCol_Header, Tone(Mix(pal::Panel, pal::Green, 0.25f)));
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, Tone(Mix(pal::Panel, pal::Green, 0.15f)));
-    ImGui::PushStyleColor(ImGuiCol_Button, Tone(Mix(pal::Panel, pal::Green, 0.10f)));
+    ImGui::PushStyleColor(ImGuiCol_Button, Tone(Design() ? pal::Field : Mix(pal::Panel, pal::Green, 0.10f)));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Tone(Mix(pal::Panel, pal::Green, 0.22f)));
     ImGui::PushStyleColor(ImGuiCol_Text, Tone(pal::Text));
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Sz(14.f, 12.f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, U(4.f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, Design() ? 0.f : 1.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, Design() ? IlionTheme::shellRound : U(4.f));
 }
 
 static void PopComboStyle()
@@ -432,25 +487,8 @@ static void PopComboStyle()
 
 static void Label(const char* t, const ImVec4& c = pal::Text2, float size = 17.f)
 {
-    ImGui::PushFont(sputnikDrawing ? fBrand : fUi, U(size));
+    ImGui::PushFont(shellSputnik ? fBrand : fUi, U(shellSputnik ? size : Fs(size)));
     ImGui::TextColored(Tone(c), "%s", t);
-    ImGui::PopFont();
-}
-
-// ILION: one line of parts, each in its own colour (a reading's values apart from its words), as Label: no wrapping
-static void LabelParts(std::initializer_list<std::pair<std::string, ImVec4>> parts, float size = 17.f)
-{
-    ImGui::PushFont(sputnikDrawing ? fBrand : fUi, U(size));
-    bool first = true;
-    for (const auto& [text, colour] : parts)
-    {
-        if (text.empty())
-            continue;
-        if (!first)
-            ImGui::SameLine(0.0f, 0.0f);
-        first = false;
-        ImGui::TextColored(Tone(colour), "%s", text.c_str());
-    }
     ImGui::PopFont();
 }
 
@@ -458,8 +496,9 @@ static void LabelParts(std::initializer_list<std::pair<std::string, ImVec4>> par
 static void Badge(ImVec2 p, float s, const char* mono, const ImVec4& tint)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(P(p), P(p.x + s, p.y + s), Col(Mix(ImVec4(0.03f, 0.035f, 0.033f, 1), tint, 0.10f)), U(4.f));
-    dl->AddRect(P(p), P(p.x + s, p.y + s), Col(tint, 0.55f), U(4.f), 0, U(1.2f));
+    dl->AddRectFilled(P(p), P(p.x + s, p.y + s), Col(Mix(Design() ? pal::Bg : ImVec4(0.03f, 0.035f, 0.033f, 1), tint, 0.10f)), Design() ? IlionTheme::shellRound : U(4.f));
+    if (!Design())
+        dl->AddRect(P(p), P(p.x + s, p.y + s), Col(tint, 0.55f), U(4.f), 0, U(1.2f));
     const ImVec2 c(p.x + s * 0.5f, p.y + s * 0.5f);
     const float th = U((std::max)(1.5f, s * 0.045f));
     const auto centred = [&](const char* t, float fs, float dy = 0.f)
@@ -621,10 +660,11 @@ static void Pill(const char* text, Led l)
     const ImVec2 q(p.x + ts.x + 46.f, p.y + 32.f);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec4 c = LedColor(l);
-    dl->AddRectFilled(P(p), P(q), Col(Mix(pal::Bg, c, 0.08f)), U(4.f));
-    dl->AddRect(P(p), P(q), Col(c, 0.45f), U(4.f));
+    dl->AddRectFilled(P(p), P(q), Col(Design() ? pal::Field : Mix(pal::Bg, c, 0.08f)), Design() ? U(16.f) : U(4.f));
+    if (!Design())
+        dl->AddRect(P(p), P(q), Col(c, 0.45f), U(4.f));
     LedAt(dl, ImVec2(p.x + 17.f, p.y + 16.f), 6.f, l);
-    dl->AddText(fUi, U(18.f), P(p.x + 32.f, p.y + 6.f), Col(c), text);
+    dl->AddText(fUi, U(Fs(18.f)), P(p.x + 32.f, p.y + 6.f - (Fs(18.f) - 18.f) * 0.5f), Col(c), text);
     ImGui::Dummy(Sz(q.x - p.x, q.y - p.y));
 }
 
@@ -649,10 +689,57 @@ static bool Fold(const char* id, const char* title, bool* open, int icon, float 
     return *open;
 }
 
+// The memory of the PC, read once a second. ullTotalPhys 0: not known
+static const MEMORYSTATUSEX& SystemMemory()
+{
+    static ULONGLONG tick = 0;
+    static MEMORYSTATUSEX memory {};
+    if (GetTickCount64() - tick > 1000)
+    {
+        memory.dwLength = sizeof(memory);
+        if (!GlobalMemoryStatusEx(&memory))
+            memory.ullTotalPhys = 0;
+        tick = GetTickCount64();
+    }
+    return memory;
+}
+
+// The implementations of an upscaling family inside an open combo. words: with the state of each one after its name
+static void UpscalerVariantItems(const UpscalerCatalog& catalog, int family, bool words, ImFont* tipFont = nullptr)
+{
+    for (const auto& v : catalog.variants)
+    {
+        if (v.family != family)
+            continue;
+        std::string label = v.name;
+        if (const char* word = StatusWord(v.status); words && *word != 0)
+            label += StrFmt("  [%s]", Tr(word));
+        label += "###" + (v.entry != nullptr ? wstring_to_string(v.entry->key) : v.isDefault ? std::string("default") : v.name);
+        ImGui::BeginDisabled(!v.usable);
+        if (ImGui::Selectable(label.c_str(), v.status.selected || v.status.active) && !(v.status.selected && v.status.loaded))
+        {
+            const bool d4r = v.entry != nullptr && v.entry->kind == IlionUpscalers::Kind::D4r;
+            ChooseUpscalerVariant(v);
+            // d4r is loaded when the game starts; everything else is created again while playing
+            SetApplied(d4r && !State::Instance().dlssExternalBackend ? Apply::Restart : Apply::Reinit);
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        {
+            if (tipFont != nullptr)
+                ImGui::PushFont(tipFont, U(16.f));
+            UpscalerVariantTip(v);
+            if (tipFont != nullptr)
+                ImGui::PopFont();
+        }
+    }
+}
+
 // The palette over the controls ILION already has, drawn inside the panels of the new interface
 static void PushContentStyle()
 {
-    const ImVec4 frame(0.07f, 0.082f, 0.075f, 1.f);
+    const ImVec4 frame = FieldTone();
+    const float round = Design() ? IlionTheme::shellRound : U(4.f);
     const std::pair<ImGuiCol, ImVec4> colors[] = {
         { ImGuiCol_Text, pal::Text },
         { ImGuiCol_TextDisabled, pal::Text2 },
@@ -671,7 +758,7 @@ static void PushContentStyle()
         { ImGuiCol_SliderGrab, pal::Green },
         { ImGuiCol_SliderGrabActive, Mix(pal::Green, ImVec4(1, 1, 1, 1), 0.3f) },
         { ImGuiCol_Separator, pal::Line },
-        { ImGuiCol_PopupBg, ImVec4(0.05f, 0.06f, 0.055f, 0.98f) },
+        { ImGuiCol_PopupBg, PopupTone() },
         { ImGuiCol_ScrollbarBg, ImVec4(0, 0, 0, 0) },
         { ImGuiCol_ScrollbarGrab, pal::Line },
         { ImGuiCol_ScrollbarGrabHovered, Mix(pal::Line, pal::Green, 0.3f) },
@@ -682,18 +769,20 @@ static void PushContentStyle()
 
     for (const auto& [id, color] : colors)
         ImGui::PushStyleColor(id, Tone(color));
+    // Frame of the control in focus (pad, keyboard): the new designs' own accent
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, Design() ? Tone(pal::Green) : ImGui::GetStyleColorVec4(ImGuiCol_NavCursor));
 
     // Sizes of the new interface: no small keys or cramped rows
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Sz(10.f, 7.f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Sz(10.f, 7.f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, Sz(8.f, 6.f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Sz(14.f, 11.f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, U(4.f));
-    ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, U(4.f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, round);
+    ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, round);
     ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, U(14.f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, U(4.f));
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, U(4.f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, round);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, round);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, Design() ? 0.f : 1.f);
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, U(10.f));
     ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, U(18.f));
 }
@@ -701,7 +790,7 @@ static void PushContentStyle()
 static void PopContentStyle()
 {
     ImGui::PopStyleVar(12);
-    ImGui::PopStyleColor(24);
+    ImGui::PopStyleColor(25);
 }
 
 // Area that scrolls inside a panel, without its own background
@@ -840,13 +929,27 @@ static int LangIndex()
 }
 
 static int section = 0;
-static bool fgQuickHome = false; // ILION dev.67: RenderFgQuickControls drawn for the Home card
-static float compactHomeGap = 0.0f; // ILION v1.3.0: Compact's Home: the room left at the bottom, shared above its sections
-static float compactUpGap = 0.0f;   // ILION v1.3.0: the same for Compact's Upscaling
-static bool compactHomeTight = false; // ILION dev.79: Compact's Home measured taller than its area: tighter spacing
-static bool upSelectOnly = false; // ILION dev.74: homeUpscaling draws only its selectors (Compact's Upscaling, its monitor below)
-static int fgHomePart = 0;            // ILION dev.70: Home FG card, 0 everything, 1 the left zone's controls, 2 the states
-static float fgHomeStatesWidth = 0.0f; // ILION dev.70: width of the states' block, measured when drawn
+static bool fgTileKey = false; // Home: the multiplier's block has the key that turns the frame generation on and off
+static int fgTilePart = 3; // RenderFgQuickControls in the pages of the new designs: 1 the switch, 2 the multiplier
+
+// A block whose control can't be used now: the same field, dimmed, so the page keeps its grid
+static void TileUnavailable(const char* why = nullptr)
+{
+    ImGui::BeginDisabled();
+    if (IlionTheme::BeginCombo("##TileUnavailable", why != nullptr ? why : Lx("Not available now", "No disponible ahora", "Indisponível agora", "Сейчас недоступно")))
+        ImGui::EndCombo();
+    ImGui::EndDisabled();
+}
+
+// The state of FG in words, for the boxes of the Industrial pages: filled by RenderFgQuickControls with fgQuickPart 3
+struct FgStateWords
+{
+    std::string chosen, loaded, active, streamline;
+    bool same = true;
+    Led led = Led::Off;
+};
+static FgStateWords fgWords;
+static int fgQuickPart = 0; // RenderFgQuickControls: 0 everything, SPUTNIK's 1 multiplier and switch and 2 states, 3 only the words
 static int subTab[kSectionCount] = {};
 static int upFamily = -1;      // family shown in the upscaling panel
 static int upFilter = 0;       // filter of the catalogue
@@ -912,7 +1015,7 @@ static float ScaleFor(const ImGuiIO& io, decltype(Config::Instance()) config)
     const float h = io.DisplaySize.y > 0 ? io.DisplaySize.y : 1080.0f;
     const float w = io.DisplaySize.x > 0 ? io.DisplaySize.x : 1920.0f;
     const float share = std::clamp(0.85f - (h - 1080.0f) / 360.0f * 0.15f, 0.70f, 0.85f);
-    float s = (std::min)(h * share / H, w * 0.92f / W);
+    float s = (std::min)(h * share / 1000.0f, w * 0.92f / W);
 
     if (config->MenuScale.has_value())
     {
@@ -1067,44 +1170,6 @@ static const char* FgOutName(int o)
     return o == IlionAdvisor::XeFG ? "XeFG" : o == IlionAdvisor::FsrFG ? "FSR FG" : o == IlionAdvisor::Dlssg ? "DLSSG" : "-";
 }
 
-// The CPU's own name (CPUID brand string), without the words every model repeats ("8-Core Processor", "(R)"...)
-static const std::string& CpuName()
-{
-    static std::string name = []()
-    {
-        int regs[4] = {};
-        char brand[49] = {};
-        __cpuid(regs, 0x80000000);
-        if ((unsigned) regs[0] >= 0x80000004u)
-        {
-            for (int i = 0; i < 3; i++)
-            {
-                __cpuid(regs, 0x80000002 + i);
-                memcpy(brand + i * 16, regs, 16);
-            }
-        }
-        std::string text = brand;
-        for (const char* cut : { "(R)", "(TM)", "(tm)", " with Radeon Graphics", " w/ Radeon Graphics", " Processor", " CPU" })
-            for (size_t at; (at = text.find(cut)) != std::string::npos;)
-                text.erase(at, strlen(cut));
-        if (const size_t core = text.find("-Core"); core != std::string::npos)
-        {
-            size_t start = text.rfind(' ', core);
-            text.erase(start == std::string::npos ? 0 : start, core + 5 - (start == std::string::npos ? 0 : start));
-        }
-        if (const size_t at = text.find(" @ "); at != std::string::npos)
-            text.erase(at);
-        while (!text.empty() && text.back() == ' ')
-            text.pop_back();
-        while (!text.empty() && text.front() == ' ')
-            text.erase(0, 1);
-        for (size_t at; (at = text.find("  ")) != std::string::npos;)
-            text.erase(at, 1);
-        return text.empty() ? std::string("-") : text;
-    }();
-    return name;
-}
-
 // Refresh rate of the monitor that shows the game, read again only when the window moves to another monitor
 static double RefreshHz(HWND window)
 {
@@ -1152,7 +1217,6 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
     auto config = ctx.config;
     auto fg = state.CurrentFG();
     const bool running = fg != nullptr && fg->IsActive() && !fg->IsPaused();
-    const bool homeLayout = fgQuickHome; // ILION dev.67: the Home card's own arrangement (Generation keeps its own)
 
     // ILION: who generates and how sure it is (IlionDynamicMfg): ILION's own output, or the game's DLSSG through a
     // replacement such as DLSS Enabler (NvngxFG: no output of ILION, so currentFG stays empty)
@@ -1161,26 +1225,21 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
 
     // On / off, the FG key's own function. For the game's DLSSG (external) it turns that DLSSG off / back to the
     // game's own choice through Streamline, as "Override DLSSG Ratio" does
+    const bool externalOn = fgStatus.gen == IlionDynamicMfg::Gen::Detected || fgStatus.gen == IlionDynamicMfg::Gen::Confirmed;
     const auto drawSwitch = [&](const char* label)
     {
         if (externalFg)
         {
-            bool on = fgStatus.gen == IlionDynamicMfg::Gen::Detected || fgStatus.gen == IlionDynamicMfg::Gen::Confirmed;
+            bool on = externalOn;
             ImGui::BeginDisabled(!StreamlineHooks::isDlssgHooked());
             if (IlionTheme::Checkbox(label, &on))
-            {
-                if (on)
-                    config->FGDLSSGOverrideInterpolationCount.reset(); // the game's own choice again
-                else
-                    config->FGDLSSGOverrideInterpolationCount = 0;     // DLSSG off through Streamline
-                StreamlineHooks::requestDlssgOptionsUpdate(on ? "FG on (game's choice)" : "FG off");
-            }
+                TurnGameDlssg(on);
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                WrappedTooltip("%s", Lx("The game's DLSSG generates (external FG): off asks Streamline for no frame generation, on gives the game's choice back.",
-                                        "La FG la genera el DLSSG del juego (FG externa): apagar pide a Streamline que no genere; encender devuelve la elección del juego.",
-                                        "O DLSSG do jogo gera (FG externa): desligar pede ao Streamline que não gere; ligar devolve a escolha do jogo.",
-                                        "Кадры генерирует DLSSG игры (внешняя FG): выкл. — Streamline не генерирует, вкл. — снова выбор игры."));
+                WrappedTooltip("%s", Lx("The game's DLSSG generates (external FG): off asks Streamline for no frame generation, on gives your multiplier back, or the game's choice.",
+                                        "La FG la genera el DLSSG del juego (FG externa): apagar pide a Streamline que no genere; encender devuelve tu multiplicador, o la elección del juego.",
+                                        "O DLSSG do jogo gera (FG externa): desligar pede ao Streamline que não gere; ligar devolve seu multiplicador, ou a escolha do jogo.",
+                                        "Кадры генерирует DLSSG игры (внешняя FG): выкл. — Streamline не генерирует, вкл. — снова ваш множитель или выбор игры."));
             return;
         }
 
@@ -1192,7 +1251,9 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
     };
 
     // Multiplier: only with an output loaded, up to what it can generate
-    const auto drawMultiplier = [&](float width, const char* label, bool shortNote)
+    const char* multiplierNote = Lx("Multiplier: once an FG output is loaded", "Multiplicador: con una salida de FG cargada",
+                                    "Multiplicador: com uma saída de FG carregada", "Множитель: после загрузки выхода FG");
+    const auto drawMultiplier = [&](float width, const char* label)
     {
         if (fg != nullptr && (state.activeFgOutput == FGOutput::XeFG || state.activeFgOutput == FGOutput::DLSSG ||
                               state.activeFgOutput == FGOutput::FSRFG))
@@ -1208,7 +1269,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
         else if (externalFg)
         {
             // The game's DLSSG (DLSS Enabler...): its multiplier is the "Override DLSSG Ratio" setting (Game = the
-            // game's own choice); the preview shows what it generates now
+            // game's own choice)
             const int limit = IlionDynamicMfg::MaxCountLimit();
             const bool overridden = config->FGDLSSGOverrideInterpolationCount.has_value() &&
                                     config->FGDLSSGOverrideInterpolationCount.value() > 0;
@@ -1216,10 +1277,21 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
             // it, so the closed combo shows that maximum (the count applied is in the states below); it showed the
             // applied count before, and choosing 4X while it kept showing 2X looked like the choice didn't work
             const bool ilionDynamic = IlionDynamicMfg::ExternalDynamicMode() == IlionDynamicMfg::ExternalMode::Ilion;
+            // The one chosen always, and the one counted beside it when it is another: showing only what was generated looked
+            // like the choice changed by itself
+            const bool kept = !overridden && config->FGDLSSGOverrideInterpolationCount.has_value() && gameDlssgBefore.has_value(); // off: the one that comes back
+            const std::string chosenTimes = kept ? StrFmt("%dX", gameDlssgBefore.value() + 1)
+                                                 : IlionDynamicMfg::BackendDynamic() ? std::string(Lx("Dynamic", "Dinámico", "Dinâmico", "Динамический"))
+                                                 : overridden ? StrFmt("%dX", (limit > 0 ? (std::min)(config->FGDLSSGOverrideInterpolationCount.value(), limit)
+                                                                                  : config->FGDLSSGOverrideInterpolationCount.value()) + 1)
+                                                       : std::string(Lx("Game", "Juego", "Jogo", "Игра"));
+            const std::string counted = fgStatus.backendError ? std::string() : IlionDynamicMfg::Times(fgStatus);
+            // A tenth up or down is the count of a moment: the panel beside says it, the list doesn't blink with it
+            const bool near_ = !counted.empty() && overridden && std::fabs(std::atof(counted.c_str()) - std::atof(chosenTimes.c_str())) < 0.25;
             const std::string preview = ilionDynamic ? StrFmt(Lx("Max %dX", "Máx. %dX", "Máx. %dX", "Макс. %dX"), IlionDynamicMfg::MaxCount() + 1)
-                                        : fgStatus.multiplier > 0 ? StrFmt("%dX", fgStatus.multiplier)
-                                        : overridden ? StrFmt("%dX", config->FGDLSSGOverrideInterpolationCount.value() + 1)
-                                                     : std::string(Lx("Game", "Juego", "Jogo", "Игра"));
+                                        : chosenTimes + (counted.empty() || kept || (near_ && !IlionDynamicMfg::BackendDynamic()) || counted + "X" == chosenTimes ? std::string()
+                                                         : overridden && !IlionDynamicMfg::BackendDynamic() ? StrFmt(Lx("  ·  %sX arrive", "  ·  llegan %sX", "  ·  chegam %sX", "  ·  доходит %sX"), counted.c_str())
+                                                                      : StrFmt("  ·  %sX", counted.c_str()));
             ImGui::SetNextItemWidth(width);
             ImGui::BeginDisabled(limit < 1);
             if (IlionTheme::BeginCombo(label, preview.c_str()))
@@ -1261,22 +1333,62 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
         }
         else
         {
-            const char* note = Lx("Multiplier: once an FG output is loaded", "Multiplicador: con una salida de FG cargada",
-                                  "Multiplicador: com uma saída de FG carregada", "Множитель: после загрузки выхода FG");
             ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("%s", shortNote ? Lx("Multiplier: -", "Multiplicador: -", "Multiplicador: -", "Множитель: -") : note);
-            if (shortNote && ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", note);
+            ImGui::TextDisabled("%s", multiplierNote);
         }
     };
+
+    // The pages of the new designs: the switch (1) and the multiplier (2), each in its block
+    if (IlionTheme::Tiles::page.on)
+    {
+        if (fgTilePart & 1)
+        {
+            IlionTheme::Tiles::Name("Frame Generation");
+            drawSwitch("##FgTileSwitch");
+        }
+        if (fgTilePart & 2)
+        {
+            IlionTheme::Tiles::Name(Lx("Multiplier", "Multiplicador", "Multiplicador", "Множитель"));
+            IlionTheme::Tiles::page.tinted = fgStatus.multiplier > 1 && !fgStatus.backendError && !fgStatus.notPresented &&
+                                             (fgStatus.gen == IlionDynamicMfg::Gen::Confirmed || fgStatus.gen == IlionDynamicMfg::Gen::Detected);
+            IlionTheme::Tiles::page.tint = Tone(IlionTheme::MultiplierTone(fgStatus.multiplier));
+            // Home has no switch of its own: the key beside the name turns the frame generation on and off, where it can be
+            const bool canTurn = fgTileKey && (externalFg ? StreamlineHooks::isDlssgHooked() : CanToggleFrameGeneration(state));
+            const bool isOn = externalFg ? externalOn : config->IsFGEnabled();
+            const char* keyText = isOn ? Lx("On", "Activa", "Ligada", "Вкл.") : Lx("Off", "Apagada", "Desligada", "Выкл.");
+            if (canTurn)
+                IlionTheme::Tiles::page.corner = keyText;
+            if (externalFg || (fg != nullptr && (state.activeFgOutput == FGOutput::XeFG || state.activeFgOutput == FGOutput::DLSSG ||
+                                                 state.activeFgOutput == FGOutput::FSRFG)))
+                drawMultiplier(0.0f, "##FgTileMultiplier");
+            else
+                TileUnavailable();
+            IlionTheme::Tiles::page.tinted = false;
+            if (canTurn)
+            {
+                if (IlionTheme::Tiles::Corner("##FgTileKey", keyText, isOn))
+                {
+                    if (externalFg)
+                        TurnGameDlssg(!isOn);
+                    else
+                        ToggleFrameGeneration(state, config);
+                }
+                if (ImGui::IsItemHovered())
+                    WrappedTooltip("%s", isOn ? Lx("Press to turn Frame Generation off.", "Púlsalo para apagar la Frame Generation.", "Pressione para desligar a Frame Generation.", "Нажмите, чтобы выключить генерацию кадров.")
+                                              : Lx("Press to turn Frame Generation on, with the multiplier you had.", "Púlsalo para encender la Frame Generation con el multiplicador que tenías.", "Pressione para ligar a Frame Generation com o multiplicador que você tinha.", "Нажмите, чтобы включить генерацию кадров с прежним множителем."));
+            }
+            IlionTheme::Tiles::page.corner.clear();
+        }
+        return;
+    }
 
     // Chosen, loaded, generating and Streamline FG: labels in one column, their values starting at the same place
     const char* names[4] = { Lx("Chosen:", "Elegido:", "Escolhido:", "Выбрано:"), Lx("Loaded:", "Cargado:", "Carregado:", "Загружено:"),
                              Lx("Generating:", "Generando:", "Gerando:", "Генерирует:"), "Streamline FG:" };
     float labelWidth = 0.0f;
-    // ILION: Home's card and Compact measure only the labels they draw («Streamline FG:» only with its row), so the
-    // values sit next to «Elegido / Cargado / Generando» instead of far to the right
-    const bool tightStates = homeLayout || shellCompact;
+    // ILION: SPUTNIK and the Industrial boxes measure only the labels they draw («Streamline FG:» only with its row), so
+    // the values sit next to «Elegido / Cargado / Generando» instead of far to the right
+    const bool tightStates = fgQuickPart != 0;
     const bool streamlineRow = state.currentFGSwapchain != nullptr && state.activeFgInput == FGInput::DLSSG;
     for (int n = 0; n < 4; n++)
         if (!tightStates || n < 3 || streamlineRow)
@@ -1335,7 +1447,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
         const std::string suffix = StrFmt(" %ux", multiplier);
         if (name.ends_with(suffix))
             name.erase(name.size() - suffix.size());
-        active = StrFmt("%s %ux", name.c_str(), multiplier);
+        active = StrFmt("%s %s", name.c_str(), OwnTimes(fg).c_str());
         activeLed = Led::Green;
     }
     else if (externalFg)
@@ -1358,9 +1470,8 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
         else if (fgStatus.gen == IlionDynamicMfg::Gen::Confirmed || fgStatus.gen == IlionDynamicMfg::Gen::Detected)
         {
             const bool confirmed = fgStatus.gen == IlionDynamicMfg::Gen::Confirmed;
-            active = StrFmt("%s %dx (%s)", fgStatus.name, fgStatus.multiplier,
-                            confirmed ? Lx("measured", "medido", "medido", "измерено")
-                                      : Lx("asked, not measured", "pedido, sin medir", "pedido, sem medir", "запрошено, не измерено"));
+            active = confirmed ? StrFmt("%s %sx (%s)", fgStatus.name, IlionDynamicMfg::Times(fgStatus).c_str(), Lx("measured", "medido", "medido", "измерено"))
+                               : StrFmt("%s (%s)", fgStatus.name, Lx("measuring", "midiendo", "medindo", "измеряется"));
             activeLed = confirmed ? Led::Green : Led::Yellow;
         }
         else if (fgStatus.gen == IlionDynamicMfg::Gen::Unknown)
@@ -1380,7 +1491,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
     // ILION: Home's FPS of the game's DLSSG through a replacement, the figures IlionDynamicMfg already measures (the ones
     // of the Dynamic MFG card and the overlay). Without a measurement of both there are no numbers, never an estimate
     std::string fpsNow;
-    if (homeLayout && externalFg)
+    if (fgQuickPart == 2 && externalFg)
         fpsNow = fgStatus.notPresented
                      ? StrFmt(Lx("%.0f on screen (%.0f generated, not shown)", "%.0f en pantalla (%.0f generados sin mostrar)",
                                  "%.0f na tela (%.0f gerados sem mostrar)", "%.0f на экране (%.0f сгенер., не показаны)"),
@@ -1408,7 +1519,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
                 row(Led::Red, names[3], Tr("Reflex not hooked"));
             else if ((state.fgLastFrame - state.dlssgLastFrame) < 3)
                 row(fg != nullptr && fg->IsActive() ? Led::Green : Led::Orange, names[3], fg != nullptr && fg->IsActive() ? Tr("ON") : Tr("ACTIVATE FG"));
-            else if (homeLayout || shellCompact)
+            else if (tightStates)
             {
                 row(Led::Off, names[3], Tr("OFF"));
                 if (ImGui::IsItemHovered())
@@ -1421,156 +1532,49 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
         }
     };
 
-
-    if (homeLayout)
+    if (fgQuickPart == 3)
     {
-        // Home (ILION dev.70): the card is split by the caller into two table columns that start on the same row.
-        // Part 1 draws the left zone's controls, part 2 the states in the right column, part 0 both when the card is
-        // too narrow for two zones
-        float selectorLabel = 0.0f;
-        for (const char* label : { "FG Input", "FG Output", "FG Nvngx", "FG Nvngx Replacement" })
-            selectorLabel = (std::max)(selectorLabel, ImGui::CalcTextSize(Tr(label)).x);
-        selectorLabel += ImGui::GetStyle().ItemInnerSpacing.x * 2.0f;
-        const float width = fgHomeComboWidth > 0.0f ? fgHomeComboWidth : FgSelectorWidth(selectorLabel);
-
-        // The states' block: pilot, label column and the longest value shown now (dev.71: not the longest possible)
-        const float h = ImGui::GetTextLineHeight();
-        float valueWidth = (std::max)({ ImGui::CalcTextSize(chosen.c_str()).x, ImGui::CalcTextSize(loaded.c_str()).x, ImGui::CalcTextSize(active.c_str()).x });
-        if (state.currentFGSwapchain != nullptr && state.activeFgInput == FGInput::DLSSG)
-        {
-            const char* streamlineNow = !ReflexHooks::isReflexHooked()                     ? Tr("Reflex not hooked")
-                                        : (state.fgLastFrame - state.dlssgLastFrame) >= 3 ? Tr("OFF")
-                                        : fg != nullptr && fg->IsActive()                  ? Tr("ON")
-                                                                                           : Tr("ACTIVATE FG");
-            valueWidth = (std::max)(valueWidth, ImGui::CalcTextSize(streamlineNow).x);
-        }
-        valueWidth = (std::max)(valueWidth, ImGui::CalcTextSize(fpsNow.c_str()).x);
-        const float blockWidth = std::ceil(h + U(6) + labelWidth + U(10) + valueWidth);
-        fgHomeStatesWidth = blockWidth;
-
-        if (fgHomePart == 2 && fgHomeLabelsAbove)
-        {
-            // ILION 1.5 beta 8: the states under a heading level with the selectors' one, a little air between rows
-            ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset = 0.0f;
-            ImGui::TextDisabled("%s", Lx("State", "Estado", "Estado", "Состояние"));
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, ImGui::GetStyle().ItemSpacing.y + U(2)));
-            drawStates();
-            ImGui::PopStyleVar();
-            return;
-        }
-
-        if (fgHomePart == 1 && fgHomeLabelsAbove)
-        {
-            // The multiplier (named above, like the selectors) and the switch on one row
-            const bool multiplierCombo = externalFg || (fg != nullptr && (state.activeFgOutput == FGOutput::XeFG ||
-                                                                          state.activeFgOutput == FGOutput::DLSSG ||
-                                                                          state.activeFgOutput == FGOutput::FSRFG));
-            if (multiplierCombo)
-                ImGui::TextDisabled("%s", Lx("Multiplier", "Multiplicador", "Multiplicador", "Множитель"));
-            // The switch's real width (the toggle is wider than a frame) and a margin from the right zone
-            const char* switchLabel = Lx("On###QuickFg", "Activada###QuickFg", "Ativada###QuickFg", "Вкл.###QuickFg");
-            const float switchWidth = CheckboxWidth(switchLabel) + U(8);
-            drawMultiplier((std::max)(U(70), ImGui::GetContentRegionAvail().x - switchWidth - U(16)), "##HomeMult", true);
-            ImGui::SameLine(0.0f, U(16));
-            drawSwitch(switchLabel);
-            // "not loaded yet": the pilot of "Loaded" tells it, its explanation is in that row's tooltip
-            return;
-        }
-
-        if (fgHomePart == 2)
-        {
-            // Against the card's right edge: the column can be a frame behind a change of width
-            const float indent = (std::max)(0.0f, ImGui::GetContentRegionAvail().x - blockWidth);
-            if (indent > 0.0f)
-                ImGui::Indent(indent);
-            drawStates();
-            if (indent > 0.0f)
-                ImGui::Unindent(indent);
-            return;
-        }
-
-        const ImVec2 leftStart = ImGui::GetCursorScreenPos();
-        const float contentRight = leftStart.x + ImGui::GetContentRegionAvail().x;
-
-        drawMultiplier(width, "##HomeMult", true);
-        drawSwitch(Lx("On###QuickFg", "Activada###QuickFg", "Ativada###QuickFg", "Вкл.###QuickFg"));
-        if (!same)
-        {
-            ImGui::TextColored(Tone(pal::Orange), "%s", Lx("Chosen FG not loaded yet", "FG elegida aún sin cargar", "FG escolhida ainda não carregada",
-                                                           "Выбранная FG ещё не загружена"));
-            if (ImGui::IsItemHovered())
-                WrappedTooltip("%s", pendingNote);
-        }
-
-        if (fgHomePart == 1)
-            return;
-
-        // Narrow card (sidebar expanded, big scale): the states beside the multiplier and "On" when they leave room,
-        // else under them. Never over the selectors
-        const float leftBottom = ImGui::GetCursorScreenPos().y;
-        const float statesX = contentRight - blockWidth - U(8);
-        if (statesX >= leftStart.x + width + U(16))
-        {
-            ImGui::SetCursorScreenPos(ImVec2(statesX, leftStart.y));
-            ImGui::BeginGroup();
-            drawStates();
-            ImGui::EndGroup();
-            const float rightBottom = ImGui::GetItemRectMax().y + ImGui::GetStyle().ItemSpacing.y;
-            ImGui::SetCursorScreenPos(ImVec2(leftStart.x, (std::max)(leftBottom, rightBottom)));
-            ImGui::Dummy(ImVec2(0.0f, 0.0f));
-        }
-        else
-            drawStates();
+        fgWords = { chosen, loaded, active, {}, same, activeLed };
+        if (streamlineRow)
+            fgWords.streamline = !ReflexHooks::isReflexHooked()                     ? Tr("Reflex not hooked")
+                                 : (state.fgLastFrame - state.dlssgLastFrame) >= 3 ? Tr("OFF")
+                                 : fg != nullptr && fg->IsActive()                  ? Tr("ON")
+                                                                                    : Tr("ACTIVATE FG");
         return;
     }
 
-    // ILION dev.76: the Compact presentation. dev.78: in the two columns RenderFrameGenerationSelection opens: part 1
-    // the switch and under it the multiplier (left), part 2 the four states, 15% larger, against the right edge of
-    // their column with a 20 px margin
-    if (shellCompact)
+    if (fgQuickPart != 0)
     {
-        if (fgCompactPart != 2)
+        ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset = 0.0f; // both columns start level
+        ImGui::TextDisabled("%s", fgQuickPart == 1 ? Lx("Multiplier", "Multiplicador", "Multiplicador", "Множитель") : Lx("State", "Estado", "Estado", "Состояние"));
+        if (fgQuickPart == 2)
         {
-            drawSwitch(Lx("Frame generation on###QuickFg", "Generación activada###QuickFg", "Geração ativada###QuickFg", "Генерация включена###QuickFg"));
-            drawMultiplier(U(130), "Frame Gen##QuickMult", true);
-            if (!same)
-                TextWrappedColored(Tone(pal::Orange), "%s", pendingNote);
-            if (fgCompactPart == 1)
-                return;
+            drawStates();
+            return;
         }
 
-        ImGui::PushFont(ImGui::GetFont(), std::floor(ImGui::GetFontSize() * 1.15f));
-        labelWidth = 0.0f;
-        for (const char* name : names)
-            labelWidth = (std::max)(labelWidth, ImGui::CalcTextSize(name).x);
-        const float lh = ImGui::GetTextLineHeight();
-        float valueWidth = (std::max)({ ImGui::CalcTextSize(chosen.c_str()).x, ImGui::CalcTextSize(loaded.c_str()).x, ImGui::CalcTextSize(active.c_str()).x });
-        if (state.currentFGSwapchain != nullptr && state.activeFgInput == FGInput::DLSSG)
+        // The multiplier and the switch on one row; without an output loaded its field stays, empty
+        const char* switchLabel = Lx("On###QuickFg", "Activada###QuickFg", "Ativada###QuickFg", "Вкл.###QuickFg");
+        const float width = (std::max)(U(70), ImGui::GetContentRegionAvail().x - CheckboxWidth(switchLabel) - U(24));
+        if (externalFg || (fg != nullptr && (state.activeFgOutput == FGOutput::XeFG || state.activeFgOutput == FGOutput::DLSSG ||
+                                             state.activeFgOutput == FGOutput::FSRFG)))
+            drawMultiplier(width, "##SputnikMult");
+        else
         {
-            const char* streamlineNow = !ReflexHooks::isReflexHooked()                     ? Tr("Reflex not hooked")
-                                        : (state.fgLastFrame - state.dlssgLastFrame) >= 3 ? Tr("OFF")
-                                        : fg != nullptr && fg->IsActive()                  ? Tr("ON")
-                                                                                           : Tr("ACTIVATE FG");
-            valueWidth = (std::max)(valueWidth, ImGui::CalcTextSize(streamlineNow).x);
+            ImGui::SetNextItemWidth(width);
+            TileUnavailable();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", multiplierNote);
         }
-        const float blockWidth = std::ceil(lh + U(6) + labelWidth + U(10) + valueWidth);
-        fgCompactStatesWidth = blockWidth;
-
-        // ILION Perfiles EXP: 40 px from the right edge (20 px left them against it)
-        const float indent = (std::max)(0.0f, std::floor(ImGui::GetContentRegionAvail().x - blockWidth - U(40)));
-        if (indent > 0.0f)
-            ImGui::Indent(indent);
-        drawStates();
-        if (indent > 0.0f)
-            ImGui::Unindent(indent);
-        ImGui::PopFont();
+        ImGui::SameLine(0.0f, U(16));
+        drawSwitch(switchLabel);
         return;
     }
 
     // Frame Gen > Generation: as approved (switch and multiplier on one row, the states under them)
     drawSwitch(Lx("Frame generation on###QuickFg", "Generación activada###QuickFg", "Geração ativada###QuickFg", "Генерация включена###QuickFg"));
     ImGui::SameLine(0, U(24));
-    drawMultiplier(U(130), "Frame Gen##QuickMult", false);
+    drawMultiplier(U(130), "Frame Gen##QuickMult");
 
     // Chosen, loaded and active, apart, a little below the switch row
     ImGui::Dummy(Sz(0.f, 5.f));
@@ -1603,14 +1607,30 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     auto& io = ctx.io;
     IFeature* feature = ctx.currentFeature;
 
+    IlionChanges::Look(_limitFps, _mipBias, currentBackend);
     ExternalFg(); // the search for MFG SUPER MOTION starts with the menu, as in the classic layout
     AdvanceReShadePanel();
 
+    // ILION designs: green (1), blue (2) or white and orange (3, its own shape: ilion_white.inl)
+    const int design = UiDesignShown(config) ? uiDesign : 0;
+    IlionTheme::shellDesign = design;
+    W = design != 0 ? 1760.0f : 1600.0f;
+    H = design == 3 ? 1064.0f : design != 0 ? 1012.0f : 1000.0f;
     S = ScaleFor(io, config);
+    IlionTheme::shellRound = U(design == 3 ? 3.f : design != 0 ? 11.f : 8.f);
+    IlionTheme::shellCardRound = U(design == 3 ? 5.f : design != 0 ? 16.f : 10.f);
     const bool olive = UiThemeIndex(config) == 1;
     const bool compact = UiCompact(config); // ILION dev.73: the Compact presentation (Full is the default)
     const bool sputnik = UiSputnik(config); // ILION v1.4.1.1: the SPUTNIK presentation
-    IlionTheme::SetShellTheme(olive ? 1 : 0); // ILION dev.70: Industrial or Clean Olive
+    // The Industrial look, tidied (Clean Olive and Compact too): equal framed boxes, and the complete cards behind the bars of each page
+    const bool framed = design == 0 && !sputnik;
+    IlionTheme::Tiles::page.framed = framed;
+    if (framed)
+        IlionTheme::shellRound = IlionTheme::shellCardRound = U(4.f);
+    IlionTheme::shellGround = design != 0 || framed ? config->MenuGround.value_or_default() : 0.0f; // only where its slider is
+    const bool oliveFull = framed && olive && !compact;
+    IlionTheme::letter = oliveFull ? 1.12f : 1.0f;
+    IlionTheme::SetShellTheme(design != 0 ? design + 1 : oliveFull ? 5 : olive ? 1 : 0); // ILION dev.70: Industrial or Clean Olive
 
     // The controls of the menu take the look of the new interface while it draws, in its single mode
     struct ShellScope
@@ -1619,10 +1639,27 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         {
             IlionTheme::shell = true;
             shellActive = true;
+            if (IlionTheme::shellLight)
+            {
+                // The older texts take their colours from the theme below, made for a dark ground
+                IlionTheme::Text = IlionTheme::TextTitle = pal::Text;
+                IlionTheme::TextDim = pal::Text2;
+                IlionTheme::LampGreen = ImVec4(0.118f, 0.478f, 0.118f, 1.0f);
+                IlionTheme::LampAmber = pal::Yellow;
+                IlionTheme::LampRed = pal::Red;
+            }
         }
+        const ImVec4 kept[6] = { IlionTheme::Text, IlionTheme::TextTitle, IlionTheme::TextDim, IlionTheme::LampGreen, IlionTheme::LampAmber, IlionTheme::LampRed };
         ~ShellScope()
         {
+            IlionTheme::Text = kept[0];
+            IlionTheme::TextTitle = kept[1];
+            IlionTheme::TextDim = kept[2];
+            IlionTheme::LampGreen = kept[3];
+            IlionTheme::LampAmber = kept[4];
+            IlionTheme::LampRed = kept[5];
             IlionTheme::shell = false;
+            IlionTheme::letter = 1.0f;
             shellActive = false;
             shellSimple = false;
             shellCompact = false;
@@ -1632,6 +1669,8 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     shellCompact = compact;
     fUi = IlionTheme::modernFont != nullptr ? IlionTheme::modernFont : ImGui::GetFont();
     fBrand = IlionTheme::crtTitleFont != nullptr ? IlionTheme::crtTitleFont : fUi;
+    if (design != 0)
+        fBrand = fUi; // both designs share letter, sizes and places: only their colours differ
     const int li = LangIndex();
 
     size_t tabCount = 0;
@@ -1662,15 +1701,11 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
 
     // Sub-sections of the modules: a tab of the menu and the layout the new interface gives it --------------------
     // clang-format off
-    // Streamline FG's state is a line of the FG control card (its own card made the column scroll for one line)
-    // ILION: two balanced columns. Left, what is set: the selection with its control, then the Dynamic MFG controls.
-    // Right, what it does and the options: the two screens, the Dynamic MFG state with the UI and advanced settings folded
-    // in it ("@fg_state", no card of their own any more), then each provider's own settings
+    // The cards of the Expert pages of the new designs (the other styles draw these two pages in their own boxes): the
+    // figures are only in the information panel, the FG screens and the detailed latency meters in "Meters"
     static const ShellLayout lFrameGen { { "fg_selection", "@fg_quick", "fg_dynamic" },
-                                         { "@fg_instruments", "@fg_state", "fg_xefg", "fg_fsrfg", "fg_dlssg", "fg_nvngx", "fg_optifg",
-                                           "fg_reprojection", "fg_fsrfg_inputs" } };
-    static const ShellLayout lLatency { { "framerate", "vsync", "low_latency" },
-                                        { "ilion_latency", "ilion_regulator", "@latency_combined" }, false, true };
+                                          { "@fg_state", "fg_xefg", "fg_fsrfg", "fg_dlssg", "fg_nvngx", "fg_optifg", "fg_reprojection", "fg_fsrfg_inputs" } };
+    static const ShellLayout lLatency { { "framerate", "vsync", "low_latency" }, { "ilion_latency", "ilion_regulator", "@latency_monitor" }, false, true };
     static const ShellLayout lImage { { "gfx_color", "gfx_advanced" }, { "sharpness", "mipmap", "anisotropy" } };
     static const ShellLayout lReShade { { "reshade", "@reshade_manage" }, {} };
     static const ShellLayout lCompare { { "@compare_info", "gfx_compare" }, { "magnifier" } };
@@ -1682,11 +1717,8 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     static const ShellLayout lCompat { { "init_flags", "fsr_common", "upscaler_inputs", "shaders_limits" },
                                        { "spoofing", "plugins", "barriers", "root_signatures" }, true };
     static const ShellLayout lLog { { "logging" }, {}, true };
-    // ILION dev.73: the Compact presentation's own lists (one column): Frame Gen without its monitors and MFG cost,
-    // Latency with its short state (the meters and the report are in Diagnostics), and Diagnostics' parts
-    static const ShellLayout lFrameGenC { { "fg_selection", "@fg_quick", "fg_dynamic", "fg_optifg", "fg_reprojection", "fg_nvngx", "fg_fsrfg_inputs" },
-                                          { "fg_xefg", "fg_fsrfg", "fg_dlssg", "@fg_ui_advanced", "@fg_instruments" } };
-    static const ShellLayout lLatencyC { { "framerate", "vsync", "low_latency" }, { "ilion_latency", "ilion_regulator", "@latency_monitor" } };
+    static const ShellLayout lMeters { { "@fg_instruments" }, { "@latency_meters" } };
+    static const ShellLayout lReadings { { "fps_overlay" }, {} }; // what the overlay shows, a page of its own in the new designs
     static const ShellLayout dSummary { { "status_summary" }, {} };
     static const ShellLayout dUpscaler { { "@upscaler_diag" }, {} };
     static const ShellLayout dFrameGen { { "@fg_status", "@fg_instruments" }, {} };
@@ -1725,12 +1757,15 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         { 7, { "Log", "Registro", "Registro", "Журнал" }, "Help / Status", &lLog, 0 },
         { 8, { "Profiles", "Perfiles", "Perfis", "Профили" }, "Profiles", nullptr, 0 },
         { 9, { "Community", "Comunidad", "Comunidade", "Сообщество" }, "Community", nullptr, 0 },
+        { 7, { "Meters", "Medidores", "Medidores", "Измерители" }, "Help / Status", &lMeters, 0 }, // new designs only
+        { 5, { "Readings", "Lecturas", "Leituras", "Показания" }, "Overlay", &lReadings, 0 },       // new designs only
     };
     // clang-format on
     constexpr int subCount = (int) std::size(subs);
-    constexpr int subReShade = 7, subCompare = 8, subBenchmark = 10; // ILION 1.5.0: Ray Reconstruction is sub 6
+    constexpr int subReShade = 7, subCompare = 8; // ILION 1.5.0: Ray Reconstruction is sub 6
 
     // A tab asked for by another part of the menu: the first sub-section that shows it
+    const bool tabAsked = requestedMenuTab != nullptr;
     if (requestedMenuTab != nullptr)
     {
         if (strcmp(requestedMenuTab, "Upscaling") == 0)
@@ -1776,9 +1811,17 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), presentationChanged ? ImGuiCond_Always : ImGuiCond_Appearing,
                             ImVec2(0.5f, 0.5f));
+    // Moved by the user: kept on the screen before it is drawn, so its ground and its content stop together at the edge
+    if (const ImGuiWindow* moved = ImGui::FindWindowByName("ILION###IlionShell"); moved != nullptr && moved->WasActive && !presentationChanged)
+    {
+        const ImVec2 fixed(std::clamp(moved->Pos.x, 0.0f, (std::max)(0.0f, io.DisplaySize.x - size.x)),
+                           std::clamp(moved->Pos.y, 0.0f, (std::max)(0.0f, io.DisplaySize.y - size.y)));
+        if (fixed.x != moved->Pos.x || fixed.y != moved->Pos.y)
+            ImGui::SetNextWindowPos(fixed, ImGuiCond_Always);
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, U(6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, design != 0 ? 0.0f : 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, U(design == 3 ? 7.0f : design != 0 ? 22.0f : 6.0f));
     ImGui::PushStyleColor(ImGuiCol_WindowBg, Tone(pal::Bg));
     ImGui::PushStyleColor(ImGuiCol_Border, Tone(pal::Line));
 
@@ -1822,7 +1865,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             const std::string suffix = StrFmt(" %ux", multiplier);
             if (fgName.ends_with(suffix))
                 fgName.erase(fgName.size() - suffix.size());
-            fgText = StrFmt("%s %ux", fgName.c_str(), multiplier);
+            fgText = StrFmt("%s %s", fgName.c_str(), OwnTimes(fg).c_str());
             fgLed = Led::Green;
         }
         else
@@ -1842,9 +1885,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         }
     }
 
-    const bool fakenvapiInUse = true; // ILION 1.5: the low latency output runs with or without fakenvapi as main nvapi
-    const char* latencyTech = fakenvapiInUse ? IlionLatency::TechName(InputCommon::active_output()) : nullptr;
-    const bool latencyOn = latencyTech != nullptr && (InputCommon::active_output() != LowLatencyMode::None);
+    const bool latencyOn = InputCommon::low_latency_on() && InputCommon::active_output() != LowLatencyMode::None;
     const float fpsLimit = config->FramerateLimit.value_or_default();
 
     const bool nrEnabled = config->DlssNrEnabled.value_or_default();
@@ -1968,7 +2009,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
 
             // Neural Rendering
             const auto nr = NrSwitchStateNow();
-            f.nrGpuOk = !DlssNr::Mochi::Versions().empty() && DlssNr::Mochi::SupportedGpu().ok; // Mochizuki installed, AMD RDNA 3/4
+            f.nrGpuOk = DlssNr::Mochi::InstalledSeen() && DlssNr::Mochi::SupportedGpu().ok; // Mochizuki installed, AMD RDNA 3/4
             f.nrReady = nr.ready;
             f.nrRestart = nr.restart;
             f.fgXeFgChosen = config->FGOutput.value_or_default() == FGOutput::XeFG || state.activeFgOutput == FGOutput::XeFG;
@@ -1993,87 +2034,6 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 advPending = -1;
             }
         }
-    };
-
-    // The confidence of the suggestion: the least sure of scaling, FG and NR (green verified, yellow estimate, amber
-    // insufficient), as the lamp shows it
-    const auto advisorConfidenceColour = [&]() -> ImVec4
-    {
-        IlionAdvisor::Level level = IlionAdvisor::Level::Insufficient;
-        if (advHasShown)
-            level = (std::max)({ advShown.scalingLevel, advShown.fgLevel, advShown.nrLevel });
-        return level == IlionAdvisor::Level::Verified   ? IlionTheme::ShellPilot(pal::Green)
-               : level == IlionAdvisor::Level::Estimate ? IlionTheme::ShellPilot(pal::Yellow)
-                                                        : pal::Orange;
-    };
-
-    // The suggestion in words and colours (not what is active now)
-    struct AdvisorSuggestion
-    {
-        bool ready = false;
-        std::string up;
-        ImVec4 upColour;
-        bool fg = false;
-        const char* tech = "";
-        ImVec4 techColour;
-        std::string mult;
-        std::string fgText;
-        ImVec4 fgColour;
-        std::string nrText;
-        ImVec4 nrColour;
-    };
-    const auto advisorSuggestion = [&]() -> AdvisorSuggestion
-    {
-        AdvisorSuggestion r;
-        const auto amber = pal::Orange;
-        const auto off = pal::Dim;
-        if (!advHasShown)
-        {
-            r.up = Lx("Working it out...", "Calculando...", "Calculando...", "Расчёт...");
-            r.upColour = amber;
-            return r;
-        }
-        r.ready = true;
-        const auto& adv = advShown;
-
-        r.upColour = pal::Text;
-        if (adv.scaling)
-        {
-            r.up = (adv.family >= 0 ? std::string(familyNames[adv.family]) + " · " : std::string()) + QualityText(adv.quality);
-            r.upColour = pal::Green;
-        }
-        else
-            r.up = std::string(Lx("Native", "Nativo", "Nativo", "Натив")) +
-                   (adv.family >= 0 && adv.quality == IlionAdvisor::Quality::NativeAA ? std::string(" + AA ") + familyNames[adv.family] : std::string());
-        if (adv.scalingLevel == IlionAdvisor::Level::Insufficient)
-            r.upColour = amber;
-
-        r.fg = adv.fg;
-        r.fgColour = off;
-        if (adv.fg)
-        {
-            // Drawn in two parts: the technology in its colour (XeFG in Intel blue, the others green), the multiplier
-            r.fgColour = pal::Green;
-            r.tech = FgOutName(adv.fgOut);
-            r.techColour = adv.fgOut == IlionAdvisor::XeFG ? ImVec4(0.30f, 0.62f, 1.00f, 1.f) : pal::Green;
-            r.mult = StrFmt(" x%d", adv.multiplier);
-        }
-        else if (adv.fgLevel == IlionAdvisor::Level::Insufficient)
-        {
-            r.fgText = Lx("not determinable yet", "aún no determinable", "ainda não determinável", "пока не определить");
-            r.fgColour = amber;
-        }
-        else
-            r.fgText = Lx("off", "desactivada", "desligada", "выкл.");
-
-        r.nrText = adv.nr ? Lx("on", "activado", "ligado", "вкл.") : Lx("off", "desactivado", "desligado", "выкл.");
-        r.nrColour = adv.nr ? pal::Green : off;
-        if (!adv.nr && adv.nrLevel == IlionAdvisor::Level::Insufficient)
-        {
-            r.nrText = Lx("not determinable yet", "aún no determinable", "ainda não determinável", "пока не определить");
-            r.nrColour = amber;
-        }
-        return r;
     };
 
     // The diagnosis popup (opened with OpenPopup("##IlionAdvisorPopup") from the same ID stack). It changes nothing
@@ -2165,296 +2125,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         PopContentStyle();
     };
 
-    // ILION dev.72: the contents of Home's cards as functions of the shell (selection and state of upscaling, of frame
-    // generation, latency, V-Sync and the FPS limit), so another presentation can draw them in its own frames. They are
-    // drawn by the ImGui flow (no fixed coordinates): the Full presentation calls them in its cards, as before
-    const auto smallLabel = [&](const char* text)
-    {
-        ImGui::PushStyleColor(ImGuiCol_Text, Tone(pal::Text2));
-        ImGui::TextUnformatted(text);
-        ImGui::PopStyleColor();
-    };
-
-    const auto homeUpscaling = [&]()
-             {
-                 static const int order[] = { FamFsr4, FamHelix, FamDlss4, FamXess, FamFsr31, FamFsr2, FamFfx };
-                 const auto catalog = GatherUpscalers(feature);
-                 if (upFamily < 0 || upFamily >= FamCount || !catalog.present[upFamily])
-                     upFamily = catalog.current >= 0 ? catalog.current : FamFsr4;
-
-                 const float gap = ImGui::GetStyle().ItemSpacing.x;
-                 const float w = (ImGui::GetContentRegionAvail().x - gap) * 0.5f;
-                 // ILION: the second column in screen coordinates (SameLine(x) counts a table column's offset twice)
-                 const float sx0 = ImGui::GetCursorScreenPos().x;
-                 const auto secondColumn = [&]()
-                 {
-                     ImGui::SameLine();
-                     ImGui::SetCursorScreenPos(ImVec2(sx0 + w + gap, ImGui::GetCursorScreenPos().y));
-                 };
-
-                 smallLabel(Lx("Technology", "Tecnología", "Tecnologia", "Технология"));
-                 secondColumn();
-                 smallLabel(Lx("Implementation", "Implementación", "Implementação", "Реализация"));
-
-                 const bool locked = FfxApiProxy::SrSwitchLocked();
-                 ImGui::BeginDisabled(locked);
-                 ImGui::SetNextItemWidth(w);
-                 if (IlionTheme::BeginCombo("##HomeFamily", familyNames[upFamily]))
-                 {
-                     for (const int family : order)
-                     {
-                         if (catalog.present[family] && ImGui::Selectable(familyNames[family], family == upFamily))
-                             upFamily = family;
-                     }
-                     ImGui::EndCombo();
-                 }
-
-                 secondColumn();
-                 std::string preview = Lx("Choose one", "Elige uno", "Escolha um", "Выберите");
-                 int previewRank = 0, available = 0;
-                 for (const auto& v : catalog.variants)
-                 {
-                     if (v.family != upFamily)
-                         continue;
-                     available += v.usable ? 1 : 0;
-                     const int value = v.status.active ? 3 : v.status.loaded ? 2 : v.status.selected ? 1 : 0;
-                     if (value > previewRank)
-                     {
-                         previewRank = value;
-                         preview = v.shortName.empty() ? v.name : v.shortName;
-                     }
-                 }
-
-                 ImGui::SetNextItemWidth(w);
-                 // ILION: the implementation that runs (loaded and active) named in yellow
-                 const ImVec4 activeYellow = Tone(pal::Yellow);
-                 if (IlionTheme::BeginCombo("##HomeVariant", preview.c_str(), 0, previewRank == 3 ? &activeYellow : nullptr))
-                 {
-                     for (const auto& v : catalog.variants)
-                     {
-                         if (v.family != upFamily)
-                             continue;
-                         const char* word = StatusWord(v.status);
-                         std::string label = v.name;
-                         if (*word != 0)
-                             label += StrFmt("  [%s]", Tr(word));
-                         label += "###" + (v.entry != nullptr ? wstring_to_string(v.entry->key) : v.isDefault ? std::string("default") : v.name);
-                         ImGui::BeginDisabled(!v.usable);
-                         if (ImGui::Selectable(label.c_str(), v.status.selected || v.status.active) && !(v.status.selected && v.status.loaded))
-                         {
-                             const bool d4r = v.entry != nullptr && v.entry->kind == IlionUpscalers::Kind::D4r;
-                             ChooseUpscalerVariant(v);
-                             SetApplied(d4r && !State::Instance().dlssExternalBackend ? Apply::Restart : Apply::Reinit);
-                         }
-                         ImGui::EndDisabled();
-                         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                             UpscalerVariantTip(v);
-                     }
-                     ImGui::EndCombo();
-                 }
-                 ImGui::EndDisabled();
-                 DrawD4rWarning();
-
-                 if (upSelectOnly)
-                 {
-                     if (locked)
-                         Label(Tr("It can't be changed while a benchmark is running."), pal::Yellow, 15.f);
-                     return;
-                 }
-
-                 ImGui::Spacing();
-                 const int rank = FamilyRank(catalog, upFamily);
-                 Pill(rank == 3   ? Lx("Loaded and active", "Cargado y activo", "Carregado e ativo", "Загружен и активен")
-                      : rank == 2 ? Lx("Loaded", "Cargado", "Carregado", "Загружен")
-                      : rank == 1 ? Lx("Chosen, not running yet", "Elegido, aún sin ejecutarse", "Escolhido, ainda não em execução",
-                                       "Выбран, ещё не работает")
-                                  : Lx("Not in use", "Sin usar", "Sem uso", "Не используется"),
-                      LedOfRank(rank));
-                 ImGui::SameLine(0, U(16));
-                 ImGui::SetCursorPosY(ImGui::GetCursorPosY() + U(6));
-                 Label(StrFmt("%d %s", available, Lx("implementations available", "implementaciones disponibles", "implementações disponíveis",
-                                                     "доступных реализаций"))
-                           .c_str(),
-                       pal::Text2, 15.f);
-                 // ILION: Compact's Home: the pilot apart from the lines of what runs
-                 if (compact)
-                     ImGui::Dummy(ImVec2(0.0f, U(5.f)));
-
-                 // What runs: resolution, factor and the upscaler's own time
-                 if (upscalerOn && feature->RenderWidth() > 0)
-                 {
-                     const float factor = (float) feature->TargetWidth() / feature->RenderWidth();
-                     // ILION: the implementation that runs in yellow, the internal resolution plain, the final one cyan
-                     LabelParts({ { UpscalerLabel(feature), pal::Yellow },
-                                  { "  ·  ", pal::Text2 },
-                                  { StrFmt("%ux%u", feature->RenderWidth(), feature->RenderHeight()), pal::Text },
-                                  { " -> ", pal::Text2 },
-                                  { StrFmt("%ux%u", feature->TargetWidth(), feature->TargetHeight()), IlionTheme::InfoCyan } },
-                                17.f);
-                     if (compact)
-                         ImGui::Dummy(ImVec2(0.0f, U(3.f)));
-
-                     double sum = 0.0;
-                     int valid = 0;
-                     const auto& times = state.upscaleTimes;
-                     for (size_t k = times.size() > 60 ? times.size() - 60 : 0; k < times.size(); k++)
-                     {
-                         if (times[k] > 0.0)
-                         {
-                             sum += times[k];
-                             valid++;
-                         }
-                     }
-                     if (!state.UpscalerTimed())
-                         valid = 0; // nothing is timing it now: an old value isn't shown
-                     // ILION: the figures (factor, share of pixels, the upscaler's time) brighter than their words
-                     LabelParts({ { std::string(Lx("Factor", "Factor", "Fator", "Коэффициент")) + " ", pal::Text2 },
-                                  { StrFmt("%.2fx", factor), pal::Text },
-                                  { "  ·  ", pal::Text2 },
-                                  { StrFmt("%.0f%%", 100.0f / (factor * factor)), pal::Text },
-                                  { std::string(" ") + Lx("of the pixels rendered", "de los píxeles renderizados", "dos pixels renderizados",
-                                                          "пикселей отрисовано"),
-                                    pal::Text2 },
-                                  { valid > 0 ? std::string("  ·  ") + Lx("upscaler", "escalador", "upscaler", "апскейлер") + " " : std::string(),
-                                    pal::Text2 },
-                                  { valid > 0 ? StrFmt("%.2f ms", sum / valid) : std::string(), pal::Text } },
-                                15.f);
-                 }
-                 else
-                     Label(Lx("No upscaler is running in this game right now.", "Ningún escalador se está ejecutando ahora en este juego.",
-                              "Nenhum upscaler está em execução neste jogo agora.", "Сейчас в этой игре апскейлер не работает."),
-                           pal::Text2, 15.f);
-                 if (locked)
-                     Label(Tr("It can't be changed while a benchmark is running."), pal::Yellow, 15.f);
-                 ApplyState(Q(ImGui::GetCursorScreenPos()));
-             };
-
-    const auto homeFrameGen = [&]()
-             {
-                 // Two zones as two columns of one table row: both start at the same top, the left one (selectors,
-                 // multiplier, On) never pushes the right one (the states) down.
-                 // dev.71: why dev.69 and dev.70 still put the states low. With their usual width the selectors take
-                 // 17 font sizes (289 px at 17 px) plus their label (up to 171 px, "FG Nvngx Replacement" in Spanish,
-                 // counted even when not shown), and the states' block was measured with "Reflex not hooked" (169 px)
-                 // whenever the game's DLSSG is the input, as in Cyberpunk: ~316 px. 289 + 179 + 316 is more than
-                 // the card's 691 px, so dev.70 never split the card and fell back to beside the multiplier.
-                 // Now the states' block is measured with what it shows, the labels counted are only the ones shown,
-                 // and in the two zones the selectors (and the variant and the multiplier, so their arrows stay in one
-                 // line) take the left column's room minus their label: narrower, same font and height
-                 // ILION 1.5 beta 7: two zones of the same width. Left, what is chosen: input, output (and the
-                 // replacement or the XeMFG variant), then the multiplier with the switch; every name above its combo
-                 // and every combo as wide as the zone. Right, what runs: the states, then Dynamic MFG (mode and target).
-                 // Too narrow for two zones (sidebar open, big scale): the same blocks one under the other
-                 const bool dynamicShown = !sputnikDrawing && IlionDynamicMfg::Current() != IlionDynamicMfg::Provider::None;
-                 const bool zones = ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * 26.0f;
-                 ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(U(10), 0.0f));
-                 const bool table = zones && ImGui::BeginTable("##HomeFgZones", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings);
-                 if (table)
-                 {
-                     ImGui::TableNextRow();
-                     ImGui::TableSetColumnIndex(0);
-                 }
-
-                 fgHomeLabelsAbove = true;
-                 shellFgInstrumentsApart = true;
-                 fgSelectorsOnly = true;
-                 RenderFrameGenerationSelection(ctx);
-                 fgSelectorsOnly = false;
-                 shellFgInstrumentsApart = false;
-
-                 fgQuickHome = true;
-                 ImGui::Spacing();
-                 fgHomePart = 1;
-                 RenderFgQuickControls(ctx);
-
-                 if (table)
-                     ImGui::TableSetColumnIndex(1);
-                 else
-                     ImGui::Spacing();
-
-                 fgHomePart = 2;
-                 RenderFgQuickControls(ctx);
-
-                 // ILION 1.5 beta 9: Dynamic MFG on a row of its own across both zones: the mode at the left, under
-                 // the multiplier, the final FPS target at the right, level with it
-                 if (dynamicShown)
-                 {
-                     ScopedID dynamicId { "home_dmfg" };
-                     if (table)
-                     {
-                         ImGui::TableNextRow();
-                         ImGui::TableSetColumnIndex(0);
-                         ImGui::Dummy(ImVec2(0.0f, U(4)));
-                         dmfgHomePart = 1;
-                         RenderDynamicMfgPanel(ctx, true);
-                         ImGui::TableSetColumnIndex(1);
-                         ImGui::Dummy(ImVec2(0.0f, U(4)));
-                         dmfgHomePart = 2;
-                         RenderDynamicMfgPanel(ctx, true);
-                         dmfgHomePart = 0;
-                     }
-                     else
-                     {
-                         ImGui::Spacing();
-                         RenderDynamicMfgPanel(ctx, true);
-                     }
-                 }
-
-                 if (table)
-                     ImGui::EndTable();
-                 ImGui::PopStyleVar();
-                 fgHomePart = 0;
-                 fgQuickHome = false;
-                 fgHomeLabelsAbove = false;
-                 fgHomeComboWidth = 0.0f;
-             };
-
-    const auto homeLatency = [&]()
-             {
-                 // SPUTNIK: the latency reducer only (its selector, on/off and state), as Home's first column draws it
-                 if (sputnikDrawing)
-                 {
-                     RenderLowLatencySettings(ctx, true); // ILION 1.5: selector, lock and note are its own
-                     return;
-                 }
-                 // ILION 1.5 beta 7: two zones of the same width with air between them. Left, the low latency (its
-                 // four combos of one size); right, V-Sync and, under it, the FPS limit and the overlay
-                 ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(U(14), 0.0f));
-                 if (ImGui::BeginTable("##HomeLatCols", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings |
-                                                              ImGuiTableFlags_BordersInnerV))
-                 {
-                     ImGui::TableNextColumn();
-                     RenderLowLatencySettings(ctx, true); // ILION 1.5: selector, lock and note are its own
-
-                     ImGui::TableNextColumn();
-                     RenderVsyncSettings(ctx);
-
-                     ImGui::Spacing();
-                     ImGui::Spacing();
-                     // FPS limit: the same value and key as Latency & FPS
-                     if (std::isinf(_limitFps))
-                         _limitFps = config->FramerateLimit.value_or_default();
-                     smallLabel(Lx("FPS limit (0 = none)", "Límite de FPS (0 = sin límite)", "Limite de FPS (0 = sem limite)", "Лимит FPS (0 = нет)"));
-                     const float apply = ButtonWidth(TrL("Apply Limit"));
-                     ImGui::SetNextItemWidth((std::max)(U(80), ImGui::GetContentRegionAvail().x - apply - ImGui::GetStyle().ItemSpacing.x));
-                     ImGui::SliderFloat("##HomeFpsLimit", &_limitFps, 0, (std::max)(240.0f, _limitFps), "%.0f");
-                     ImGui::SameLine();
-                     if (IlionTheme::Button(TrL("Apply Limit")))
-                         config->FramerateLimit = _limitFps;
-
-                     ImGui::Spacing();
-                     bool shown = config->ShowFps.value_or_default();
-                     if (IlionTheme::Checkbox(Lx("Performance overlay###HomeOverlay", "Overlay de rendimiento###HomeOverlay",
-                                                 "Overlay de desempenho###HomeOverlay", "Оверлей производительности###HomeOverlay"),
-                                              &shown))
-                         config->ShowFps = shown;
-                     ImGui::EndTable();
-                 }
-                 ImGui::PopStyleVar();
-             };
-
-
-    // ILION v1.4.1.1 SPUTNIK: one screen with the Home controls of the same engine (the upscaler catalogue, the FG
+    // ILION v1.4.1.1 SPUTNIK: one screen with the main controls of the same engine (the upscaler catalogue, the FG
     // selectors and quick controls, the latency reducer), no tabs, no Dynamic MFG. Nothing here changes a setting by
     // itself; Apply saves through SaveIni, Reset asks first and resets only these settings
     if (sputnik)
@@ -2512,22 +2183,25 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                   : finalFps > 0.0 ? StrFmt("%.0f", finalFps) : std::string("--") },
                 { Lx("FPS final", "FPS final", "FPS final", "FPS итог"), finalFps > 0.0 ? StrFmt("%.0f", finalFps) : std::string("--") },
                 { Lx("Multiplier", "Multiplicador", "Multiplicador", "Множитель"),
-                  generating ? StrFmt("%dx%s", fgNow.multiplier, fgNow.appliedSource == IlionDynamicMfg::AppliedSource::Measured ? "" : "?")
+                  generating ? IlionDynamicMfg::TimesX(fgNow)
                              : std::string(Lx("Off", "Apagado", "Desligado", "Выкл.")) },
             };
-            const float widths[6] = { 0.15f, 0.20f, 0.25f, 0.13f, 0.13f, 0.14f };
-            float x = a.x;
+            // Six equal cells, their values in one letter: the largest that fits them all
+            const float cell = (b.x - a.x) / 6.f;
+            float size = 26.f;
+            for (const auto& [name, value] : cells)
+                size = (std::min)(size, 26.f * (cell - 30.f) / (std::max)(1.f, Measure(fBrand, 26.f, value.c_str()).x));
+            size = (std::max)(size, 16.f);
             for (int i = 0; i < 6; i++)
             {
-                const float w = (b.x - a.x) * widths[i];
+                const float x = a.x + cell * i;
                 if (i > 0)
                     dl->AddLine(P(x, a.y + 12), P(x, b.y - 12), Col(frame), 2.f);
+                dl->PushClipRect(P(x + 8, a.y), P(x + cell - 6, b.y), true);
                 Text(fUi, 17.f, ImVec2(x + 16, a.y + 10), sand, cells[i][0].c_str());
-                dl->PushClipRect(P(x + 8, a.y), P(x + w - 6, b.y), true);
-                Text(fBrand, 26.f, ImVec2(x + 16, a.y + 38),
+                Text(fBrand, size, ImVec2(x + 16, a.y + 54 - Measure(fBrand, size, "0").y * 0.5f),
                      i == 2 ? gpuHeader.colour : i == 3 ? ImVec4(1.00f, 0.84f, 0.10f, 1.f) : sand, cells[i][1].c_str());
                 dl->PopClipRect();
-                x += w;
             }
         }
 
@@ -2556,10 +2230,11 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 0.f);
             ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, U(1.5f));
             ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, 0.f);
+            ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, Sz(10.f, 6.4f)); // the same grid in the three blocks
         };
         const auto popSputnikStyle = [&]()
         {
-            ImGui::PopStyleVar(7);
+            ImGui::PopStyleVar(8);
             ImGui::PopFont();
             ImGui::PopStyleColor((int) std::size(sputnikColours));
             IlionTheme::industrial = industrialBefore;
@@ -2589,7 +2264,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             popSputnikStyle();
         }
 
-        // The three blocks: an olive plate with the section's name and its real state, the Home controls beside it
+        // The three blocks: an olive plate with the section's name and its real state, its controls beside it in two columns
         const auto block = [&](int index, const char* id, const char* title, float y0, float y1, bool active, const auto& content)
         {
             dl->AddRect(P(16, y0), P(SW - 16, y1), Col(frame), 0.f, 0, 1.5f);
@@ -2626,13 +2301,12 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             IlionTheme::ShellPal::Green = rustLit;
             IlionTheme::LampGreen = rustLit;
             IlionTheme::ShellPal::Yellow = sand;
-            ImGui::SetCursorScreenPos(P(262, y0 + 14));
-            if (ImGui::BeginChild(id, Sz(SW - 30 - 262, y1 - 10 - (y0 + 14)),
+            const float inset = 8.f + (std::max)(0.f, y1 - y0 - 16.f - sputnikContent[index]) * 0.5f; // the controls centred in the block
+            ImGui::SetCursorScreenPos(P(260, y0 + inset));
+            if (ImGui::BeginChild(id, Sz(SW - 32 - 260, y1 - y0 - inset - 4.f),
                                   ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
             {
-                ImGui::PushItemWidth((std::min)(ImGui::GetContentRegionAvail().x * 0.55f, U(300.f)));
                 content();
-                ImGui::PopItemWidth();
                 sputnikContent[index] = ImGui::GetCursorPosY() / S; // its controls' height, for the next frame
             }
             ImGui::EndChild();
@@ -2643,29 +2317,187 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             PopContentStyle();
         };
 
-        sputnikDrawing = true;
+        shellSputnik = true;
         const auto fgNow = IlionDynamicMfg::Get();
         const bool upActive = feature != nullptr && feature->IsInited() && !feature->IsFrozen();
         const bool fgActive = !fgNow.backendError && (fgNow.gen == IlionDynamicMfg::Gen::Confirmed || fgNow.gen == IlionDynamicMfg::Gen::Detected);
-        const bool latActive = true /* ILION 1.5: with or without fakenvapi */ && (InputCommon::active_output() != LowLatencyMode::None);
-        const auto blockHeight = [&](int i) { return (std::max)(118.f, std::ceil(sputnikContent[i]) + 28.f); };
-        float by = 166;
+        const bool latActive = latencyOn;
+        constexpr ImGuiTableFlags grid = ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings;
+
+        // Upscaling: technology | implementation, FSR 4 model | what runs
         const auto sputnikUpscaling = [&]()
         {
-            homeUpscaling();
+            static const int order[] = { FamFsr4, FamHelix, FamDlss4, FamXess, FamFsr31, FamFsr2, FamFfx };
+            const auto catalog = GatherUpscalers(feature);
+            if (upFamily < 0 || upFamily >= FamCount || !catalog.present[upFamily])
+                upFamily = catalog.current >= 0 ? catalog.current : FamFsr4;
+            const bool locked = FfxApiProxy::SrSwitchLocked();
+            const auto heading = [&](const char* name)
+            {
+                ImGui::TableNextColumn();
+                ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset = 0.0f;
+                ImGui::TextDisabled("%s", name);
+                ImGui::SetNextItemWidth(-FLT_MIN);
+            };
+
+            if (!ImGui::BeginTable("##SputnikUpGrid", 2, grid))
+                return;
+
+            heading(Lx("Technology", "Tecnología", "Tecnologia", "Технология"));
+            ImGui::BeginDisabled(locked);
+            if (IlionTheme::BeginCombo("##HomeFamily", familyNames[upFamily]))
+            {
+                for (const int family : order)
+                    if (catalog.present[family] && ImGui::Selectable(familyNames[family], family == upFamily))
+                        upFamily = family;
+                ImGui::EndCombo();
+            }
+
+            heading(Lx("Implementation", "Implementación", "Implementação", "Реализация"));
+            std::string preview = Lx("Choose one", "Elige uno", "Escolha um", "Выберите");
+            int previewRank = 0, available = 0;
+            for (const auto& v : catalog.variants)
+            {
+                if (v.family != upFamily)
+                    continue;
+                available += v.usable ? 1 : 0;
+                const int value = v.status.active ? 3 : v.status.loaded ? 2 : v.status.selected ? 1 : 0;
+                if (value > previewRank)
+                {
+                    previewRank = value;
+                    preview = v.shortName.empty() ? v.name : v.shortName;
+                }
+            }
+            const ImVec4 activeYellow = Tone(pal::Yellow); // the implementation that runs
+            if (IlionTheme::BeginCombo("##HomeVariant", preview.c_str(), 0, previewRank == 3 ? &activeYellow : nullptr))
+            {
+                UpscalerVariantItems(catalog, upFamily, true);
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+
+            // What runs, in the lines the other blocks use: the pilot, then the figures level with its words
+            const float h = ImGui::GetTextLineHeight(), indent = h + U(6);
+            const auto line = [&](const std::vector<std::pair<std::string, ImVec4>>& parts)
+            {
+                float width = 0.0f;
+                for (const auto& [text, colour] : parts)
+                    width += ImGui::CalcTextSize(text.c_str()).x;
+                const float room = ImGui::GetContentRegionAvail().x - indent;
+                ImGui::PushFont(ImGui::GetFont(), std::floor(ImGui::GetFontSize() * std::clamp(room / (std::max)(width, 1.0f), 0.6f, 1.0f)));
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+                bool first = true;
+                for (const auto& [text, colour] : parts)
+                {
+                    if (text.empty())
+                        continue;
+                    if (!first)
+                        ImGui::SameLine(0.0f, 0.0f);
+                    first = false;
+                    ImGui::TextColored(Tone(colour), "%s", text.c_str());
+                }
+                ImGui::PopFont();
+            };
+            const auto facts = [&]()
+            {
+                const int rank = FamilyRank(catalog, upFamily);
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                ShellLedAt(ImGui::GetWindowDrawList(), ImVec2(p.x + h * 0.5f, p.y + h * 0.5f), h * 0.22f, LedOfRank(rank));
+                line({ { rank == 3   ? Lx("Loaded and active", "Cargado y activo", "Carregado e ativo", "Загружен и активен")
+                         : rank == 2 ? Lx("Loaded", "Cargado", "Carregado", "Загружен")
+                         : rank == 1 ? Lx("Chosen, not running yet", "Elegido, aún sin ejecutarse", "Escolhido, ainda não em execução",
+                                          "Выбран, ещё не работает")
+                                     : Lx("Not in use", "Sin usar", "Sem uso", "Не используется"),
+                         sand },
+                       { "  ·  ", pal::Text2 },
+                       { available == 1 ? std::string(Lx("1 implementation available", "1 implementación disponible", "1 implementação disponível",
+                                                         "доступна 1 реализация"))
+                                        : StrFmt("%d %s", available, Lx("implementations available", "implementaciones disponibles",
+                                                                        "implementações disponíveis", "доступных реализаций")),
+                         pal::Text2 } });
+                if (!upActive || feature->RenderWidth() == 0)
+                {
+                    line({ { Lx("No upscaler is running now", "Ningún escalador en marcha ahora", "Nenhum upscaler em execução agora",
+                                "Апскейлер сейчас не работает"),
+                             pal::Text2 } });
+                    return;
+                }
+                const float factor = (float) feature->TargetWidth() / feature->RenderWidth();
+                line({ { UpscalerLabel(feature), sand },
+                       { "  ·  ", pal::Text2 },
+                       { StrFmt("%ux%u", feature->RenderWidth(), feature->RenderHeight()), pal::Text },
+                       { " -> ", pal::Text2 },
+                       { StrFmt("%ux%u", feature->TargetWidth(), feature->TargetHeight()), IlionTheme::InfoCyan } });
+                double sum = 0.0;
+                int valid = 0;
+                const auto& times = state.upscaleTimes;
+                for (size_t k = times.size() > 60 ? times.size() - 60 : 0; state.UpscalerTimed() && k < times.size(); k++)
+                    if (times[k] > 0.0)
+                        sum += times[k], valid++;
+                line({ { std::string(Lx("Factor", "Factor", "Fator", "Фактор")) + " ", pal::Text2 },
+                       { StrFmt("%.2fx", factor), pal::Text },
+                       { "  ·  ", pal::Text2 },
+                       { StrFmt("%.0f%%", 100.0f / (factor * factor)), pal::Text },
+                       { std::string(" ") + Lx("of the pixels", "de los píxeles", "dos pixels", "пикселей"), pal::Text2 },
+                       { valid > 0 ? std::string("  ·  ") + Lx("upscaler", "escalador", "upscaler", "апскейлер") + " " : std::string(), pal::Text2 },
+                       { valid > 0 ? StrFmt("%.2f ms", sum / valid) : std::string(), pal::Text } });
+            };
+
+            // The FSR 4 model only exists with FSR 4: without it the state takes its place
+            ImGui::TableNextColumn();
+            ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset = 0.0f;
+            const float before = ImGui::GetCursorPosY();
             RenderFsr4ModelControls(feature != nullptr ? feature->GetUpscalerType() : Upscaler::Reset, feature, 1.0f);
+            if (ImGui::GetCursorPosY() > before)
+                ImGui::TableNextColumn();
+            ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset = 0.0f;
+            ImGui::TextDisabled("%s", Lx("State", "Estado", "Estado", "Состояние"));
+            facts();
+            ImGui::EndTable();
+
+            DrawD4rWarning();
+            if (locked)
+                Label(Tr("It can't be changed while a benchmark is running."), pal::Yellow, 15.f);
+            ApplyState(Q(ImGui::GetCursorScreenPos()));
         };
+
+        // Frame generation: input | generator, multiplier and switch | what runs
+        const auto sputnikFrameGen = [&]()
+        {
+            fgSelectorsOnly = shellFgInstrumentsApart = true;
+            RenderFrameGenerationSelection(ctx);
+            fgSelectorsOnly = shellFgInstrumentsApart = false;
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y); // the two tables read as one
+            if (!ImGui::BeginTable("##SputnikFgGrid", 2, grid))
+                return;
+            for (const int part : { 1, 2 })
+            {
+                ImGui::TableNextColumn();
+                fgQuickPart = part;
+                RenderFgQuickControls(ctx);
+            }
+            fgQuickPart = 0;
+            ImGui::EndTable();
+        };
+
+        // The three blocks of one height: that of the tallest, unless one grows much more than the others
+        const auto need = [&](int i) { return std::ceil(sputnikContent[i]) + 20.f; };
+        const float common = (std::min)((std::max)({ need(0), need(1), need(2) }), 256.f);
+        const auto blockHeight = [&](int i) { return (std::max)(common, need(i)); };
+        float by = 166;
         block(0, "##SputnikUp", Lx("UPSCALING", "ESCALADO", "ESCALA", "МАСШТАБ"), by, by + blockHeight(0), upActive, sputnikUpscaling);
         by += blockHeight(0) + 12;
-        block(1, "##SputnikFg", "FRAME\nGENERATION", by, by + blockHeight(1), fgActive, homeFrameGen);
+        block(1, "##SputnikFg", "FRAME\nGENERATION", by, by + blockHeight(1), fgActive, sputnikFrameGen);
         by += blockHeight(1) + 12;
-        block(2, "##SputnikLat", Lx("LATENCY", "LATENCIA", "LATÊNCIA", "ЗАДЕРЖКА"), by, by + blockHeight(2), latActive, homeLatency);
+        block(2, "##SputnikLat", Lx("LATENCY", "LATENCIA", "LATÊNCIA", "ЗАДЕРЖКА"), by, by + blockHeight(2), latActive,
+              [&]() { RenderLowLatencySettings(ctx); });
         by += blockHeight(2);
         // the window's height for the next frame: blocks, the notice line, the footer
-        sputnikH = std::ceil(by + 30 + 16 + 62 + 22);
-        sputnikDrawing = false;
+        const float footer = by + 28;
+        sputnikH = std::ceil(footer + 16 + 62 + 16);
+        shellSputnik = false;
 
-        // Apply and Reset: large, as the reference
+        // The three keys of the footer share its height; METRICS and INDUSTRIAL are of one size, on the blocks' edges
         const auto bigKey = [&](const char* id, const char* label, ImVec2 a, ImVec2 b, const ImVec4& bg, const ImVec4& fg) -> bool
         {
             At(a.x, a.y);
@@ -2676,21 +2508,20 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             Text(fBrand, 30.f, ImVec2((a.x + b.x - t.x) * 0.5f, (a.y + b.y - t.y) * 0.5f), fg, label);
             return pressed;
         };
-        const float footer = by + 30;
         dl->AddLine(P(0, footer), P(SW, footer), Col(frame), 1.f);
         if (bigKey("##SputnikSave", Lx("SAVE", "GUARDAR", "SALVAR", "СОХРАНИТЬ"), ImVec2(SW * 0.5f - 260, footer + 16), ImVec2(SW * 0.5f + 260, footer + 78),
                    rust, sand))
             SaveSettingsNow();
         DrawSaveFlash();
+        constexpr float side = 200.f;
         {
             // Back to the Industrial presentation, settings kept: small, in the bottom right corner
             const char* back = "INDUSTRIAL";
-            const float bw = Measure(fBrand, 15.f, back).x + 24;
-            const float iy = footer + 33;
-            At(SW - 24 - bw, iy);
-            const bool pressed = ImGui::InvisibleButton("##SputnikIndustrial", Sz(bw, 28));
-            dl->AddRectFilled(P(SW - 24 - bw, iy), P(SW - 24, iy + 28), Col(ImGui::IsItemHovered() ? Mix(sandPlate, ImVec4(1, 1, 1, 1), 0.1f) : sandPlate));
-            centredText(ImVec2(SW - 24 - bw, iy), ImVec2(SW - 24, iy + 28), 15.f, dark, back);
+            const ImVec2 ia(SW - 16 - side, footer + 26), ib(SW - 16, footer + 68);
+            At(ia.x, ia.y);
+            const bool pressed = ImGui::InvisibleButton("##SputnikIndustrial", Sz(side, ib.y - ia.y));
+            dl->AddRectFilled(P(ia), P(ib), Col(ImGui::IsItemHovered() ? Mix(sandPlate, ImVec4(1, 1, 1, 1), 0.1f) : sandPlate));
+            centredText(ia, ib, 17.f, dark, back);
             if (pressed)
             {
                 config->MenuUiPresentation = std::string("full");
@@ -2702,665 +2533,24 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             // The performance overlay on / off (the same setting as Home's switch): red when it is on
             const char* metrics = Lx("METRICS", "MÉTRICAS", "MÉTRICAS", "МЕТРИКИ");
             const bool on = config->ShowFps.value_or_default();
-            const float mw = Measure(fBrand, 15.f, metrics).x + 24;
-            const ImVec2 ma(24, footer + 33), mb(24 + mw, footer + 61);
+            const ImVec2 ma(16, footer + 26), mb(16 + side, footer + 68);
             At(ma.x, ma.y);
-            if (ImGui::InvisibleButton("##SputnikMetrics", Sz(mw, 28)))
+            if (ImGui::InvisibleButton("##SputnikMetrics", Sz(side, mb.y - ma.y)))
                 config->ShowFps = !on;
             const bool hov = ImGui::IsItemHovered();
             if (on)
                 dl->AddRectFilled(P(ma), P(mb), Col(hov ? rustLit : rust));
             else
                 dl->AddRect(P(ma), P(mb), Col(hov ? sand : sandPlate), 0.f, 0, 1.5f);
-            centredText(ma, mb, 15.f, sand, metrics);
+            centredText(ma, mb, 17.f, sand, metrics);
         }
 
         // A frame generation change needs a restart: said here, as the Full presentation says it
-        if (state.fgSettingsChanged)
-            Text(fBrand, 15.f, ImVec2(24, by + 7), rustLit,
+        if (FgNeedsRestart())
+            Text(fBrand, 15.f, ImVec2(16, by + 6), rustLit,
                  Lx("Apply and restart the game to use the new frame generation", "Aplica y reinicia el juego para usar la nueva generación de fotogramas",
                     "Aplique e reinicie o jogo para usar a nova geração de quadros", "Примените и перезапустите игру для новой генерации кадров"));
-        ApplyState(ImVec2(SW - 420, by + 7), 400);
-
-
-        ImGui::End();
-        ImGui::PopStyleColor(2);
-        return;
-    }
-
-    // ILION dev.73: the Compact presentation. A window of its own size with tabs above; every control is the one the
-    // Full presentation draws (the functions above, the module tabs, the cards), only arranged in one column. The
-    // technical information goes to its last tab, Diagnostics. Nothing here changes a setting by itself
-    if (compact)
-    {
-        constexpr float CW = kCompactW, CH = kCompactH;
-        constexpr int kDiag = 7; // the place of Status & compatibility: Diagnostics in Compact
-        static int compactSection = 0;
-        static int compactSub[kSectionCount] = {};
-        if (compactSection < 0 || compactSection >= kSectionCount)
-            compactSection = 0;
-        // A module of the sub-section kind: from Frame Gen on, Profiles included, Diagnostics apart
-        const bool compactModule = compactSection >= 2 && compactSection != kDiag;
-
-        // The Advisor's facts once a frame, as the Full header gathers them (the header is not drawn here)
-        advisorUpdate();
-
-        // Top bar: brand, version and the way back to the Full presentation
-        dl->AddRectFilled(P(0, 0), P(CW, 58), Col(Mix(pal::Bg, ImVec4(0, 0, 0, 1), 0.35f)), U(6.0f), ImDrawFlags_RoundCornersTop);
-        dl->AddLine(P(0, 58), P(CW, 58), Col(pal::Line));
-        Text(fBrand, 30.f, ImVec2(16, 10), pal::Green, "ILION");
-        const float brandW = Measure(fBrand, 30.f, "ILION").x;
-        Text(fUi, 13.f, ImVec2(16 + brandW + 10, 24), pal::Dim, (std::string("v") + BuildInfo::IlionVersion()).c_str());
-        {
-            const char* toFull = Lx("Full view", "Vista completa", "Vista completa", "Полный вид");
-            const float fw = Measure(fUi, 15.f, toFull).x + 30;
-
-            // ILION v1.4.1: the GPU (in its maker's colour) and its driver, as in the Full header, left of the button;
-            // only when they don't reach the version
-            const auto& gpuHeader = HeaderGpu();
-            std::vector<std::vector<HeaderPiece>> facts;
-            if (!gpuHeader.name.empty())
-                facts.push_back({ { "GPU ", pal::Text2 }, { gpuHeader.name, gpuHeader.colour } });
-            if (!gpuHeader.driver.empty())
-                facts.push_back({ { std::string(Lx("Driver ", "Driver ", "Driver ", "Драйвер ")), pal::Text2 }, { gpuHeader.driver, pal::Text } });
-            const float factsRight = CW - 16 - fw - 20;
-            const float versionEnd = 16 + brandW + 10 + Measure(fUi, 13.f, (std::string("v") + BuildInfo::IlionVersion()).c_str()).x;
-            float factsLeft = factsRight;
-            if (!facts.empty() && HeaderFacts(fUi, 15.f, factsRight, 20, 19, 39, facts, false) > versionEnd + 20)
-                factsLeft = HeaderFacts(fUi, 15.f, factsRight, 20, 19, 39, facts, true);
-            TochkaLink(versionEnd + 8, factsLeft - 8, 29, 30, 15.f, pal::Yellow, pal::Text); // ILION 1.5.5
-
-            At(CW - 16 - fw, 9);
-            if (Button("##CompactToFull", toFull, ImVec2(fw, 40), false, pal::Green, 15.f))
-            {
-                config->MenuUiPresentation = std::string("full");
-                config->SaveMenuPreferences();
-            }
-        }
-
-        // Tabs: the modules, and Diagnostics last
-        {
-            const float gap = 4.f;
-            constexpr int compactTabs = static_cast<int>(std::size(kNavOrder)) - 1; // the community is not part of Compact
-            const float tabW = std::floor((CW - 24 - gap * (compactTabs - 1)) / compactTabs);
-            int slot = 0;
-            for (const int i : kNavOrder)
-            {
-                if (i == kCommunitySection)
-                    continue;
-                const int at = slot++;
-                const ImVec2 p(12 + at * (tabW + gap), 66), q(12 + at * (tabW + gap) + tabW, 134);
-                const char* caps = i == kDiag ? Lx("DIAGNOSTICS", "DIAGNÓSTICO", "DIAGNÓSTICO", "ДИАГНОСТИКА") : kSections[i].caps[li];
-                At(p.x, p.y);
-                ImGui::PushID(200 + i);
-                if (ImGui::InvisibleButton("cnav", Sz(q.x - p.x, q.y - p.y)))
-                    compactSection = i;
-                const bool hov = ImGui::IsItemHovered();
-                if (hov)
-                {
-                    ImGui::PushFont(fUi, U(16.f));
-                    ImGui::SetTooltip("%s", i == kDiag ? Lx("Diagnostics", "Diagnóstico", "Diagnóstico", "Диагностика") : kSections[i].name[li]);
-                    ImGui::PopFont();
-                }
-                ImGui::PopID();
-
-                const bool sel = compactSection == i;
-                const ImVec4 top = sel ? ImVec4(0.11f, 0.075f, 0.04f, 1) : (hov ? pal::PanelHi : pal::Panel);
-                const ImVec4 bottom = Mix(top, ImVec4(0, 0, 0, 1), 0.4f);
-                dl->AddRectFilledMultiColor(P(p), P(q), Col(top), Col(top), Col(bottom), Col(bottom));
-                dl->AddRect(P(p), P(q), Col(sel ? pal::Orange : pal::Line), U(5.f), 0, sel ? U(2.f) : 1.f);
-                const ImU32 ic = Col(sel ? pal::Orange : (hov ? pal::Text : pal::Text2));
-                Icon(IconOf(i), ImVec2((p.x + q.x) * 0.5f, p.y + 24), 26.f, ic);
-                float fs = 13.f;
-                while (fs > 9.f && Measure(fUi, fs, caps).x > tabW - 6)
-                    fs -= 1.f;
-                const ImVec2 ts = Measure(fUi, fs, caps);
-                Text(fUi, fs, ImVec2((p.x + q.x - ts.x) * 0.5f, p.y + 46), sel ? pal::Orange : pal::Text, caps);
-                if (i != kDiag && sectionLed[i] != Led::Off)
-                    LedAt(dl, ImVec2(q.x - 9, p.y + 9), 3.5f, sectionLed[i]);
-            }
-        }
-
-        // Sub-sections of the module, as in Full (pinned cards are not in Clean Olive)
-        float top = 144;
-        int shown[8];
-        int shownCount = 0;
-        if (compactModule)
-        {
-            for (int k = 0; k < subCount && shownCount < 8; k++)
-            {
-                if (olive && strcmp(subs[k].tab, "Custom") == 0)
-                    continue;
-                if (subs[k].section == compactSection && tabVisible(tabIndex(subs[k].tab)))
-                    shown[shownCount++] = k;
-            }
-            if (shownCount > 0 && std::none_of(shown, shown + shownCount, [&](int k) { return k == compactSub[compactSection]; }))
-                compactSub[compactSection] = shown[0];
-
-            if (shownCount > 1)
-            {
-                float fs = 15.f;
-                const auto total = [&](float size)
-                {
-                    float w = 0.0f;
-                    for (int n = 0; n < shownCount; n++)
-                        w += Measure(fUi, size, subs[shown[n]].name[li]).x + 28 + 6;
-                    return w;
-                };
-                while (fs > 12.f && total(fs) > CW - 24)
-                    fs -= 1.f;
-                float x = 12;
-                for (int n = 0; n < shownCount; n++)
-                {
-                    const int k = shown[n];
-                    const char* label = subs[k].name[li];
-                    const float w = Measure(fUi, fs, label).x + 28;
-                    At(x, top);
-                    ImGui::PushID(300 + k);
-                    if (Button("##csub", label, ImVec2(w, 36), compactSub[compactSection] == k, pal::Yellow, fs))
-                        compactSub[compactSection] = k;
-                    ImGui::PopID();
-                    x += w + 6;
-                }
-                top += 44;
-            }
-        }
-
-        // The ReShade panel belongs to its sub-section, as in Full
-        if (!(compactSection == 4 && shownCount > 0 && compactSub[4] == subReShade))
-        {
-            reshadePanelOpen = false;
-            reshadePanelAmount = 0.0f;
-        }
-
-        // Content: one column that scrolls
-        bool openAdvisor = false;
-        const ImVec2 ca(12, top), cb(CW - 12, CH - 108);
-        PanelRect(ca, cb);
-        PushContentStyle();
-        ImGui::PushFont(fUi, U(16.f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Sz(8.f, 6.f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Sz(8.f, 4.f));
-        if (BeginArea("##CompactBody", ImVec2(ca.x + 12, ca.y + 10), ImVec2(cb.x - 6, cb.y - 8)))
-        {
-            ImGui::PushItemWidth((std::min)(ImGui::GetContentRegionAvail().x * 0.55f, U(300.f)));
-
-            // A state row: its pilot, its name and its value (the value wraps inside the window)
-            const auto stateRow = [&](Led led, const char* name, const std::string& value, const ImVec4* colour = nullptr)
-            {
-                ImGui::TableNextColumn();
-                const ImVec2 p = ImGui::GetCursorScreenPos();
-                const float h = ImGui::GetTextLineHeight();
-                ShellLedAt(ImGui::GetWindowDrawList(), ImVec2(p.x + h * 0.5f, p.y + h * 0.5f), h * 0.22f, led);
-                ImGui::Dummy(ImVec2(h, h));
-                ImGui::SameLine(0, U(6));
-                ImGui::TextColored(Tone(pal::Text2), "%s", name);
-                ImGui::TableNextColumn();
-                ImGui::PushStyleColor(ImGuiCol_Text, Tone(colour != nullptr ? *colour : pal::Text));
-                ImGui::TextWrapped("%s", value.c_str());
-                ImGui::PopStyleColor();
-            };
-            const auto beginRows = [&](const char* id)
-            {
-                if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings))
-                    return false;
-                ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthFixed);
-                ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
-                return true;
-            };
-
-            if (compactSection == 0)
-            {
-                // ILION dev.74: Home is the control centre. A small header (game, API, ILION, performance), then the
-                // controls of Home's cards (the same functions: a change here is the change in their tabs) and the
-                // Advisor's suggestion
-                // ILION dev.76: the header in two zones: the game, its API, ILION and the performance at the left; ILION
-                // Advisor's suggestion at the right (the facts are gathered once a frame above; nothing is computed here)
-                const std::string game = !state.gameName.empty() ? state.gameName : state.gameExe;
-                std::string api = ApiName(state.api);
-                if (IdentifyGpu::gameUsesDxvk())
-                    api += " (DXVK)";
-                else if (IdentifyGpu::gameUsesVkd3dProton())
-                    api += " (VKD3D)";
-                const double ft = ctx.frameTime;
-                const bool measured = std::isfinite(ft) && ft > 0.0;
-
-                if (ImGui::BeginTable("##CompactHeader", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings))
-                {
-                    ImGui::TableSetupColumn("##game", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-                    ImGui::TableSetupColumn("##advisor", ImGuiTableColumnFlags_WidthStretch, 1.15f);
-                    ImGui::TableNextRow();
-
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::PushFont(fUi, U(21.f));
-                    ImGui::PushStyleColor(ImGuiCol_Text, Tone(pal::Text));
-                    ImGui::TextWrapped("%s", game.empty() ? "-" : game.c_str());
-                    ImGui::PopStyleColor();
-                    ImGui::PopFont();
-                    ImGui::TextColored(Tone(pal::Text2), "%s", api.c_str());
-                    {
-                        const ImVec2 p = ImGui::GetCursorScreenPos();
-                        const float h = ImGui::GetTextLineHeight();
-                        ShellLedAt(ImGui::GetWindowDrawList(), ImVec2(p.x + h * 0.5f, p.y + h * 0.5f), h * 0.22f, Led::Green);
-                        ImGui::Dummy(ImVec2(h, h));
-                    }
-                    ImGui::SameLine(0, U(4));
-                    ImGui::TextColored(Tone(pal::Green), "%s", Lx("ILION ACTIVE", "ILION ACTIVO", "ILION ATIVO", "ILION АКТИВЕН"));
-                    if (measured)
-                    {
-                        // ILION: the FPS figure in its band colour (IlionTheme::FpsBand, as Full's Home), only the figure
-                        ImGui::TextColored(Tone(IlionTheme::FpsBand(1000.0 / ft)), "%.0f", 1000.0 / ft);
-                        ImGui::SameLine(0.0f, 0.0f);
-                        ImGui::TextColored(Tone(pal::Text2), " FPS  ·  %.1f ms", ft);
-                    }
-
-                    // ILION AL DÍA / ILION TERMINAL in the cell Advisor used
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, Col(Mix(pal::Bg, ImVec4(0, 0, 0, 1), 0.25f)));
-                    ImGui::Dummy(ImVec2(0.0f, U(4.f)));
-                    ImGui::Indent(U(4.f));
-                    {
-                        const ImVec2 p0 = ImGui::GetCursorScreenPos();
-                        const float w = ImGui::GetContentRegionAvail().x - U(4.f);
-                        const float h = U(132.f);
-                        HomePanel::Draw(ImGui::GetWindowDrawList(), p0, ImVec2(p0.x + w, p0.y + h), ctx.frameTime);
-                        ImGui::SetCursorScreenPos(p0);
-                        ImGui::Dummy(ImVec2(w, h));
-                    }
-                    ImGui::Unindent(U(4.f));
-                    ImGui::Dummy(ImVec2(0.0f, U(4.f)));
-                    ImGui::EndTable();
-                }
-
-                // ILION dev.79: Home fits its area with no scroll: under the header the vertical spacing is 4 (2, with
-                // tighter frames, if it was measured taller than the area)
-                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, compactHomeTight ? Sz(8.f, 2.f) : Sz(8.f, 4.f));
-                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, compactHomeTight ? Sz(8.f, 3.f) : Sz(8.f, 4.f));
-
-                // ILION: Upscaling sits higher: the gap above it takes 0.4 of the share of the two below
-                ImGui::Spacing();
-                ImGui::Dummy(ImVec2(0.0f, std::floor(compactHomeGap * 0.4f)));
-                IlionTheme::SectionPlate(kSections[1].name[li]);
-                homeUpscaling();
-
-                ImGui::Spacing();
-                ImGui::Dummy(ImVec2(0.0f, compactHomeGap));
-                IlionTheme::SectionPlate(kSections[2].name[li]);
-                ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, Sz(8.f, 4.f)); // labels apart from their controls
-                homeFrameGen();
-                ImGui::PopStyleVar();
-
-                // Latency and Neural Rendering. ILION dev.79: in two columns, the latency methods (the very controls of
-                // Latency & FPS) at the left, their state, NR's state and the note of the intelligent activation at the right
-                ImGui::Spacing();
-                ImGui::Dummy(ImVec2(0.0f, compactHomeGap));
-                IlionTheme::SectionPlate(Lx("Latency and Neural Rendering", "Latencia y Neural Rendering", "Latência e Neural Rendering",
-                                            "Задержка и Neural Rendering"));
-                if (ImGui::BeginTable("##CompactHomeLatency", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings))
-                {
-                    ImGui::TableSetupColumn("##latControls", ImGuiTableColumnFlags_WidthStretch, 1.35f);
-                    ImGui::TableSetupColumn("##latState", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-                    ImGui::TableNextRow();
-
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::PushItemWidth(std::floor(ImGui::GetContentRegionAvail().x * 0.5f));
-                    RenderLowLatencySettings(ctx, true); // ILION 1.5: selector, lock and note are its own
-                    ImGui::PopItemWidth();
-
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, Sz(4.f, 3.f)); // ILION: rows of text that don't touch
-                    const bool rows = beginRows("##CompactHome");
-                    ImGui::PopStyleVar();
-                    if (rows)
-                    {
-                        stateRow(latencyOn ? Led::Green : Led::Off, Lx("Latency", "Latencia", "Latência", "Задержка"),
-                                 (latencyTech != nullptr ? std::string(latencyTech) : std::string("-")) +
-                                     (fpsLimit > 0.0f ? StrFmt("  ·  %s %.0f FPS", Lx("limit", "límite", "limite", "лимит"), fpsLimit) : std::string()));
-                        stateRow(sectionLed[4], "NR",
-                                 nrRunning   ? Lx("Running", "En ejecución", "Em execução", "Работает")
-                                 : nrEnabled ? Lx("On, not running yet", "Activado, aún sin ejecutarse", "Ativado, ainda sem executar", "Включён, ещё не работает")
-                                             : Lx("Off", "Desactivado", "Desligado", "Выкл."));
-                        ImGui::EndTable();
-                    }
-                    ImGui::EndTable();
-                }
-
-                ImGui::PopStyleVar(2);
-
-                // Measured. ILION v1.3.0: the room left under the content is shared between the three gaps above the
-                // sections (up to 28 each, 16 kept free at the bottom). If the content reaches below the area, the gaps go
-                // first and then the spacing tightens: never a scroll bar for Home
-                {
-                    const float content = ImGui::GetCursorPosY() - std::floor(compactHomeGap * 0.4f) - 2.0f * compactHomeGap;
-                    const float spare = ImGui::GetWindowHeight() - content - U(16.f);
-                    if (spare < 0.0f)
-                    {
-                        if (compactHomeGap <= 0.0f)
-                            compactHomeTight = true;
-                        compactHomeGap = 0.0f;
-                    }
-                    else
-                        compactHomeGap = std::floor((std::min)(spare / 2.4f, U(28.f)));
-                }
-            }
-            else if (compactSection == 1)
-            {
-                // Upscaling: technology, implementation, state, resolution and factor (Home's own controls), then the
-                // settings of the upscaler that runs, without its DLL diagnostics and advanced selectors
-                upSelectOnly = true;
-                homeUpscaling();
-                upSelectOnly = false;
-
-                // ILION dev.74: the upscaling monitor of the Compact presentation: the same readings as Full's (running
-                // feature, its resolutions, factor and measured time), laid out for this width. No path, no log
-                ImGui::Spacing();
-                ImGui::Dummy(ImVec2(0.0f, compactUpGap));
-                ImGui::PushStyleColor(ImGuiCol_ChildBg, Tone(Mix(pal::Bg, ImVec4(0, 0, 0, 1), 0.25f)));
-                ImGui::PushStyleColor(ImGuiCol_Border, Tone(pal::Line));
-                if (ImGui::BeginChild("##CompactUpMonitor", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY))
-                {
-                    const bool running = upscalerOn || upscalerIdle;
-                    {
-                        const ImVec2 p = ImGui::GetCursorScreenPos();
-                        const float h = ImGui::GetTextLineHeight();
-                        ShellLedAt(ImGui::GetWindowDrawList(), ImVec2(p.x + h * 0.5f, p.y + h * 0.5f), h * 0.24f, sectionLed[1]);
-                        ImGui::Dummy(ImVec2(h, h));
-                    }
-                    ImGui::SameLine(0, U(6));
-                    ImGui::PushFont(fUi, U(20.f));
-                    ImGui::TextColored(Tone(running ? pal::Yellow : pal::Text2), "%s",
-                                       running ? UpscalerLabel(feature).c_str()
-                                               : Lx("No upscaler is running", "Ningún escalador en ejecución", "Nenhum upscaler em execução", "Апскейлер не работает"));
-                    ImGui::PopFont();
-
-                    if (running)
-                    {
-                        const auto v = feature->Version();
-                        ImGui::TextColored(Tone(pal::Text2), "%s  ·  %s %u.%u.%u  ·  %s",
-                                           upscalerOn ? Lx("Running", "En ejecución", "Em execução", "Работает") : Lx("Paused", "En pausa", "Em pausa", "Пауза"),
-                                           Lx("version", "versión", "versão", "версия"), v.major, v.minor, v.patch, ApiName(state.api));
-
-                        if (feature->RenderWidth() > 0)
-                        {
-                            const float factor = (float) feature->TargetWidth() / feature->RenderWidth();
-                            ImGui::TextColored(Tone(pal::Text), "%ux%u", feature->RenderWidth(), feature->RenderHeight());
-                            ImGui::SameLine(0, U(8));
-                            ImGui::TextColored(Tone(pal::Text2), "->");
-                            ImGui::SameLine(0, U(8));
-                            ImGui::TextColored(Tone(pal::Yellow), "%ux%u", feature->TargetWidth(), feature->TargetHeight());
-                            ImGui::TextColored(Tone(pal::Text2), "%s %.2fx  ·  %.0f%% %s", Lx("Factor", "Factor", "Fator", "Коэффициент"), factor,
-                                               100.0f / (factor * factor),
-                                               Lx("of the pixels rendered", "de los píxeles renderizados", "dos pixels renderizados", "пикселей отрисовано"));
-                        }
-
-                        // The upscaler's GPU time, as OptiScaler measures it: its average and the last frames
-                        static float graph[120];
-                        int count = 0;
-                        double sum = 0.0;
-                        int valid = 0;
-                        const auto& times = state.upscaleTimes;
-                        for (size_t k = times.size() > 120 ? times.size() - 120 : 0; k < times.size(); k++)
-                        {
-                            graph[count++] = (float) (std::max)(0.0, (double) times[k]);
-                            if (times[k] > 0.0 && k + 60 >= times.size())
-                            {
-                                sum += times[k];
-                                valid++;
-                            }
-                        }
-                        if (valid > 0 && state.UpscalerTimed())
-                        {
-                            ImGui::TextColored(Tone(pal::Text2), "%s", Lx("Upscaler time", "Tiempo del escalador", "Tempo do upscaler", "Время апскейлера"));
-                            ImGui::SameLine(0, U(8));
-                            ImGui::TextColored(Tone(pal::Green), "%.2f ms", sum / valid);
-                            float peak = 0.0f;
-                            for (int k = 0; k < count; k++)
-                                peak = (std::max)(peak, graph[k]);
-                            ImGui::PushStyleColor(ImGuiCol_PlotLines, Tone(pal::Green));
-                            ImGui::PushStyleColor(ImGuiCol_FrameBg, Tone(ImVec4(0, 0, 0, 0.25f)));
-                            ImGui::PlotLines("##CompactUpTimes", graph, count, 0, nullptr, 0.0f, (std::max)(0.1f, peak * 1.2f), ImVec2(-1.0f, U(96.f)));
-                            ImGui::PopStyleColor(2);
-                        }
-                        else
-                            ImGui::TextDisabled("%s", Lx("Upscaler time: not measured", "Tiempo del escalador: sin medir", "Tempo do upscaler: sem medição",
-                                                         "Время апскейлера: не измерено"));
-                    }
-                }
-                ImGui::EndChild();
-                ImGui::PopStyleColor(2);
-                ApplyState(Q(ImGui::GetCursorScreenPos()));
-
-                // The settings of the upscaler that runs (model, presets and the options of its technology)
-                ImGui::Spacing();
-                ImGui::Dummy(ImVec2(0.0f, compactUpGap));
-                if (IsUpscalerActive(feature))
-                    IlionTheme::SectionPlate(Lx("Upscaler settings", "Ajustes del escalador", "Ajustes do upscaler", "Настройки апскейлера"));
-                shellHidesSelector = true;
-                skipSectionTitle = "Upscalers";
-                shellHidesUpscalerDiag = true;
-                RenderUpscalerStateMessage(ctx);
-                if (IsUpscalerActive(feature))
-                    RenderActiveUpscalerSettings(ctx);
-                skipSectionTitle = nullptr;
-                shellHidesSelector = false;
-                shellHidesUpscalerDiag = false;
-
-                ImGui::Dummy(ImVec2(0.0f, compactUpGap));
-
-                // ILION dev.77: the capabilities of the implementation that runs, as the catalogue knows them (the facts its
-                // tooltip states): whether it switches while playing, the DX12 interop, where an AMD driver dll comes from,
-                // HLX's identification. Nothing shown above is repeated; with nothing to say the part is not drawn
-                if (IsUpscalerActive(feature))
-                {
-                    const auto catalog = GatherUpscalers(feature);
-                    const UpscalerVariant* running = nullptr;
-                    for (const auto& v : catalog.variants)
-                        if (v.status.active && running == nullptr)
-                            running = &v;
-                    for (const auto& v : catalog.variants)
-                        if (v.status.loaded && running == nullptr)
-                            running = &v;
-
-                    std::vector<std::pair<Led, std::string>> facts;
-                    if (running != nullptr)
-                    {
-                        const IlionUpscalers::Entry* entry = running->entry;
-                        const bool hot = running->vkDriver || running->backend != Upscaler::Reset || running->ffxIndex >= 0 ||
-                                         (entry != nullptr && IlionUpscalers::SwitchesAsFfx(*entry));
-                        if (hot)
-                            facts.push_back({ Led::Green, Lx("Switches while the game runs.", "Se cambia en caliente, con el juego en marcha.",
-                                                             "Troca a quente, com o jogo em execução.", "Переключается на лету, во время игры.") });
-                        else if (entry != nullptr && entry->kind == IlionUpscalers::Kind::D4r)
-                            facts.push_back({ Led::Orange, Lx("d4r is loaded when the game starts: changing it needs a restart.",
-                                                              "d4r se carga al iniciar el juego: cambiarlo requiere reiniciar.",
-                                                              "O d4r é carregado ao iniciar o jogo: trocá-lo exige reiniciar.",
-                                                              "d4r загружается при запуске игры: для смены нужен перезапуск.") });
-                        if (entry != nullptr && IlionUpscalers::SwitchesAsFfx(*entry) && state.api != DX12)
-                            facts.push_back({ Led::Green, Lx("Runs through OptiScaler's DirectX 12 interop.", "Funciona a través del interop DirectX 12 de OptiScaler.",
-                                                             "Funciona pelo interop DirectX 12 do OptiScaler.", "Работает через интероп DirectX 12 OptiScaler.") });
-                        if (entry != nullptr && entry->kind == IlionUpscalers::Kind::Provider)
-                            facts.push_back({ Led::Off, entry->key == L"FSR4/AMD driver"
-                                                            ? Lx("AMD driver dll, used from the installed driver.", "DLL del driver de AMD, usada desde el driver instalado.",
-                                                                 "DLL do driver da AMD, usada a partir do driver instalado.", "DLL драйвера AMD из установленного драйвера.")
-                                                            : Lx("Copy of an AMD driver dll in an ILION folder.", "Copia de una DLL del driver de AMD en una carpeta de ILION.",
-                                                                 "Cópia de uma DLL do driver da AMD numa pasta do ILION.", "Копия DLL драйвера AMD в папке ILION.") });
-                        if (entry != nullptr && entry->family == IlionUpscalers::Family::HelixSR && entry->hlx)
-                            facts.push_back({ Led::Green, Lx("HLX FSR 4, identified by its file; ILION checks that it is the dll running.",
-                                                             "HLX FSR 4, identificado por su archivo; ILION comprueba que es la DLL en ejecución.",
-                                                             "HLX FSR 4, identificado pelo arquivo; o ILION verifica que é a DLL em execução.",
-                                                             "HLX FSR 4, опознан по файлу; ILION проверяет, что работает именно эта DLL.") });
-                        if (entry != nullptr && entry->forwardsToAmd)
-                            facts.push_back({ Led::Off, Lx("AMD's FSR is next to it; ILION starts HelixSR's own provider.",
-                                                           "El FSR de AMD está a su lado; ILION inicia el proveedor propio de HelixSR.",
-                                                           "O FSR da AMD está ao lado; o ILION inicia o provedor próprio do HelixSR.",
-                                                           "Рядом FSR от AMD; ILION запускает собственный провайдер HelixSR.") });
-                    }
-
-                    if (!facts.empty())
-                    {
-                        ImGui::Spacing();
-                        IlionTheme::SectionPlate(Lx("Capabilities of the active provider", "Capacidades del proveedor activo",
-                                                    "Capacidades do provedor ativo", "Возможности активного провайдера"));
-                        for (const auto& [led, text] : facts)
-                        {
-                            const ImVec2 p = ImGui::GetCursorScreenPos();
-                            const float h = ImGui::GetTextLineHeight();
-                            ShellLedAt(ImGui::GetWindowDrawList(), ImVec2(p.x + h * 0.5f, p.y + h * 0.5f), h * 0.22f, led);
-                            ImGui::Dummy(ImVec2(h, h));
-                            ImGui::SameLine(0, U(6));
-                            ImGui::PushStyleColor(ImGuiCol_Text, Tone(pal::Text2));
-                            ImGui::TextWrapped("%s", text.c_str());
-                            ImGui::PopStyleColor();
-                        }
-                    }
-
-                    // ILION dev.78: the dll of the implementation that runs, on one discreet line: its file name and file
-                    // version as the catalogue reads them (the whole path and the checks are in Diagnostics)
-                    if (running != nullptr)
-                    {
-                        std::string dll;
-                        if (running->entry != nullptr)
-                        {
-                            dll = wstring_to_string(std::filesystem::path(running->entry->path).filename().wstring());
-                            if (!running->entry->fileVersion.empty())
-                                dll += "  ·  " + running->entry->fileVersion;
-                        }
-                        else if (running->backend != Upscaler::Reset || running->ffxIndex >= 0 || running->vkDriver)
-                            dll = Lx("Built into OptiScaler", "Integrado en OptiScaler", "Integrado ao OptiScaler", "Встроен в OptiScaler");
-                        else
-                            dll = Lx("AMD's FSR dll next to OptiScaler, or the game's own", "DLL de FSR de AMD junto a OptiScaler, o la del juego",
-                                     "DLL do FSR da AMD junto ao OptiScaler, ou a do jogo", "DLL FSR от AMD рядом с OptiScaler или игровая");
-                        ImGui::Spacing();
-                        ImGui::Separator();
-                        ImGui::TextColored(Tone(pal::Dim), "DLL");
-                        ImGui::SameLine(0, U(8));
-                        ImGui::PushStyleColor(ImGuiCol_Text, Tone(pal::Text2));
-                        ImGui::TextWrapped("%s", dll.c_str());
-                        ImGui::PopStyleColor();
-                    }
-                }
-
-                // ILION v1.3.0: the room left at the bottom (measured) shared between the three gaps above, up to 24 each,
-                // 16 kept free. A provider with more settings than the area holds gets no gaps (and scrolls, as before)
-                {
-                    const float content = ImGui::GetCursorPosY() - 3.0f * compactUpGap;
-                    const float spare = ImGui::GetWindowHeight() - content - U(16.f);
-                    compactUpGap = spare > 0.0f ? std::floor((std::min)(spare / 3.0f, U(24.f))) : 0.0f;
-                }
-            }
-            else if (compactModule)
-            {
-                // The other modules: their sub-section, drawn by its own code in one column
-                if (shownCount > 0)
-                {
-                    const Sub& sub = subs[compactSub[compactSection]];
-                    const ShellLayout* layout = sub.layout == &lFrameGen ? &lFrameGenC : sub.layout == &lLatency ? &lLatencyC : sub.layout;
-                    shellFgInstrumentsApart = layout == &lFrameGenC;
-                    shellFgQuickInline = layout == &lFrameGenC;
-                    RenderMenuTabBody(ctx, tabIndex(sub.tab), false, layout, sub.flow);
-
-                    // ILION dev.79: under the FG monitors, the API FG works on and the FG outputs its selector offers here
-                    // (as the selection itself enables them: selectable, not a promise that they generate)
-                    if (layout == &lFrameGenC && fgOptionsSnapshot.evaluated)
-                    {
-                        std::string outputs;
-                        const auto add = [&](FGOutput o, const char* name)
-                        {
-                            if (fgOptionsSnapshot.outputUsable[(int) o])
-                                outputs += (outputs.empty() ? "" : ", ") + std::string(name);
-                        };
-                        add(FGOutput::XeFG, "XeFG");
-                        add(FGOutput::FSRFG, "FSR FG");
-                        add(FGOutput::DLSSG, "DLSSG");
-                        std::string strip = StrFmt("API %s", ApiName(state.swapchainApi));
-                        if (state.swapchainApi == Vulkan && state.activeFgOutput == FGOutput::XeFG)
-                            strip += std::string("  ·  ") + Lx("XeFG through the Vulkan bridge", "XeFG por el puente Vulkan", "XeFG pela ponte Vulkan",
-                                                               "XeFG через мост Vulkan");
-                        strip += std::string("  ·  ") + Lx("Outputs selectable here: ", "Salidas seleccionables aquí: ", "Saídas selecionáveis aqui: ",
-                                                           "Доступные выходы: ") +
-                                 (outputs.empty() ? std::string("-") : outputs);
-                        ImGui::Separator();
-                        ImGui::PushStyleColor(ImGuiCol_Text, Tone(pal::Text2));
-                        ImGui::TextWrapped("%s", strip.c_str());
-                        ImGui::PopStyleColor();
-                    }
-                    shellFgInstrumentsApart = false;
-                    shellFgQuickInline = false;
-                    fgCompactComboWidth = 0.0f;
-                }
-                else
-                    Label(Lx("Nothing to show in this section for this game.", "Nada que mostrar en esta sección para este juego.",
-                             "Nada a mostrar nesta seção para este jogo.", "В этом разделе для этой игры ничего нет."),
-                          pal::Text2, 16.f);
-            }
-            else
-            {
-                // Diagnostics: the technical information of the modules, as their own cards report it (read-only, except
-                // Compatibility, whose settings are these of Full)
-                Label(Lx("Technical information: what is chosen, loaded, active and generating, as ILION reads it.",
-                         "Información técnica: lo elegido, cargado, activo y generando, tal como lo lee ILION.",
-                         "Informação técnica: o escolhido, carregado, ativo e gerando, como o ILION lê.",
-                         "Техническая информация: выбрано, загружено, активно и генерирует — как это читает ILION."),
-                      pal::Text2, 15.f);
-                const int statusTab = tabIndex("Help / Status");
-                const auto part = [&](const char* label, const ShellLayout* layout, int tab)
-                {
-                    if (IlionTheme::CollapsingHeader(label))
-                        RenderMenuTabBody(ctx, tab, false, layout, 0);
-                };
-                part(Lx("Summary###DiagSummary", "Resumen###DiagSummary", "Resumo###DiagSummary", "Сводка###DiagSummary"), &dSummary, statusTab);
-                part(Lx("Upscaler: DLL, version and checks###DiagUp", "Escalador: DLL, versión y comprobaciones###DiagUp",
-                        "Upscaler: DLL, versão e verificações###DiagUp", "Апскейлер: DLL, версия и проверки###DiagUp"), &dUpscaler, statusTab);
-                part(Lx("Frame Generation: state and monitors###DiagFg", "Frame Generation: estado y monitores###DiagFg",
-                        "Frame Generation: estado e monitores###DiagFg", "Генерация кадров: состояние и мониторы###DiagFg"), &dFrameGen, statusTab);
-                if (IlionTheme::CollapsingHeader(Lx("Streamline###DiagSl", "Streamline###DiagSl", "Streamline###DiagSl", "Streamline###DiagSl")))
-                {
-                    const auto v = state.streamlineVersion;
-                    const bool slFound = v.major != 0 || v.minor != 0 || v.patch != 0;
-                    const char* yes = Lx("yes", "sí", "sim", "да");
-                    const char* no = Lx("no", "no", "não", "нет");
-                    ImGui::Text("%s: %s", Lx("Streamline version", "Versión de Streamline", "Versão do Streamline", "Версия Streamline"),
-                                slFound ? StrFmt("%u.%u.%u", v.major, v.minor, v.patch).c_str() : Lx("not detected", "no detectada", "não detectada", "не обнаружена"));
-                    ImGui::Text("%s: %s", Lx("Reflex hooked", "Reflex enganchado", "Reflex conectado", "Reflex перехвачен"), ReflexHooks::isReflexHooked() ? yes : no);
-                    ImGui::Text("%s: %s", Lx("Game's DLSSG as FG input (loaded)", "DLSSG del juego como entrada de FG (cargada)",
-                                             "DLSSG do jogo como entrada de FG (carregada)", "DLSSG игры как вход FG (загружен)"),
-                                state.activeFgInput == FGInput::DLSSG ? yes : no);
-                    ImGui::Text("%s: %s", Lx("DLSSG frames detected", "Fotogramas DLSSG detectados", "Quadros DLSSG detectados", "Обнаружены кадры DLSSG"),
-                                state.DlssgDetectedInterpolationCount() > 0 ? DlssgMultiplierText(state.DlssgDetectedInterpolationCount()).c_str() : no);
-                }
-                part(Lx("Neural Rendering: state###DiagNr", "Neural Rendering: estado###DiagNr", "Neural Rendering: estado###DiagNr",
-                        "Neural Rendering: состояние###DiagNr"), &dNr, statusTab);
-                part(Lx("Latency: meters and report###DiagLat", "Latencia: medidores e informe###DiagLat", "Latência: medidores e relatório###DiagLat",
-                        "Задержка: измерители и отчёт###DiagLat"), &dLatency, statusTab);
-                part(Lx("System###DiagSys", "Sistema###DiagSys", "Sistema###DiagSys", "Система###DiagSys"), &dSystem, statusTab);
-                part(Lx("Detected, hooks and injection###DiagDet", "Detectado, hooks e inyección###DiagDet", "Detectado, hooks e injeção###DiagDet",
-                        "Обнаружено, хуки и внедрение###DiagDet"), &dDetected, statusTab);
-                part(Lx("Compatibility settings###DiagCompat", "Ajustes de compatibilidad###DiagCompat", "Ajustes de compatibilidade###DiagCompat",
-                        "Настройки совместимости###DiagCompat"), &lCompat, tabIndex("Compatibility"));
-                part(Lx("Log###DiagLog", "Registro###DiagLog", "Registro###DiagLog", "Журнал###DiagLog"), &lLog, statusTab);
-            }
-
-            ImGui::PopItemWidth();
-        }
-        ImGui::EndChild();
-        ImGui::PopStyleVar(2);
-        ImGui::PopFont();
-        PopContentStyle();
-
-        // Footer: save, close and the state of the last change
-        At(16, CH - 52);
-        if (Button("##CompactSave", Tr("Save Settings"), ImVec2(160, 40), false, pal::Green, 15.f))
-            SaveSettingsNow();
-        DrawSaveFlash();
-        At(CW - 16 - 130, CH - 52);
-        if (Button("##CompactClose", Tr("Close"), ImVec2(130, 40), false, pal::Green, 15.f))
-            CloseMainMenu(io);
-        ApplyState(ImVec2(20, CH - 100), CW - 40); // Dedicated wrapped status row, away from Save/Close.
-
-        // The Advisor's diagnosis, opened from the same ID stack it is drawn in
-        if (openAdvisor)
-            ImGui::OpenPopup("##IlionAdvisorPopup");
-        advisorDiagnosis();
+        ApplyState(ImVec2(SW - 416, by + 6), 400);
 
         ImGui::End();
         ImGui::PopStyleColor(2);
@@ -3371,6 +2561,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     static int beforeGpuTuning = 0;
     const bool wide = config->MenuSidebarWide.value_or_default();
     const float side = wide ? 260.f : 112.f;
+    if (design == 0 && !compact)
     {
         dl->AddRectFilled(P(0, 0), P(side, H), Col(ImVec4(0.025f, 0.03f, 0.028f, 1)), U(6.0f), ImDrawFlags_RoundCornersLeft);
         float y = 70;
@@ -3398,7 +2589,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             const bool hov = ImGui::IsItemHovered();
             if (hov && !wide)
             {
-                ImGui::PushFont(fUi, U(17.f));
+                ImGui::PushFont(fUi, U(Fs(17.f)));
                 ImGui::SetTooltip("%s", kSections[i].name[li]);
                 ImGui::PopFont();
             }
@@ -3466,9 +2657,17 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         }
     }
 
-    const float x0 = side + 16, x1 = W - 18;
+    {
+        IlionTheme::Tiles::offOn[0] = Lx("Off", "Apagado", "Desligado", "Выкл.");
+        IlionTheme::Tiles::offOn[1] = Lx("On", "Activado", "Ligado", "Вкл.");
+    }
+    const float x0 = design == 3 ? 24.f : design != 0 ? 148.f : side + 16, x1 = design == 3 ? W - 24 : design != 0 ? W - 344 : W - 18;
+    const float foot = design == 3 ? 40.f : design != 0 ? 62.f : 98.f; // room of the footer
+    float designTop = 100.f; // where the page starts in the new designs, under the header
+#include "ilion_design.inl"
 
     // Top strip: brand, the game and what it runs at ---------------------------------------------------------------
+    if (design == 0 && !compact)
     {
         Text(fBrand, 46.f, ImVec2(20 + side, 4), pal::Green, "ILION");
         for (int i = 1; i <= 3; i++)
@@ -3589,7 +2788,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         Text(fUi, 64.f, ImVec2(fx - 4, a.y + 34), fpsColour, measured ? StrFmt("%.0f", fpsNow).c_str() : "-");
         Text(fUi, 16.f, ImVec2(fx, a.y + 110), pal::Text2, "Frame Time");
         const std::string ftText = measured ? StrFmt("%.1f ms", ft) : std::string("-");
-        Text(fUi, 16.f, ImVec2(fx + 92, a.y + 110), pal::Green, ftText.c_str());
+        Text(fUi, 16.f, ImVec2(fx + (IlionTheme::letter > 1.0f ? 106 : 92), a.y + 110), pal::Green, ftText.c_str());
         const float gauge = measured ? (float) std::clamp(ft / 33.3, 0.0, 1.0) : 0.0f;
         dl->AddRectFilled(P(fx, a.y + 138), P(fx + 130, a.y + 142), Col(pal::Line));
         dl->AddRectFilled(P(fx, a.y + 138), P(fx + 130 * gauge, a.y + 142), Col(pal::Green));
@@ -3629,15 +2828,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             return !stale && v.valid ? &v : nullptr;
         };
 
-        static ULONGLONG ramTick = 0;
-        static MEMORYSTATUSEX memory {};
-        if (GetTickCount64() - ramTick > 1000)
-        {
-            memory.dwLength = sizeof(memory);
-            if (!GlobalMemoryStatusEx(&memory))
-                memory.ullTotalPhys = 0;
-            ramTick = GetTickCount64();
-        }
+        const MEMORYSTATUSEX& memory = SystemMemory();
 
         const auto* gpu = reading(HwTelemetry::GpuUsage);
         const auto* cpu = reading(HwTelemetry::CpuUsage);
@@ -3660,16 +2851,21 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                                   : usedGb <= 12.0f   ? pal::Yellow
                                   : usedGb <= 16.0f   ? ImVec4(0.25f, 0.70f, 1.00f, 1.f)
                                                       : pal::Red;
+        // Inside the panel also with the bigger letter of Clean Olive
+        float size = 15.f;
+        while (size > 11.f && Measure(fUi, size, (head + usedText + totalText + tail).c_str()).x > gb.x - ga.x)
+            size -= 0.25f;
         float hx = ga.x;
-        Text(fUi, 15.f, ImVec2(hx, a.y + 124), pal::Text2, head.c_str());
-        hx += Measure(fUi, 15.f, head.c_str()).x;
-        Text(fUi, 15.f, ImVec2(hx, a.y + 124), vramColour, usedText.c_str());
-        hx += Measure(fUi, 15.f, usedText.c_str()).x;
-        Text(fUi, 15.f, ImVec2(hx, a.y + 124), pal::Text2, (totalText + tail).c_str());
+        Text(fUi, size, ImVec2(hx, a.y + 124), pal::Text2, head.c_str());
+        hx += Measure(fUi, size, head.c_str()).x;
+        Text(fUi, size, ImVec2(hx, a.y + 124), vramColour, usedText.c_str());
+        hx += Measure(fUi, size, usedText.c_str()).x;
+        Text(fUi, size, ImVec2(hx, a.y + 124), pal::Text2, (totalText + tail).c_str());
     }
 
     // Section header with the interface mode -----------------------------------------------------------------------
     const Section& sec = kSections[section];
+    if (design == 0 && !compact)
     {
         // A low band: icon, name and what the section is for on one line
         const ImVec2 a(x0, 252), b(x1, 302);
@@ -3710,11 +2906,16 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             HeaderFacts(fUi, 17.f, factsRight, a.y + 15, a.y + 15, a.y + 35, facts, true);
     }
 
-    const ImVec2 a(x0, 316), b(x1, H - 16);
+    const ImVec2 a(x0, design != 0 ? designTop + (section == 1 ? 60.f : 0.f) : 316.f), b(x1, H - (design != 0 ? 27.f : 16.f));
 
     // INFO ILION: the tips of the info line and the two buttons of the classic footer
     const auto infoBar = [&](ImVec2 ia, ImVec2 ib)
     {
+        if (design != 0)
+        {
+            DesignFooter(ia, ib);
+            return;
+        }
         PanelRect(ia, ib);
         const float midY = ia.y + (ib.y - ia.y) * 0.5f;
         const bool on = config->IlionInfoLine.value_or_default();
@@ -3760,10 +2961,13 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     // Content of a tab of the classic menu inside a panel, in the palette of the new interface
     const auto tabPanel = [&](int tab, ImVec2 c, ImVec2 d, const char* id, const ShellLayout* layout, int flow)
     {
-        PanelRect(c, d);
+        // The new designs: the cards straight on the window, no panel around them
+        if (design == 0)
+            PanelRect(c, d);
+        const float inset = design != 0 ? 0.f : 12.f;
         PushContentStyle();
-        ImGui::PushFont(fUi, U(17.f));
-        if (BeginArea(id, ImVec2(c.x + 12, c.y + 12), ImVec2(d.x - 12, d.y - 12)))
+        ImGui::PushFont(fUi, U(Fs(17.f)));
+        if (BeginArea(id, ImVec2(c.x + inset, c.y + inset), ImVec2(d.x - inset, d.y - inset)))
         {
             // Controls of a proportionate length where a tab keeps one column
             ImGui::PushItemWidth((std::min)(ImGui::GetContentRegionAvail().x * 0.55f, U(460.f)));
@@ -3784,13 +2988,19 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         PopContentStyle();
     };
 
+#include "ilion_design_pages.inl"
+#include "ilion_industrial.inl"
+#include "ilion_compact.inl"
+
     // Sections ------------------------------------------------------------------------------------------------------
+    IlionTheme::drawnPage = kSections[section].name[0];
     if (gpuTuningShown && section == kGpuTuningSection)
     {
-        PanelRect(a, b);
+        const ImVec2 end(b.x, b.y - (design == 3 ? foot : 0.f)); // the white style has the machine at its foot
+        PanelRect(a, end);
         PushContentStyle();
-        ImGui::PushFont(fUi, U(17.f));
-        if (BeginArea("##IlionGpuTuningBody", ImVec2(a.x + 12, a.y + 12), ImVec2(b.x - 12, b.y - 12)))
+        ImGui::PushFont(fUi, U(Fs(17.f)));
+        if (BeginArea("##IlionGpuTuningBody", ImVec2(a.x + 12, a.y + 12), ImVec2(end.x - 12, end.y - 12)))
         {
             const auto access = DrawAmdGpuWarning();
             if (access == AmdGpuAccess::Allowed)
@@ -3802,63 +3012,22 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         ImGui::PopFont();
         PopContentStyle();
     }
-    else if (section == 0)
+    else if (design != 0 && section == 0)
     {
-        // Home: Upscaling and Frame Generation on top, latency and FPS under them; the same functions as the modules.
-        // ILION 1.5: each card measures what its controls need (last frame) and the two rows share the height by it,
-        // so no card scrolls while everything fits; the top row keeps at least its former 300
-        static float homeNeed[3] = { 0.0f, 0.0f, 0.0f }; // content heights of Upscaling, Frame Generation, Latency
-        const float rowBottom = b.y - 100;
-        const float chrome = 54.f + 10.f; // title row above the controls and the margin under them
-        const float available = rowBottom - a.y - 16.f;
-        const float topNeed = (std::max)(homeNeed[0], homeNeed[1]) + chrome;
-        const float bottomNeed = homeNeed[2] + chrome;
-        // ILION 1.5 beta 8: each row gets what it needs and the room left is split in two, so neither row scrolls nor
-        // keeps a band of empty space; short of room the latency row keeps what it needs first
-        float topHeight = topNeed + (std::max)(0.f, available - topNeed - bottomNeed) * 0.5f;
-        if (topHeight + bottomNeed > available)
-            topHeight = (std::max)(200.f, available - bottomNeed);
-        topHeight = (std::min)(topHeight, available - 120.f);
-        const float rowSplit = a.y + topHeight;
-        const float half = a.x + (b.x - a.x) * 0.5f;
-
-        const auto card = [&](const char* id, int icon, const char* title, Led led, ImVec2 p, ImVec2 q, float& need,
-                              const auto& controls)
-        {
-            PanelRect(p, q);
-            Icon(icon, ImVec2(p.x + 30, p.y + 26), 26.f, Col(pal::Green));
-            Text(fUi, 19.f, ImVec2(p.x + 56, p.y + 14), pal::Text, title);
-            LedAt(dl, ImVec2(q.x - 22, p.y + 24), 6.f, led);
-            dl->AddLine(P(p.x + 14, p.y + 46), P(q.x - 14, p.y + 46), Col(pal::Line));
-
-            PushContentStyle();
-            ImGui::PushFont(fUi, U(17.f));
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Sz(10.f, 6.f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Sz(10.f, 5.f));
-            if (BeginArea(id, ImVec2(p.x + 16, p.y + 54), ImVec2(q.x - 12, q.y - 6)))
-            {
-                controls();
-                need = ImGui::GetCursorPosY() / IlionShell::U(1.f); // in layout units, as the panel coordinates
-            }
-            ImGui::PopStyleVar(2);
-            ImGui::EndChild();
-            ImGui::PopFont();
-            PopContentStyle();
-        };
-
-        // Upscaling: technology and implementation, the catalogue and selection of the module
-        card("##HomeUp", 1, kSections[1].name[li], sectionLed[1], ImVec2(a.x, a.y), ImVec2(half - 8, rowSplit),
-             homeNeed[0], homeUpscaling);
-
-        // Frame generation: input, output and variant (the module's selectors and their conditions), then on/off,
-        // the multiplier and the states
-        card("##HomeFg", 2, kSections[2].name[li], fgLed, ImVec2(half + 8, a.y), ImVec2(b.x, rowSplit),
-             homeNeed[1], homeFrameGen);
-
-        // Latency and FPS: the quick switches of fakenvapi (XeLL, LatencyFleX, Reflex), V-Sync, the FPS limit and the overlay
-        card("##HomeLat", 3, kSections[3].name[li], sectionLed[3], ImVec2(a.x, rowSplit + 16), ImVec2(b.x, rowBottom),
-             homeNeed[2], homeLatency);
-
+        HomePage(a, ImVec2(b.x, b.y - foot));
+        infoBar(a, b);
+    }
+    else if (design != 0 && section == 1 && (UpscalingTabs(ImVec2(a.x, a.y - 60)), !designAdvanced[1]))
+    {
+        if (upscalingTab == 1)
+            ResolutionPage(a, ImVec2(b.x, b.y - foot));
+        else
+            UpscalingPage(a, ImVec2(b.x, b.y - foot));
+        infoBar(a, b);
+    }
+    else if (framed && section == 0)
+    {
+        IndustrialHome(a, ImVec2(b.x, b.y - foot));
         infoBar(ImVec2(a.x, b.y - 84), b);
     }
     else if (section == 1)
@@ -3870,11 +3039,12 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         if (upFamily < 0 || upFamily >= FamCount || !catalog.present[upFamily])
             upFamily = catalog.current >= 0 ? catalog.current : FamFsr4;
 
-        const float split = a.x + (b.x - a.x) * 0.36f;
-        const ImVec2 la = a, lb(split, b.y);
+        const float third = (b.x - a.x - 32.f) / 3.f; // catalogue, version and monitor: three equal columns
+        const float split = framed ? a.x + third : a.x + (b.x - a.x) * 0.36f;
+        const ImVec2 la = a, lb(split, design != 0 ? b.y - foot : b.y);
         PanelRect(la, lb);
         Text(fUi, 20.f, ImVec2(la.x + 20, la.y + 18), pal::Text,
-             Lx("UPSCALER CATALOGUE", "CATÁLOGO DE ESCALADORES", "CATÁLOGO DE UPSCALERS", "КАТАЛОГ АПСКЕЙЛЕРОВ"));
+             design != 0 || framed ? Lx("Catalogue", "Catálogo", "Catálogo", "Каталог") : Lx("UPSCALER CATALOGUE", "CATÁLOGO DE ESCALADORES", "CATÁLOGO DE UPSCALERS", "КАТАЛОГ АПСКЕЙЛЕРОВ"));
 
         const char* filters[] = { Lx("All", "Todos", "Todos", "Все"), "AMD", "NVIDIA", "Intel",
                                   Lx("Community", "Comunidad", "Comunidade", "Сообщество") };
@@ -3915,11 +3085,12 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 const bool on = upFamily == family;
                 ImDrawList* ldl = ImGui::GetWindowDrawList();
                 const ImVec2 q(p.x + w, p.y + 66);
-                ldl->AddRectFilled(P(p), P(q), Col(on ? Mix(pal::Panel, pal::Green, 0.07f) : (hov ? pal::PanelHi : pal::Panel)), U(4.f));
+                ldl->AddRectFilled(P(p), P(q), Col(on ? Mix(pal::Panel, pal::Green, design != 0 ? 0.16f : 0.07f) : (hov ? pal::PanelHi : design != 0 ? pal::Field : pal::Panel)), design != 0 ? IlionTheme::shellRound : U(4.f));
                 if (on)
                     for (int k = 3; k >= 1; k--)
                         ldl->AddRect(P(p.x - k + 1, p.y - k + 1), P(q.x + k - 1, q.y + k - 1), Col(pal::Green, 0.08f * (4 - k) * IlionTheme::shellGlow), U(5.f));
-                ldl->AddRect(P(p), P(q), Col(on ? pal::Green : pal::Line), U(4.f), 0, on ? U(1.8f) : 1.f);
+                if (design == 0 || on)
+                    ldl->AddRect(P(p), P(q), Col(on ? pal::Green : pal::Line), design != 0 ? IlionTheme::shellRound : U(4.f), 0, on ? U(1.8f) : 1.f);
                 Badge(ImVec2(p.x + 12, p.y + 9), 48.f, look.badge, look.tint);
                 Text(fUi, 21.f, ImVec2(p.x + 76, p.y + 10), pal::Text, familyNames[family]);
                 Text(fUi, 16.f, ImVec2(p.x + 76, p.y + 38), pal::Text2, look.subtitle);
@@ -3947,6 +3118,81 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 reason = v.reason;
         }
 
+        const std::string heading = std::string(familyNames[upFamily]) + " - " + look.subtitle;
+        const char* stateText = rank == 3   ? Lx("Loaded and active", "Cargado y activo", "Carregado e ativo", "Загружен и активен")
+                                : rank == 2 ? Lx("Loaded", "Cargado", "Carregado", "Загружен")
+                                : rank == 1 ? Lx("Chosen, not running yet", "Elegido, aún sin ejecutarse", "Escolhido, ainda não em execução",
+                                                 "Выбран, ещё не работает")
+                                : usable    ? Lx("Available", "Disponible", "Disponível", "Доступен")
+                                            : Lx("Not available here", "No disponible aquí", "Indisponível aqui", "Здесь недоступен");
+        const char* fits = usable ? Lx("Compatible with this game and GPU", "Compatible con este juego y GPU", "Compatível com este jogo e GPU", "Совместим с этой игрой и GPU") : reason.c_str();
+        const Led stateLed = usable || rank > 0 ? LedOfRank(rank) : Led::Red;
+        const ImVec2 c(pa.x, pa.y + (framed ? 96.f + gapI : 118.f)), dFull(pb.x, pb.y - foot);
+        const float mx = framed ? c.x + third + 8 : c.x + (dFull.x - c.x) * 0.57f;
+        ImVec2 d(design != 0 ? dFull.x : mx - 8, dFull.y); // the new designs have no monitor here: its figures are in their panel
+        int resolution = -1;
+        if (framed)
+        {
+            // The upscaler picked: its badge, how it is and whether it fits; what just changed, at the right
+            const ImVec2 end(pb.x, pa.y + 96.f);
+            IlionTheme::Tiles::Frame(dl, P(pa), P(end), heading.c_str());
+            const float middle = pa.y + 36.f + 30.f;
+            Badge(ImVec2(pa.x + 15, middle - 21.f), 42.f, look.badge, look.tint);
+            At(pa.x + 72, middle - 16.f);
+            Pill(stateText, stateLed);
+            const float after = pa.x + 72 + Measure(fUi, 18.f, stateText).x + 46.f + 18.f;
+            const float size = IlionTheme::Tiles::FitSize(fUi, U(16.f), U(12.f), U(end.x - 330.f - after), fits) / U(1.f);
+            Text(fUi, size, ImVec2(after, middle - size * 0.5f), usable ? pal::Text2 : pal::Red, fits);
+            ApplyState(ImVec2(end.x - 310.f, middle - 9.f), 295.f);
+
+            // Its settings: the ones that fit under the version, the rest over the page behind their bar
+            const auto settings = [&]()
+            {
+                auto& page = IlionTheme::Tiles::page;
+                page.alias["##UpscalerCombo"] = Lx("OptiScaler's list", "Lista de OptiScaler", "Lista do OptiScaler", "Список OptiScaler");
+                if (!IsUpscalerActive(feature))
+                    ModelBlock();
+                shellHidesSelector = shellHidesUpscalerDiag = true;
+                skipSectionTitle = "Upscalers";
+                RenderUpscalerStateMessage(ctx);
+                if (IsUpscalerActive(feature))
+                    RenderActiveUpscalerSettings(ctx);
+                skipSectionTitle = nullptr;
+                shellHidesSelector = shellHidesUpscalerDiag = false;
+                RescanRow();
+                if (FfxApiProxy::SrSwitchLocked())
+                    IlionTheme::Tiles::Note(pal::Yellow, Tr("It can't be changed while a benchmark is running."));
+            };
+            static int all = 4;
+            const float chosen = c.y + 84.f;
+            const int room = (std::max)(4, (int) ((dFull.y - barH - gapI - chosen - gapI - IlionTheme::Tiles::frameHead) / 36.f));
+            const bool more = all > room + 1;
+            std::vector<const char*> bars { Lx("Resolution and output scaling", "Resolución y escalado de salida", "Resolução e escala de saída", "Разрешение и масштаб вывода") };
+            if (more)
+                bars.push_back(Lx("More settings of the upscaler", "Más ajustes del escalador", "Mais ajustes do upscaler", "Другие настройки апскейлера"));
+            resolution = Bars(pa, dFull, "upscaling", bars);
+            d.y -= barH + gapI;
+            const char* title = Lx("Upscaler settings", "Ajustes del escalador", "Ajustes do upscaler", "Настройки апскейлера");
+            if (resolution == 0)
+                ResolutionPage(c, ImVec2(dFull.x, d.y));
+            else if (resolution == 1 && more)
+                SheetPage("##iUpMore", c, ImVec2(dFull.x, d.y), bars[1], "-", [&]() { IlionTheme::Tiles::page.from = room; settings(); all = IlionTheme::Tiles::page.asked; }, 2);
+            else
+            {
+                TilePage("##iUpVersion", c, ImVec2(d.x, chosen), [&]() { VariantBlock(catalog); }, 1);
+                DrawD4rWarning();
+                SheetPage("##iUpRows", ImVec2(c.x, chosen + gapI), d, title, "-",
+                          [&]()
+                          {
+                              IlionTheme::Tiles::page.limit = more ? room : 0;
+                              settings();
+                              all = IlionTheme::Tiles::page.asked;
+                          },
+                          1);
+            }
+        }
+        else
+        {
         PanelRect(pa, ImVec2(pb.x, pa.y + 104));
         Badge(ImVec2(pa.x + 16, pa.y + 14), 76.f, look.badge, look.tint);
         dl->PushClipRect(P(pa.x, pa.y), P(pb.x - 190, pa.y + 104), true);
@@ -3955,12 +3201,6 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         dl->PopClipRect();
 
         At(pa.x + 112, pa.y + 58);
-        const char* stateText = rank == 3   ? Lx("Loaded and active", "Cargado y activo", "Carregado e ativo", "Загружен и активен")
-                                : rank == 2 ? Lx("Loaded", "Cargado", "Carregado", "Загружен")
-                                : rank == 1 ? Lx("Chosen, not running yet", "Elegido, aún sin ejecutarse", "Escolhido, ainda não em execução",
-                                                 "Выбран, ещё не работает")
-                                : usable    ? Lx("Available", "Disponible", "Disponível", "Доступен")
-                                            : Lx("Not available here", "No disponible aquí", "Indisponível aqui", "Здесь недоступен");
         Pill(stateText, usable || rank > 0 ? LedOfRank(rank) : Led::Red);
         ImGui::SameLine(0, U(18));
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + U(6));
@@ -3971,16 +3211,13 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                      : reason.c_str(),
               usable ? pal::Text2 : pal::Red, 16.f);
         dl->PopClipRect();
-
-
-        const ImVec2 c(pa.x, pa.y + 118), dFull(pb.x, pb.y - 98);
-        const float mx = c.x + (dFull.x - c.x) * 0.57f;
-        const ImVec2 d(mx - 8, dFull.y);
-        PanelRect(c, d);
+            PanelRect(c, d);
+        }
 
         // Upscaling monitor: what runs, from the running feature and the dispatch diagnostics
+        if (design == 0 && resolution < 0)
         {
-            const ImVec2 m0(mx + 8, c.y), m1(dFull.x, dFull.y);
+            const ImVec2 m0(mx + 8, c.y), m1(dFull.x, d.y);
             PanelRect(m0, m1, false, &pal::Green);
             dl->PushClipRect(P(m0.x + 2, m0.y + 2), P(m1.x - 2, m1.y - 2), true);
             Text(fUi, 15.f, ImVec2(m0.x + 18, m0.y + 14), pal::Text2,
@@ -4108,7 +3345,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 }
                 int shaders = 0;
                 double shaderMs = 0.0;
-                for (const auto& [name, time, included] : state.detailedGpuTimes)
+                for (const auto& [name, time, included, instance] : state.detailedGpuTimes)
                 {
                     if (included)
                     {
@@ -4164,6 +3401,8 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             dl->PopClipRect();
         }
 
+        if (!framed)
+        {
         // Version / implementation: the upscalers of the family, with their state, chosen as the classic selector does
         At(c.x + 18, c.y + 18);
         Label(Lx("Version / Implementation", "Versión / Implementación", "Versão / Implementação", "Версия / реализация"), pal::Text, 18.f);
@@ -4191,34 +3430,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         IlionTheme::ShellComboLimit("##UpVariant");
         if (ImGui::BeginCombo("##UpVariant", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
-            for (const auto& v : catalog.variants)
-            {
-                if (v.family != upFamily)
-                    continue;
-
-                const char* word = StatusWord(v.status);
-                std::string label = v.name;
-                if (*word != 0)
-                    label += StrFmt("  [%s]", Tr(word));
-                label += "###" + (v.entry != nullptr ? wstring_to_string(v.entry->key) : v.isDefault ? std::string("default") : v.name);
-
-                ImGui::BeginDisabled(!v.usable);
-                if (ImGui::Selectable(label.c_str(), v.status.selected || v.status.active) && !(v.status.selected && v.status.loaded))
-                {
-                    const bool d4r = v.entry != nullptr && v.entry->kind == IlionUpscalers::Kind::D4r;
-                    ChooseUpscalerVariant(v);
-                    // d4r is loaded when the game starts; everything else is created again while playing
-                    SetApplied(d4r && !State::Instance().dlssExternalBackend ? Apply::Restart : Apply::Reinit);
-                }
-                ImGui::EndDisabled();
-
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                {
-                    ImGui::PushFont(fUi, U(16.f));
-                    UpscalerVariantTip(v);
-                    ImGui::PopFont();
-                }
-            }
+            UpscalerVariantItems(catalog, upFamily, true, fUi);
             ImGui::EndCombo();
         }
         PopComboStyle();
@@ -4226,7 +3438,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         DrawD4rWarning();
 
         At(d.x - 18 - rescanW, c.y + 46);
-        if (Button("##UpRescan", Tr("Rescan"), ImVec2(rescanW, 46)))
+        if (Button("##UpRescan", Lx("Rescan", "Buscar otra vez", "Buscar de novo", "Искать снова"), ImVec2(rescanW, 46)))
             RescanSrVariants();
 
         float y = c.y + 104;
@@ -4248,7 +3460,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             // The settings of the upscaler that runs (model, presets, options of each technology); the selector is the
             // one above, the name of the card is the panel's own
             PushContentStyle();
-            ImGui::PushFont(fUi, U(17.f));
+            ImGui::PushFont(fUi, U(Fs(17.f)));
             shellHidesSelector = true;
             skipSectionTitle = "Upscalers";
             shellHidesUpscalerDiag = true;
@@ -4267,7 +3479,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 Fold("##UpAdv", Lx("Advanced options", "Opciones avanzadas", "Opções avançadas", "Расширенные параметры"), &upAdvanced, 10, fw))
             {
                 PushContentStyle();
-                ImGui::PushFont(fUi, U(17.f));
+                ImGui::PushFont(fUi, U(Fs(17.f)));
                 ImGui::Indent(U(10));
                 RenderUpscaleRatioSettings(ctx);
                 ImGui::Spacing();
@@ -4282,7 +3494,8 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         ImGui::PopStyleColor(3);
 
         ApplyState(ImVec2(c.x + 18, d.y - 46));
-        infoBar(ImVec2(pa.x, pb.y - 84), pb);
+        }
+        infoBar(ImVec2(design != 0 ? a.x : pa.x, pb.y - 84), pb);
     }
     else
     {
@@ -4292,6 +3505,12 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         int shownCount = 0;
         for (int k = 0; k < subCount && shownCount < 8; k++)
         {
+            if (subs[k].layout == &lReadings || (design == 0 && subs[k].layout == &lMeters)) // Readings: now in the Overlay page
+                continue;
+            // The simple pages of the new designs: these four only repeat controls or give details, they are behind Advanced
+            if (design != 0 && !designAdvanced[section] &&
+                (strcmp(subs[k].tab, "Anti-Ghosting") == 0 || strcmp(subs[k].tab, "Custom") == 0 || subs[k].layout == &lMeters || k == subReShade))
+                continue;
             if (olive && strcmp(subs[k].tab, "Custom") == 0)
                 continue; // ILION dev.71: Clean Olive has no pinned cards page
             if (subs[k].section == section && tabVisible(tabIndex(subs[k].tab)))
@@ -4306,7 +3525,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             const Sub& sub = subs[subTab[section]];
 
             // The ReShade panel belongs to its sub-section: leaving it closes the panel
-            if (subTab[section] != subReShade)
+            if (subTab[section] != subReShade && !(design != 0 && subTab[section] == subCompare))
             {
                 reshadePanelOpen = false;
                 reshadePanelAmount = 0.0f;
@@ -4316,7 +3535,14 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             // natural widths from the left edge only when equal tabs don't fit
             float x = a.x;
             float tabW = 0.0f;
-            if (shownCount > 1)
+            const bool simple = design != 0 && HasSimplePage(sub);
+            const bool tabs = shownCount > 1 || (simple && designExpert);
+            if (design != 0)
+            {
+                if (tabs)
+                    DesignTabs(shown, shownCount, a, simple && designExpert);
+            }
+            else if (shownCount > 1)
             {
                 for (int n = 0; n < shownCount; n++)
                     tabW = (std::max)(tabW, Measure(fUi, 18.f, subs[shown[n]].name[li]).x + 40);
@@ -4339,10 +3565,10 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 }
             }
 
-            float top = shownCount > 1 ? a.y + 60 : a.y;
+            float top = tabs ? a.y + 60 : a.y;
 
             // The pinned cards: say what they are (the same controls as in their modules, gathered on one page)
-            if (strcmp(sub.tab, "Custom") == 0)
+            if (strcmp(sub.tab, "Custom") == 0 && !framed)
             {
                 At(a.x + 4, top);
                 Label(Lx("Cards you pin from the other modules, gathered on one page. They are the same controls, not copies: a change "
@@ -4358,13 +3584,15 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             }
             shellFgInstrumentsApart = sub.layout == &lFrameGen;
             shellFgQuickInline = sub.layout == &lFrameGen;
-            tabPanel(tabIndex(sub.tab), ImVec2(a.x, top), ImVec2(b.x, b.y - 98), "##ShellTab", sub.layout, sub.flow);
+            const ImVec2 from(a.x, top), to(b.x, b.y - foot);
+            if (framed ? !IndustrialPage(sub, from, to) : design == 0 || (simple && designAdvanced[section]) || !SimplePage(sub, from, to))
+                tabPanel(tabIndex(sub.tab), ImVec2(a.x, top), ImVec2(b.x, b.y - foot), "##ShellTab", sub.layout, sub.flow);
             shellFgInstrumentsApart = false;
             shellFgQuickInline = false;
         }
         else
         {
-            const ImVec2 d(b.x, b.y - 98);
+            const ImVec2 d(b.x, b.y - foot);
             PanelRect(a, d);
             At(a.x + 18, a.y + 18);
             Label(Lx("Nothing to show in this section for this game.", "Nada que mostrar en esta sección para este juego.",

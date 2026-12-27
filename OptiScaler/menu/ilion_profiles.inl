@@ -703,24 +703,7 @@ static bool FgAvailable(const std::string& id)
             return false;
         // Donde lo busca XeFGProxy::InitXeFG: la ruta de XeFGLibrary, la carpeta de ILION (MainDllPath) y la del juego;
         // y una variante de XeMFG elegida en plugins\XeMFG\<variante>
-        auto config = Config::Instance();
-        const auto has = [&](const std::filesystem::path& place)
-        {
-            if (place.empty())
-                return false;
-            return std::filesystem::is_directory(place, ec) ? std::filesystem::exists(place / L"libxess_fg.dll", ec) : std::filesystem::exists(place, ec);
-        };
-        if (has(config->XeFGLibrary.value_or(L"")) || has(config->MainDllPath.value_or(L"")) || has(Util::DllPath().parent_path()) ||
-            has(Util::ExePath().parent_path()))
-            return true;
-        if (const auto variant = config->XeMfgVariant.value_or(L""); !variant.empty())
-        {
-            std::filesystem::path plugins(config->PluginPath.value_or(L"plugins"));
-            if (plugins.is_relative())
-                plugins = Util::DllPath().parent_path() / plugins;
-            return std::filesystem::is_directory(plugins / L"XeMFG" / variant, ec);
-        }
-        return false;
+        return FgFiles()->xefgLibrary;
     }
     if (id == "fsr_fg")
         return status.provider == IlionDynamicMfg::Provider::FsrFg || (!vulkan && dx12);
@@ -742,11 +725,11 @@ static bool FgAvailable(const std::string& id)
     if (id == "nvngx_fglite")
         return !vulkan && !FgLiteInstall().dll.empty();
     if (id == "nvngx_xemfg_xmx") // ILION v1.4.0: realdody's XeMFG XMX, its DLL in OptiScaler\custom\XeMFG XMX
-        return !vulkan && !Nvngx_XeMfgXmx::FindInstall().dll.empty();
+        return !vulkan && !FgFiles()->xmx.dll.empty();
     if (id == "nvngx_anr") // ILION v1.4.1.1: ANR FG, its DLL in OptiScaler\custom\Apex Neural Rendering FG
-        return !vulkan && !Nvngx_ApexFg::FindDll().empty();
+        return !vulkan && !FgFiles()->anr.empty();
     if (id == "nvngx_fakemichau") // ILION v1.4.1.2: FakeMichau's DLSSG-XeFG, its DLL in OptiScaler\custom\DLSSG-XeFG
-        return !vulkan && !Nvngx_FakeMichau::FindDll().empty();
+        return !vulkan && !FgFiles()->fakeMichau.empty();
     return false;
 }
 
@@ -765,8 +748,6 @@ static std::string CurrentFgId()
             return "nvngx_enabler";
         case FGNvngxReplacement::FFX:
             return "nvngx_ffx";
-        case FGNvngxReplacement::Combo:
-            return "nvngx_combo";
         case FGNvngxReplacement::HelixSR:
             return "nvngx_fglite";
         case FGNvngxReplacement::XeMfgXmx:
@@ -1459,8 +1440,6 @@ static FgBackend FgBackendNow()
             return { "Nukem", true, b.route };
         case FGNvngxReplacement::FFX:
             return { "FSR FG por FFX", true, b.route };
-        case FGNvngxReplacement::Combo:
-            return { "FFX + DLSS Enabler", true, b.route };
         case FGNvngxReplacement::HelixSR:
             return { "NVIDIA FG Lite (HelixSR)", true, b.route };
         case FGNvngxReplacement::XeMfgXmx:
@@ -2727,7 +2706,7 @@ template <typename Ctx> static void Tick(Ctx& ctx)
         {
             Last() = { Mark::Wait, StrFmt("Frame Generation %dX aplicado, sin verificar", plan.count + 1),
                        StrFmt("El proveedor informa %s. Revisa la pestaña FRAME GEN.",
-                              status.multiplier > 0 ? StrFmt("%dX", status.multiplier).c_str() : "que no genera ahora") };
+                              status.multiplier > 0 ? IlionDynamicMfg::TimesX(status).c_str() : "que no genera ahora") };
             Next();
         }
         break;
@@ -3266,7 +3245,7 @@ template <typename Ctx> static void OutcomeBanner(Ctx& ctx, const Saved& saved, 
                 unverifiable = "el FG no genera ahora";
         }
         else if (status.multiplier != wantCount)
-            todo.push_back(StrFmt("Frame Generation: el perfil pide %dX y genera %dX. Revisa FRAME GEN", wantCount, status.multiplier));
+            todo.push_back(StrFmt("Frame Generation: el perfil pide %dX y genera %s. Revisa FRAME GEN", wantCount, IlionDynamicMfg::TimesX(status).c_str()));
         else
             verified.push_back(StrFmt("%s %dX", status.name, wantCount));
     }
@@ -3285,7 +3264,7 @@ template <typename Ctx> static void OutcomeBanner(Ctx& ctx, const Saved& saved, 
             Row(Mark::Wait, "Verificación pendiente", unverifiable.empty() ? std::string("Nada que comprobar todavía") : unverifiable);
             return;
         }
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, toneMapColor(ImVec4(0.24f, 0.035f, 0.03f, 1.0f)));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, toneMapColor(IlionTheme::shellLight ? ImVec4(0.902f, 0.776f, 0.761f, 1.0f) : ImVec4(0.24f, 0.035f, 0.03f, 1.0f)));
         ImGui::PushStyleColor(ImGuiCol_Border, toneMapColor(IlionTheme::ShellPal::Red));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 2.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(std::floor(f * 0.85f), std::floor(f * 0.6f)));
@@ -3305,7 +3284,8 @@ template <typename Ctx> static void OutcomeBanner(Ctx& ctx, const Saved& saved, 
     const ImVec4 edge = level == 2 ? IlionTheme::ShellPal::Red
                         : level == 1 ? IlionTheme::ShellPilot(IlionTheme::ShellPal::Yellow)
                                      : IlionTheme::ShellPilot(IlionTheme::ShellPal::Green);
-    const ImVec4 fill = level == 2 ? ImVec4(0.30f, 0.04f, 0.03f, 1.0f) : level == 1 ? ImVec4(0.22f, 0.16f, 0.02f, 1.0f) : ImVec4(0.04f, 0.19f, 0.07f, 1.0f);
+    const ImVec4 fill = IlionTheme::shellLight ? (level == 2 ? ImVec4(0.902f, 0.776f, 0.761f, 1.0f) : level == 1 ? ImVec4(0.886f, 0.843f, 0.714f, 1.0f) : ImVec4(0.776f, 0.863f, 0.784f, 1.0f))
+                        : level == 2 ? ImVec4(0.30f, 0.04f, 0.03f, 1.0f) : level == 1 ? ImVec4(0.22f, 0.16f, 0.02f, 1.0f) : ImVec4(0.04f, 0.19f, 0.07f, 1.0f);
     const float font = ImGui::GetFontSize();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, toneMapColor(fill));
     ImGui::PushStyleColor(ImGuiCol_Border, toneMapColor(edge));
@@ -3374,7 +3354,6 @@ static std::string ProviderOf(const UpscalerVariant& v)
 template <typename Ctx> static void ActiveMonitor(Ctx& ctx, float logHeight, bool split = false, bool details = false)
 {
     auto config = Config::Instance();
-    const auto& state = State::Instance();
     const auto status = IlionDynamicMfg::Get();
     const Saved saved = ReadSaved();
     IFeature* feature = ctx.currentFeature;
@@ -3404,7 +3383,7 @@ template <typename Ctx> static void ActiveMonitor(Ctx& ctx, float logHeight, boo
 
     // Industrial y Clean Olive completos (split): ESCALADO | FRAME GENERATION en una fila con una línea vertical entre
     // ellos y, debajo, a todo el ancho de la columna, los detalles del preset. En el resto, la disposición de siempre
-    const bool side = split || ImGui::GetContentRegionAvail().x > font * 30.0f;
+    const bool side = split && profilePart == 0 || ImGui::GetContentRegionAvail().x > font * 30.0f;
     const ImGuiTableFlags flags = ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_PadOuterX |
                                   ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings;
 
@@ -3566,11 +3545,11 @@ template <typename Ctx> static void ActiveMonitor(Ctx& ctx, float logHeight, boo
         Big(UiFont(), split ? 1.45f : 1.7f, IlionTheme::ShellPal::Text, none ? "Sin FG" : split ? FgDisplayName(status.name).c_str() : status.name, true);
         if (generating && status.multiplier > 0)
         {
-            Big(FigureFont(), 1.6f, IlionTheme::InfoBlue, StrFmt("%dX", status.multiplier).c_str());
+            Big(FigureFont(), 1.6f, IlionTheme::InfoBlue, IlionDynamicMfg::TimesX(status).c_str());
             ImGui::SameLine();
             Coloured(IlionTheme::ShellPal::Text2, status.appliedSource == IlionDynamicMfg::AppliedSource::Measured ? "medido"
-                                                  : status.appliedSource == IlionDynamicMfg::AppliedSource::Own    ? "aplicado"
-                                                                                                                   : "pedido");
+                                                  : status.appliedSource == IlionDynamicMfg::AppliedSource::Own    ? "sin medir"
+                                                                                                                   : "midiendo");
         }
         ImGui::Spacing();
         if (split && !none)
@@ -3649,7 +3628,7 @@ template <typename Ctx> static void ActiveMonitor(Ctx& ctx, float logHeight, boo
     const double hz = RefreshHz();
     ImGui::PushStyleColor(ImGuiCol_TableBorderStrong, toneMapColor(IlionTheme::ShellPal::Line));
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(font * 0.7f, font * 0.45f));
-    if (!details && ImGui::BeginTable("##ProfilesPerf", 4, ImGuiTableFlags_BordersOuter | ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings))
+    if (!details && !IlionTheme::Design() && ImGui::BeginTable("##ProfilesPerf", 4, ImGuiTableFlags_BordersOuter | ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings))
     {
         const auto figure = [&](int column, const char* label, const std::string& value, const ImVec4& colour, const std::string& unit)
         {
@@ -3664,10 +3643,10 @@ template <typename Ctx> static void ActiveMonitor(Ctx& ctx, float logHeight, boo
                shown.base > 0.0 ? IlionTheme::FpsBand(shown.baseMin) : IlionTheme::ShellPal::Dim,
                shown.base <= 0.0 ? std::string("sin datos") : shown.limited ? std::string("sujetos por un límite") : StrFmt("mín. %.0f (0,5 s)", shown.baseMin));
         figure(1, "FPS FINALES", shown.final > 0.0 ? StrFmt("%.0f", shown.final) : "—", IlionTheme::ShellPal::Text,
-               !generating ? std::string("sin FG") : status.multiplier > 1 ? StrFmt("con FG %dX (%s)", status.multiplier,
+               !generating ? std::string("sin FG") : status.multiplier > 1 ? StrFmt("con FG %s (%s)", IlionDynamicMfg::TimesX(status).c_str(),
                                                                               status.appliedSource == IlionDynamicMfg::AppliedSource::Measured ? "medido"
-                                                                              : status.appliedSource == IlionDynamicMfg::AppliedSource::Own    ? "aplicado"
-                                                                                                                                               : "pedido")
+                                                                              : status.appliedSource == IlionDynamicMfg::AppliedSource::Own    ? "sin medir"
+                                                                                                                                               : "midiendo")
                                                                      : std::string("con FG"));
         figure(2, "MONITOR", hz > 0.0 ? StrFmt("%.0f", hz) : "—", IlionTheme::ShellPal::Text2, "Hz · referencia");
         figure(3, "FRAME TIME", shown.frameMs > 0.0 ? StrFmt("%.1f", shown.frameMs) : "—", IlionTheme::ShellPal::Text, "ms presentados");
@@ -3739,6 +3718,129 @@ template <typename Ctx> static void ActiveMonitor(Ctx& ctx, float logHeight, boo
     ImGui::PopStyleColor();
 }
 
+// Lo que corre ahora, en datos: un nombre corto, su valor y la explicación (para quien pregunte por ella)
+struct ActiveFact
+{
+    std::string value, tip;
+    Mark mark = Mark::Info;
+};
+struct ActiveData
+{
+    ActiveFact scaler, provider, model, preset, resolution, control;
+    ActiveFact fg, generator, multiplier, route;
+    bool upscaling = false, ilionRatio = false, canTake = false;
+    float ratio = 0.0f;
+};
+template <typename Ctx, typename Say4> static ActiveData ReadActive(Ctx& ctx, const Say4& lx)
+{
+    ActiveData d;
+    auto config = Config::Instance();
+    const auto status = IlionDynamicMfg::Get();
+    IFeature* feature = ctx.currentFeature;
+    const Live lv = ReadLive(ctx, ReadSaved());
+    const auto catalog = GatherUpscalers(feature);
+    const UpscalerVariant* current = Current(catalog);
+    const auto afterColon = [](const std::string& s) { const size_t at = s.find(": "); return at == std::string::npos ? s : s.substr(at + 2); };
+    d.upscaling = lv.upscaling;
+    d.ratio = lv.ratio;
+    d.ilionRatio = IlionControlsRatio();
+    d.canTake = lv.upscaling && !d.ilionRatio && !lv.viaMenu;
+
+    d.scaler = { current != nullptr ? current->name : std::string(lx("None", "Ninguno", "Nenhum", "Нет")),
+                 lv.upscaling ? "" : lx("The game is not sending upscaling now: quality and resolution cannot be verified",
+                                        "El juego no envía escalado ahora: la calidad y la resolución no se pueden verificar",
+                                        "O jogo não envia upscaling agora: a qualidade e a resolução não podem ser verificadas",
+                                        "Игра сейчас не отправляет масштабирование: качество и разрешение не проверить"),
+                 lv.upscaling ? Mark::Ok : current != nullptr ? Mark::Wait : Mark::Bad };
+    d.provider = { current != nullptr ? ProviderOf(*current) : std::string("—"), "" };
+    if (lv.upscaling)
+    {
+        // The same name as in Status: "FSR 4.1.2 · Driver (via SDK)", with where it comes from in its own line
+        const std::string label = UpscalerLabel(feature), dot = " \xC2\xB7 ";
+        const size_t at = label.find(dot);
+        d.scaler.value = label.substr(0, at);
+        if (at != std::string::npos)
+        {
+            d.provider.value = label.substr(at + dot.size());
+            if (current != nullptr)
+                d.provider.tip = current->name + "\n" + ProviderOf(*current);
+        }
+    }
+    const bool fsr4Runs = lv.upscaling && feature->Version().major >= 4 && (feature->GetUpscalerType() == Upscaler::FFX || feature->GetUpscalerType() == Upscaler::FFX_on12);
+    if (fsr4Runs || current != nullptr && IsFsr4Full(*current))
+    {
+        const ModelState ms = ModelNow(feature);
+        d.model = { afterColon(ms.title), ms.title + "\n" + ms.detail, ms.mark };
+    }
+    else
+        d.model = { lx("Not applicable", "No aplica", "Não se aplica", "Не применяется"),
+                    lx("This technology has no FSR 4 models to choose", "Esta tecnología no tiene modelos FSR 4 que elegir", "Esta tecnologia não tem modelos FSR 4 para escolher",
+                       "У этой технологии нет моделей FSR 4 на выбор") };
+    d.preset = { "—", "" };
+    d.resolution = { "—", "" };
+    if (lv.upscaling)
+    {
+        const bool gameControls = !d.ilionRatio && !lv.viaMenu, pending = lv.target >= 0 && !lv.reached;
+        d.preset.value = std::string(lv.activePreset >= 0 ? kPresets[lv.activePreset].name : "?") + (pending && !gameControls ? std::string(" → ") + kPresets[lv.target].name : std::string());
+        d.preset.mark = !pending ? Mark::Ok : gameControls ? Mark::Info : Mark::Wait;
+        if (pending)
+            d.preset.tip = StrFmt("%s: %s (%s)\n", lx("The profile looks for", "El perfil busca", "O perfil procura", "Профиль хочет"), kPresets[lv.target].name,
+                                  ResText((unsigned) std::lround(feature->TargetWidth() / kPresets[lv.target].ratio), (unsigned) std::lround(feature->TargetHeight() / kPresets[lv.target].ratio)).c_str()) +
+                           (gameControls  ? lx("The game controls the resolution: choose it in its menu or let ILION set it",
+                                               "El juego controla la resolución: elígelo en su menú o deja que ILION la imponga",
+                                               "O jogo controla a resolução: escolha no menu dele ou deixe o ILION impor",
+                                               "Разрешением управляет игра: выберите в её меню или доверьте ILION")
+                            : lv.viaMenu ? lx("Choose it in the game's menu", "Elígelo en el menú del juego", "Escolha no menu do jogo", "Выберите в меню игры")
+                                         : lx("The game has not asked for the new resolution yet (some games need a restart)",
+                                              "El juego aún no ha pedido la nueva resolución (algunos juegos necesitan reiniciar)",
+                                              "O jogo ainda não pediu a nova resolução (alguns jogos precisam reiniciar)",
+                                              "Игра ещё не запросила новое разрешение (некоторым играм нужен перезапуск)"));
+        else
+            d.preset.tip = lx("Verified with the resolution the game sends", "Verificado con la resolución que envía el juego", "Verificado com a resolução que o jogo envia",
+                              "Проверено по разрешению, которое отправляет игра");
+        d.resolution = { ResText(feature->RenderWidth(), feature->RenderHeight()) + " → " + ResText(feature->TargetWidth(), feature->TargetHeight()),
+                         StrFmt("%s %.2f", lx("What the game sends now, factor", "Lo que el juego envía ahora, factor", "O que o jogo envia agora, fator", "Что игра отправляет сейчас, коэффициент"), lv.ratio) };
+    }
+    d.control = d.ilionRatio
+                    ? ActiveFact { StrFmt("ILION %.2f", config->UpscaleRatioOverrideValue.value_or_default()),
+                                   lx("ILION sets the resolution: the game's menu does not change it", "ILION impone la resolución: el menú del juego no la cambia",
+                                      "O ILION impõe a resolução: o menu do jogo não a altera", "Разрешение задаёт ILION: меню игры его не меняет") }
+                    : ActiveFact { lx("The game", "El juego", "O jogo", "Игра"),
+                                   config->QualityRatioOverrideEnabled.value_or_default()
+                                       ? lx("The quality is chosen in its menu; ILION redefines the ratio of each one", "La calidad se elige en su menú; ILION redefine la proporción de cada una",
+                                            "A qualidade é escolhida no menu dele; o ILION redefine a proporção de cada uma", "Качество выбирается в её меню; ILION меняет пропорцию каждого")
+                                       : lx("The quality and the resolution are chosen in its menu", "La calidad y la resolución se eligen en su menú",
+                                            "A qualidade e a resolução são escolhidas no menu dele", "Качество и разрешение выбираются в её меню") };
+
+    const bool none = status.provider == IlionDynamicMfg::Provider::None, generating = Generating(status);
+    d.fg = { generating      ? lx("Generating", "Generando", "Gerando", "Генерирует")
+             : lv.fgRestart ? lx("Restart the game", "Reinicia el juego", "Reinicie o jogo", "Перезапустите игру")
+             : none         ? lx("Off", "Apagado", "Desligado", "Выключено")
+                            : lx("Paused", "En pausa", "Em pausa", "Пауза"),
+             "", generating ? Mark::Ok : lv.fgRestart ? Mark::Restart : none ? Mark::Info : Mark::Wait };
+    d.generator = d.multiplier = d.route = { "—", "" };
+    if (!none)
+    {
+        const FgBackend backend = FgBackendNow();
+        d.generator = { backend.verified ? backend.name : std::string(status.name),
+                        backend.verified ? lx("Verified: it is the one generating", "Verificado: es el que está generando", "Verificado: é o que está gerando", "Проверено: генерирует именно он")
+                                         : lx("Provider not verified", "Proveedor no verificado", "Provedor não verificado", "Поставщик не проверен"),
+                        backend.verified ? Mark::Ok : Mark::Wait };
+        d.route = { status.own ? "OptiScaler" : lx("From the game", "Del juego", "Do jogo", "Из игры"), std::string(status.name) + "\n" + backend.route };
+        std::string what;
+        if (ExternalDynamic(&what))
+            d.multiplier = { lx("Dynamic", "Dinámico", "Dinâmico", "Динамический"),
+                             what + "\n" + lx("Set outside the profile, which does not change it", "Configurado fuera del perfil, que no lo modifica", "Configurado fora do perfil, que não o altera",
+                                              "Задано вне профиля, он его не меняет"), Mark::Wait };
+        else if (generating && status.multiplier > 0)
+            d.multiplier = { StrFmt("%s (%s)", IlionDynamicMfg::TimesX(status).c_str(),
+                                    status.appliedSource == IlionDynamicMfg::AppliedSource::Measured ? lx("measured", "medido", "medido", "измерено")
+                                    : status.appliedSource == IlionDynamicMfg::AppliedSource::Own    ? lx("not measured", "sin medir", "sem medir", "не измерено")
+                                                                                                     : lx("measuring", "midiendo", "medindo", "измеряется")), "" };
+    }
+    return d;
+}
+
 // El registro de operaciones sin barra propia (la columna ya se desplaza): las últimas 40
 static void OperationLog()
 {
@@ -3801,7 +3903,7 @@ template <typename Ctx> static void Panel(Ctx& ctx)
         for (int i = 0; i < (int) Mode::Count; i++)
             if (saved.modeName == ModeName((Mode) i))
                 mode = (Mode) i;
-        manual = Exists(ManualPath());
+        manual = Exists(ManualPath()) || saved.modeName.empty(); // nothing saved for this game: ILION starts without touching it
     }
 
     Tick(ctx);
@@ -3990,7 +4092,7 @@ template <typename Ctx> static void OptimizerBlock(Ctx& ctx)
         if (plan.fgStage == Stage::Blocked)
             AppliedRow("Frame Generation", StrFmt("%dX fijo", plan.count + 1), Applied::Recommended, plan.fgWhy);
         else if (plan.fg == FgRoute::None)
-            AppliedRow("Frame Generation", generating ? FgDisplayName(status.name) + StrFmt(" · %dX (se mantiene)", status.multiplier) : std::string("sin FG"),
+            AppliedRow("Frame Generation", generating ? FgDisplayName(status.name) + StrFmt(" · %s (se mantiene)", IlionDynamicMfg::TimesX(status).c_str()) : std::string("sin FG"),
                        Applied::NoChange, plan.fgWhy);
         else
         {
@@ -4005,11 +4107,11 @@ template <typename Ctx> static void OptimizerBlock(Ctx& ctx)
             AppliedRow("Frame Generation", StrFmt("%s · %dX fijo", fgName.c_str(), want), a,
                        a == Applied::Pending && plan.restartFg ? "se carga al reiniciar el juego"
                        : a == Applied::Applied                ? "cargado, todavía sin generar"
-                       : generating && !multOk                ? StrFmt("genera %dX", status.multiplier)
+                       : generating && !multOk                ? StrFmt("genera %s", IlionDynamicMfg::TimesX(status).c_str())
                                                               : std::string());
         }
     }
-    else if (!running)
+    else if (profilePart == 0) if (!running)
     {
         // La optimización guardada del juego sigue siendo la configuración del perfil: elegir otro modo no la borra; se
         // sustituye solo al pulsar OPTIMIZAR JUEGO
@@ -4056,7 +4158,7 @@ template <typename Ctx> static void OptimizerBlock(Ctx& ctx)
                            : lv.fgRestart                                               ? Applied::Pending
                            : lv.fgLoaded                                                ? Applied::Applied
                                                                                         : Applied::Pending,
-                           lv.fgRestart ? "se carga al reiniciar el juego" : gen && status.multiplier != want ? StrFmt("genera %dX", status.multiplier) : std::string());
+                           lv.fgRestart ? "se carga al reiniciar el juego" : gen && status.multiplier != want ? StrFmt("genera %s", IlionDynamicMfg::TimesX(status).c_str()) : std::string());
             }
             else
                 AppliedRow("Frame Generation", "sin FG fijo en el perfil", Applied::NoChange);
@@ -4108,6 +4210,8 @@ static void FgDiagnosis()
 // El color del fabricante real de la GPU (solo el nombre de la GPU se colorea)
 static ImVec4 VendorColour(VendorId::Value vendor)
 {
+    if (IlionTheme::shellLight && (vendor == VendorId::AMD || vendor == VendorId::Nvidia || vendor == VendorId::Intel))
+        return vendor == VendorId::AMD ? ImVec4(0.690f, 0.125f, 0.102f, 1.0f) : vendor == VendorId::Nvidia ? ImVec4(0.235f, 0.431f, 0.000f, 1.0f) : ImVec4(0.043f, 0.341f, 0.659f, 1.0f);
     const bool olive = IlionTheme::shellLemonPilots;
     switch (vendor)
     {

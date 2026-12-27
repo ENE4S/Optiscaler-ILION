@@ -2,6 +2,7 @@
 
 #include "IFeature_Vk.h"
 #include "State.h"
+#include <Util.h>
 #include "nvsdk_ngx_vk.h"
 #include <misc/DeferredRelease.h>
 
@@ -75,11 +76,12 @@ bool IFeature_Vk::Init(VkInstance InInstance, VkPhysicalDevice InPD, VkDevice In
     GIPA = InGIPA;
     GDPA = InGDPA;
 
-    auto result = InitInternal(InCmdBuffer, InParameters);
+    auto result = Util::RunWithStackHeadroom([&] { return InitInternal(InCmdBuffer, InParameters); });
 
     if (result)
     {
-        OutputScaler = std::make_unique<OS_Vk>("Output Scaling", InDevice, InPD, (TargetWidth() < DisplayWidth()));
+        OutputScaler =
+            std::make_unique<OS_Vk>("Output Scaling", InDevice, InPD, (float) TargetWidth() / (float) DisplayWidth());
         RCAS = std::make_unique<RCAS_Vk>("RCAS", InDevice, InPD);
         Magnifier = std::make_unique<Magnifier_Vk>("Magnifier", InDevice, InPD);
         ImageAdjust = std::make_unique<ImageAdjust_Vk>("Graphics", InDevice, InPD);
@@ -117,7 +119,12 @@ bool IFeature_Vk::Evaluate(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Parameter* InP
     if (!useRcas)
         useRcas = Config::Instance()->RcasEnabled.value_or_default();
 
-    if (_sharpness == 0.0f)
+#ifdef OPTI_LIMITER_TEST
+    if (useRcas)
+        _sharpness = RCAS_Common::LimiterSharpness(_sharpness);
+#endif
+
+    if (_sharpness == 0.0f && !RCAS_Common::TextureBoostActive())
         useRcas = false;
 
     if (!useRcas && (Config::Instance()->MotionSharpnessEnabled.value_or_default() &&

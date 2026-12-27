@@ -40,6 +40,10 @@ class ScopedCard
     // Turns a separator text into the title of the card when it's the first thing in it
     static bool TryTitle(const char* label);
 
+    // Inside a frame of the page: the cards give their content only, without their own edge and first title
+    inline static bool bare = false;
+    inline static bool bareTitled = false;
+
     // With a filter set, only the box with the same id is drawn
     static bool Shows(const char* id);
     static void SetFilter(const char* id);
@@ -87,6 +91,12 @@ class ScopedCollapsingHeader
   public:
     explicit ScopedCollapsingHeader(const char* label, ImGuiTreeNodeFlags flags = 0)
     {
+        if (IlionTheme::Tiles::On())
+        {
+            _headerOpen = IlionTheme::Tiles::page.open;
+            return;
+        }
+
         ImGui::PushID(label);
 
         ImGui::BeginChild("##CollapsingHeaderChild", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY,
@@ -119,6 +129,7 @@ template <typename T> struct MenuOption
     std::string tooltip;
     bool disabled = false;
     bool hidden = false;
+    std::string note;   // ILION: it can be picked, but this is known about it now: drawn dim beside its name
     std::string accent; // ILION dev.51-exp4: a part of the label drawn in radioactive orange (empty = none)
 
     MenuOption& set_disabled(bool condition, const std::string& reason = "")
@@ -147,7 +158,6 @@ class MenuCommon
   private:
     // internal values
     inline static HWND _handle = nullptr;
-    // inline static WNDPROC _oWndProc = nullptr;
     inline static bool _isVisible = false;
     inline static bool _isInited = false;
     inline static bool _isUWP = false;
@@ -187,6 +197,8 @@ class MenuCommon
     inline static ImTextureID _bgBlurTexture = ImTextureID_Invalid;
     inline static ImVec2 _bgBlurUVScale { 1.0f, 1.0f };
     inline static bool _bgBlurUsed = false;
+    inline static bool _drawnReused = false;
+    inline static bool _drawnValid = false;
 
     inline static void ShowTooltip(const char* tip);
 
@@ -217,7 +229,7 @@ class MenuCommon
     struct RenderMenuContext;
 
     // ILION: Dynamic MFG of every FG provider (IlionDynamicMfg). compact: Home's short form (switch, target, maximum)
-    static void RenderDynamicMfgPanel(RenderMenuContext& ctx, bool compact);
+    static void RenderDynamicMfgPanel(RenderMenuContext& ctx);
     static void RenderDynamicMfgCard(RenderMenuContext& ctx);
     // ILION: detected UI view, UI drawing options and advanced FG settings (right column of the new interface)
     static bool FgUiAdvancedHasContent(RenderMenuContext& ctx);
@@ -295,7 +307,7 @@ class MenuCommon
     static void RenderVsyncSettings(RenderMenuContext& ctx);
     static void RenderDxgiVsyncSettings(RenderMenuContext& ctx);
     static void RenderPresentModeSettings(RenderMenuContext& ctx);
-    static void RenderLowLatencySettings(RenderMenuContext& ctx, bool compact = false);
+    static void RenderLowLatencySettings(RenderMenuContext& ctx);
     static void RenderActiveImageSettings(RenderMenuContext& ctx);
     static void RenderUpscaleRatioSettings(RenderMenuContext& ctx);
     static void RenderOutputScalingSettings(RenderMenuContext& ctx);
@@ -321,15 +333,34 @@ class MenuCommon
     static void RenderMainMenuBottomBar(RenderMenuContext& ctx);
     static void RenderBasicPanel(RenderMenuContext& ctx);
     static void RenderBenchmark(RenderMenuContext& ctx);
+    static void CloseMenu(ImGuiIO& io);
     static void RenderMipmapBiasWindow(RenderMenuContext& ctx, ImGuiWindowFlags flags);
     static void RenderHudlessResourcesWindow(RenderMenuContext& ctx, ImGuiWindowFlags flags);
 
     static void UpdateManualInput(HWND targetHwnd);
 
   public:
-    static void Dx11Inited() { _dx11Ready = true; }
-    static void Dx12Inited() { _dx12Ready = true; }
-    static void VulkanInited() { _vulkanReady = true; }
+    static void Dx11Inited()
+    {
+        _dx11Ready = true;
+        DropDrawn();
+    }
+    static void Dx12Inited()
+    {
+        _dx12Ready = true;
+        DropDrawn();
+    }
+    static void VulkanInited()
+    {
+        _vulkanReady = true;
+        DropDrawn();
+    }
+
+    // ILION: the menu and the overlay are built up to 125 times a second and what was built is drawn on every present.
+    // True if the last RenderMenu gave the drawing that was already built: ImGui::Render has nothing to do
+    static bool DrawnReused() { return _drawnReused; }
+    // What was built can't be drawn again (the renderer or its textures were made anew)
+    static void DropDrawn() { _drawnValid = false; }
     static bool IsInited() { return _isInited; }
     static bool IsVisible() { return _isVisible; }
     static HWND Handle() { return _handle; }
@@ -351,6 +382,7 @@ class MenuCommon
     static void HideMenu();
     static void Present();
     static void ApplyThemeStyle();
+    static void ChooseUiStyle(Config* config, int style);
 
     // ILION 1.5 (upstream): Vulkan FG outputs present the generated frames on their own, the game's presents only show
     // the real ones. FGOutputPresent is called for each frame they present, FGOutputPresents says if the game's frames

@@ -68,6 +68,7 @@ static void RrApplyTag(RrApply apply)
 // A name above its control, with when it applies at the right
 static void RrName(const char* name, RrApply apply)
 {
+    IlionTheme::Tiles::Name(name);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(name);
     RrApplyTag(apply);
@@ -126,6 +127,8 @@ static bool RrBeginTable(const char* id)
 
 static void RrRow(const ImVec4& colour, bool lit, const char* name, const std::string& value, const ImVec4* valueColour = nullptr)
 {
+    if (stateFacts != nullptr)
+        stateFacts->push_back({ name, value, valueColour != nullptr ? *valueColour : IlionTheme::ShellPal::Text, lit ? 1 : 0, colour });
     ImGui::TableNextColumn();
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float h = ImGui::GetTextLineHeight();
@@ -187,9 +190,11 @@ static std::string RrPrecision(const IlionOpenRr::Install& in, const IlionOpenRr
 static void RenderRayReconstructionMissing(const IlionOpenRr::Snapshot& snap)
 {
     const auto& in = snap.install;
+    if (stateFacts == nullptr)
     {
         ScopedCard card;
-        SectionTitle("Ray Reconstruction");
+        if (!IlionTheme::Tiles::page.framed)
+            SectionTitle("Ray Reconstruction");
         WrappedText(IlionTheme::TextDim,
                     ShellText("OpenRR-ASI runs the DLSS Ray Reconstruction model of the game's nvngx_dlssd.dll on Radeon RX 9000 "
                               "and, experimentally, RX 7000. ILION doesn't include it: install it yourself from its official "
@@ -206,6 +211,8 @@ static void RenderRayReconstructionMissing(const IlionOpenRr::Snapshot& snap)
         ImGui::Spacing();
         WrappedText(IlionTheme::TextDim, "github.com/TheAutomatic/OpenRR-ASI");
     }
+    if (IlionTheme::Tiles::page.framed && stateFacts == nullptr)
+        return; // the page has them in their own box
     {
         ScopedCard card;
         SectionTitle(ShellText("Requirements", "Requisitos", "Requisitos", "Требования"));
@@ -635,7 +642,8 @@ void MenuCommon::RenderRayReconstructionTab(RenderMenuContext& ctx)
                 float scale = IlionOpenRr::GetFloat("DisocclusionMaskScale", 1.0f);
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 const std::string format = std::string(ShellText("Scale %.2f", "Escala %.2f", "Escala %.2f", "Масштаб %.2f"));
-                IlionTheme::SliderFloat("##RrDmScale", &scale, 0.1f, 4.0f, format.c_str(), ImGuiSliderFlags_AlwaysClamp);
+                IlionTheme::Tiles::Name(ShellText("Scale", "Escala", "Escala", "Масштаб"));
+                IlionTheme::SliderFloat("##RrDmScale", &scale, 0.1f, 4.0f, IlionTheme::Tiles::page.on ? "%.2f" : format.c_str(), ImGuiSliderFlags_AlwaysClamp);
                 if (ImGui::IsItemDeactivatedAfterEdit())
                     IlionOpenRr::SetValue("DisocclusionMaskScale", StrFmt("%.2f", scale));
             }

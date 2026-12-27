@@ -33,6 +33,13 @@ class Lfx2Device
     // The instance OptiScaler's hooks feed, nullptr to stop
     static void set_active(std::shared_ptr<Lfx2Device> instance);
 
+    // Native Vulkan: lets go of an instance from a thread of its own. Its context waits for the GPU, whose work can
+    // need another thread of the game or of its frame generation that waits for the caller's locks
+    static void retire(std::shared_ptr<Lfx2Device> instance);
+    // The retired ones are gone: before their device is destroyed
+    static void wait_retired(VkDevice device);
+    bool is_native_vulkan() const { return api == Api::Vulkan; }
+
     ~Lfx2Device();
 
     // Marker types are VkLatencyMarkerNV's

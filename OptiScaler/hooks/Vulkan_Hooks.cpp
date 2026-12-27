@@ -14,6 +14,7 @@
 #include <imgui/ImGuiNotify.hpp>
 #include <proxies/KernelBase_Proxy.h>
 #include <upscalers/IFeature_Vk.h>
+#include <upscalers/UpscalerInstances.h>
 #include <framegen/ffx/FSRFG_Vk.h>
 #include <framegen/dlssg/DLSSG_Vk.h>
 #include <framegen/reprojection/Reprojection_Vk.h>
@@ -1037,12 +1038,6 @@ static VkResult hkvkCreateInstance(const VkInstanceCreateInfo* pCreateInfo, cons
 #endif
     }
 
-    // Disabled to prevent unnecessary object release
-    // if (result == VK_SUCCESS && !State::Instance().vulkanSkipHooks)
-    //{
-    //     MenuOverlayVk::DestroyVulkanObjects(false);
-    // }
-
     LOG_FUNC_RESULT(result);
 
     return result;
@@ -1102,6 +1097,7 @@ static void hkvkDestroyDevice(VkDevice device, const VkAllocationCallbacks* pAll
 
         ReflexHooks::deviceDestroyed(device);
         InputCommon::vk_device_destroyed(device);
+        Lfx2Device::wait_retired(device);
 
         // After the low latency output released its objects on the device
         {
@@ -1434,24 +1430,7 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     _recreateResult = VK_SUCCESS;
 
     // Upscaler GPU time computation
-    if (auto vkFeature = dynamic_cast<IFeature_Vk*>(State::Instance().currentFeature); vkFeature != nullptr)
-    {
-        if (auto upscalerTimeOpt = vkFeature->ReadUpscalerTime(nullptr); upscalerTimeOpt.has_value())
-        {
-            vkFeature->ReadDetailedGpuTimes(nullptr, State::Instance().detailedGpuTimes);
-
-            auto upscalerTime = upscalerTimeOpt.value();
-            // filter out possibly wrong measured high values
-            if (upscalerTime < 100.0)
-            {
-                State::Instance().frameTimeMutex.lock();
-                State::Instance().upscaleTimes.push_back(upscalerTime);
-                State::Instance().upscaleTimes.pop_front();
-                State::Instance().upscaleTimeTick.store(GetTickCount64());
-                State::Instance().frameTimeMutex.unlock();
-            }
-        }
-    }
+    UpscalerInstances::ReadGpuTimesVk();
 
     // dxvk/vkd3d-proton presents are handled by the DXGI swapchain
     const bool dxgiBacked = IsDxgiBackedCaller(_ReturnAddress());
@@ -1460,14 +1439,9 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     {
         State::Instance().swapchainApi = Vulkan;
 
-        // Tick feature to let it know if it's frozen
-        if (auto currentFeature = State::Instance().currentFeature; currentFeature != nullptr)
-        {
-            if (auto currentFg = State::Instance().CurrentFG(); currentFg != nullptr)
-                currentFeature->TickFrozenCheck(currentFg->GetInterpolatedFrameCount());
-            else
-                currentFeature->TickFrozenCheck();
-        }
+        // Tick features to let them know if they're frozen
+        auto currentFg = State::Instance().CurrentFG();
+        UpscalerInstances::TickFrozenCheck(currentFg != nullptr ? currentFg->GetInterpolatedFrameCount() : 1);
     }
 
     // Ends the hudless search before the menu renders to the swapchain
@@ -1638,9 +1612,11 @@ static VkResult hkvkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pPres
     if (!dxgiBacked)
         DeferredRelease::Process();
 
-    // The limit counts presented frames, the FG output presents its generated frames from the game's present
-    // The bridge's limit is applied on its D3D12 present
-    if (!bridgePresent && !State::Instance().reflexLimitsFps && !InputCommon::can_limit_fps())
+    // The limit counts presented frames, the FG output presents its generated frames from the game's present.
+    // With a DXGI FG output its present limits, here every generated frame would be delayed. The bridge's limit is
+    // applied on its D3D12 present
+    if (!bridgePresent && !(dxgiBacked && State::Instance().activeFgOutput != FGOutput::NoFG) &&
+        !State::Instance().reflexLimitsFps && !InputCommon::can_limit_fps())
         FrameLimit::sleep(fgPresent && fg->IsActive() && !fg->IsPaused());
 
     // A changed present mode override needs a new swapchain. Out of date from acquire crashes Enshrouded,
@@ -2460,9 +2436,6 @@ void VulkanHooks::Hook(HMODULE vulkan1)
     address = KernelBaseProxy::GetProcAddress_()(vulkan1, "vkCreateWin32SurfaceKHR");
     o_vkCreateWin32SurfaceKHR = (PFN_vkCreateWin32SurfaceKHR) address;
 
-    // address = KernelBaseProxy::GetProcAddress_()(vulkan1, "vkCmdPipelineBarrier");
-    // o_vkCmdPipelineBarrier = (PFN_vkCmdPipelineBarrier) address;
-
     address = KernelBaseProxy::GetProcAddress_()(vulkan1, "vkGetPhysicalDeviceFeatures2");
     o_vkGetPhysicalDeviceFeatures2 = (PFN_vkGetPhysicalDeviceFeatures2) address;
 
@@ -2502,9 +2475,6 @@ void VulkanHooks::Hook(HMODULE vulkan1)
     if (o_vkCreateWin32SurfaceKHR != nullptr)
         DetourAttach(&(PVOID&) o_vkCreateWin32SurfaceKHR, hkvkCreateWin32SurfaceKHR);
 
-    // if (o_vkCmdPipelineBarrier != nullptr)
-    //     DetourAttach(&(PVOID&) o_vkCmdPipelineBarrier, hkvkCmdPipelineBarrier);
-
     auto detourResult = DetourTransactionCommit();
     if (detourResult != NO_ERROR)
     {
@@ -2519,100 +2489,6 @@ void VulkanHooks::Hook(HMODULE vulkan1)
         o_vkEnumeratePhysicalDeviceGroups = nullptr;
         o_vkEnumeratePhysicalDeviceGroupsKHR = nullptr;
         o_vkCreateWin32SurfaceKHR = nullptr;
-        // o_vkCmdPipelineBarrier = nullptr;
-
-        std::scoped_lock lock(_vkApiVersionMutex);
-        _instanceApiVersions.clear();
-        _physicalDeviceInstances.clear();
-    }
-}
-
-void VulkanHooks::Unhook()
-{
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_QueuePresentKHR != nullptr)
-        DetourDetach(&(PVOID&) o_QueuePresentKHR, hkvkQueuePresentKHR);
-
-    if (o_CreateSwapchainKHR != nullptr)
-        DetourDetach(&(PVOID&) o_CreateSwapchainKHR, hkvkCreateSwapchainKHR);
-
-    if (o_DestroySwapchainKHR != nullptr)
-        DetourDetach(&(PVOID&) o_DestroySwapchainKHR, hkvkDestroySwapchainKHR);
-
-    if (o_GetSwapchainImagesKHR != nullptr)
-        DetourDetach(&(PVOID&) o_GetSwapchainImagesKHR, hkvkGetSwapchainImagesKHR);
-
-    if (o_AcquireNextImageKHR != nullptr)
-        DetourDetach(&(PVOID&) o_AcquireNextImageKHR, hkvkAcquireNextImageKHR);
-
-    if (o_AcquireNextImage2KHR != nullptr)
-        DetourDetach(&(PVOID&) o_AcquireNextImage2KHR, hkvkAcquireNextImage2KHR);
-
-    if (o_SetHdrMetadataEXT != nullptr)
-        DetourDetach(&(PVOID&) o_SetHdrMetadataEXT, hkvkSetHdrMetadataEXT);
-
-    if (o_WaitForPresentKHR != nullptr)
-        DetourDetach(&(PVOID&) o_WaitForPresentKHR, hkvkWaitForPresentKHR);
-
-    if (o_WaitForPresent2KHR != nullptr)
-        DetourDetach(&(PVOID&) o_WaitForPresent2KHR, hkvkWaitForPresent2KHR);
-
-    if (o_vkCreateDevice != nullptr)
-        DetourDetach(&(PVOID&) o_vkCreateDevice, hkvkCreateDevice);
-
-    if (o_vkDestroyDevice != nullptr)
-        DetourDetach(&(PVOID&) o_vkDestroyDevice, hkvkDestroyDevice);
-
-    if (o_vkEnumeratePhysicalDevices != nullptr)
-        DetourDetach(&(PVOID&) o_vkEnumeratePhysicalDevices, hkvkEnumeratePhysicalDevices);
-
-    if (o_vkEnumeratePhysicalDeviceGroups != nullptr)
-        DetourDetach(&(PVOID&) o_vkEnumeratePhysicalDeviceGroups, hkvkEnumeratePhysicalDeviceGroups);
-
-    if (o_vkEnumeratePhysicalDeviceGroupsKHR != nullptr)
-        DetourDetach(&(PVOID&) o_vkEnumeratePhysicalDeviceGroupsKHR, hkvkEnumeratePhysicalDeviceGroupsKHR);
-
-    if (o_vkCreateInstance != nullptr)
-        DetourDetach(&(PVOID&) o_vkCreateInstance, hkvkCreateInstance);
-
-    if (o_vkDestroyInstance != nullptr)
-        DetourDetach(&(PVOID&) o_vkDestroyInstance, hkvkDestroyInstance);
-
-    if (o_vkCreateWin32SurfaceKHR != nullptr)
-        DetourDetach(&(PVOID&) o_vkCreateWin32SurfaceKHR, hkvkCreateWin32SurfaceKHR);
-
-    // if (o_vkCmdPipelineBarrier != nullptr)
-    //     DetourDetach(&(PVOID&) o_vkCmdPipelineBarrier, hkvkCmdPipelineBarrier);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook Vulkan, error code: {:X}", detourResult);
-    }
-    else
-    {
-        o_QueuePresentKHR = nullptr;
-        o_CreateSwapchainKHR = nullptr;
-        o_DestroySwapchainKHR = nullptr;
-        o_GetSwapchainImagesKHR = nullptr;
-        o_AcquireNextImageKHR = nullptr;
-        o_AcquireNextImage2KHR = nullptr;
-        o_SetHdrMetadataEXT = nullptr;
-        o_WaitForPresentKHR = nullptr;
-        o_WaitForPresent2KHR = nullptr;
-        o_vkCreateDevice = nullptr;
-        o_vkDestroyDevice = nullptr;
-        o_vkCreateInstance = nullptr;
-        o_vkDestroyInstance = nullptr;
-        o_vkGetInstanceProcAddr = nullptr;
-        o_vkGetDeviceProcAddr = nullptr;
-        o_vkEnumeratePhysicalDevices = nullptr;
-        o_vkEnumeratePhysicalDeviceGroups = nullptr;
-        o_vkEnumeratePhysicalDeviceGroupsKHR = nullptr;
-        o_vkCreateWin32SurfaceKHR = nullptr;
-        // o_vkCmdPipelineBarrier = nullptr;
 
         std::scoped_lock lock(_vkApiVersionMutex);
         _instanceApiVersions.clear();

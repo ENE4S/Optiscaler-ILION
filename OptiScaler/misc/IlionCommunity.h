@@ -670,6 +670,15 @@ inline std::filesystem::path Root()
 {
     if (!RootOverride().empty())
         return RootOverride();
+    // The test bench gives a folder of its own, so it never touches the account and lists of the user
+    static const std::wstring bench = []
+    {
+        wchar_t text[MAX_PATH] {};
+        const DWORD length = GetEnvironmentVariableW(L"ILION_COMMUNITY_ROOT", text, MAX_PATH);
+        return length > 0 && length < MAX_PATH ? std::wstring(text) : std::wstring();
+    }();
+    if (!bench.empty())
+        return bench;
     PWSTR base = nullptr;
     std::filesystem::path p;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &base)) && base != nullptr)

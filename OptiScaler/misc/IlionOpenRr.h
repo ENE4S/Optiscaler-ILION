@@ -15,6 +15,7 @@
 // - telemetry: openrr-amd.log, read where it was left. Its figures are the plugin's own (one line every 600 network
 //   frames, 64 samples), shown with their age and never filled in or smoothed.
 
+#include "IlionBackground.h"
 #include <Util.h>
 #include <Config.h>
 #include <State.h>
@@ -858,13 +859,14 @@ inline Snapshot Get()
 {
     std::lock_guard<std::mutex> lock(Mutex());
     static Snapshot snap;
-    static LogReader reader;
     static ULONGLONG lastPoll = 0, lastScan = 0;
     static bool takeoverDone = false;
     const ULONGLONG now = GetTickCount64();
-    if (lastScan == 0 || now - lastScan > 5000)
+    // Its files are looked for on another thread, the overlay and the menu ask for this at the presents
+    static IlionBackground<Install> install;
+    if (lastScan == 0 || now - lastScan > 500)
     {
-        snap.install = ScanInstall();
+        snap.install = *install.Get(5000, [] { return ScanInstall(); });
         lastScan = now;
     }
     if (lastPoll == 0 || now - lastPoll > 500)
@@ -882,7 +884,13 @@ inline Snapshot Get()
             snap.iniLoaded = ini.Loaded();
         }
         if (snap.install.loaded)
-            reader.Poll(snap.telemetry);
+        {
+            // One reading at a time, each goes on where the last one was left
+            static LogReader reader;
+            static Telemetry read;
+            static IlionBackground<Telemetry> telemetry;
+            snap.telemetry = *telemetry.Get(400, [] { reader.Poll(read); return read; });
+        }
     }
     return snap;
 }

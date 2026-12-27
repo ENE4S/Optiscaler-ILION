@@ -211,6 +211,7 @@ static void CleanupRenderTargetDx12(bool clearQueue)
             IsRendererBackend("imgui_impl_dx12"))
         {
             // std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            MenuCommon::DropDrawn();
             ImGui_ImplDX12_Shutdown(false);
         }
 
@@ -322,7 +323,10 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
 
     // The game can recreate its device on the same window
     if (IsRendererBackend("imgui_impl_dx11") && g_pd3dBackendDevice != g_pd3dDevice)
+    {
+        MenuCommon::DropDrawn();
         ImGui_ImplDX11_Shutdown(false);
+    }
 
     if (io.BackendRendererUserData == nullptr)
     {
@@ -345,7 +349,6 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
         if (ImGui::GetCurrentContext() && g_pd3dRenderTarget)
         {
             ImGui_ImplDX11_NewFrame();
-            ImGui_ImplWin32_NewFrame();
 
             ID3D11Texture2D* backBuffer = nullptr;
             pSwapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
@@ -367,7 +370,8 @@ static void RenderImGui_DX11(IDXGISwapChain* pSwapChain)
 
             if (MenuOverlayBase::RenderMenu())
             {
-                ImGui::Render();
+                if (!MenuCommon::DrawnReused())
+                    ImGui::Render();
 
                 if (blurReady && MenuCommon::BackgroundBlurUsed())
                     g_menuBlurDx11->Dispatch(g_pd3dDeviceContext, backBuffer);
@@ -625,7 +629,8 @@ static void RenderImGui_DX12(IDXGISwapChain* pSwapChainPlain)
 
             if (MenuOverlayBase::RenderMenu())
             {
-                ImGui::Render();
+                if (!MenuCommon::DrawnReused())
+                    ImGui::Render();
 
                 const bool blurMenu = blurReady && MenuCommon::BackgroundBlurUsed();
                 ID3D12CommandAllocator* commandAllocator = g_commandAllocators[g_menuSlot];
@@ -769,6 +774,7 @@ void MenuOverlayDx::ReleaseRenderer()
     if (IsRendererBackend("imgui_impl_dx11"))
     {
         LOG_DEBUG("Releasing the DX11 renderer");
+        MenuCommon::DropDrawn();
         ImGui_ImplDX11_Shutdown(false);
         CleanupRenderTargetDx11(false);
     }
@@ -841,7 +847,10 @@ void MenuOverlayDx::Present(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
         {
             // Renderer backends belong to the old window's context
             if (IsRendererBackend("imgui_impl_dx11"))
+            {
+                MenuCommon::DropDrawn();
                 ImGui_ImplDX11_Shutdown(false);
+            }
 
             // Both cleanups need _isInited and clear it
             auto wasInited = _isInited;

@@ -7,7 +7,7 @@
 #include "input_xell.h"
 #include <low_latency/low_latency_tech/ll_xell.h>
 #include <low_latency/low_latency_tech/ll_antilag2.h>
-#include <low_latency/low_latency_tech/ll_latencyflex.h>
+#include <low_latency/low_latency_tech/ll_latencyflex1.h>
 #include <low_latency/low_latency_tech/ll_latencyflex2.h>
 #include <low_latency/low_latency_tech/ll_reflex.h>
 #include <low_latency/low_latency_tech/ll_reflex_vk.h>
@@ -19,6 +19,7 @@
 #include <framegen/IFGFeature_Dx12.h>
 #include <framegen/flipmeter/FlipMeterFG_Dx12.h>
 #include <nvapi/fakenvapi.h>
+#include <nvapi/NvApiHooks.h>
 
 #include <deque>
 
@@ -111,8 +112,8 @@ bool InputCommon::init_tech(IUnknown* pDevice, API api, LowLatencyMode desiredMo
         case LowLatencyMode::AntiLagVk:
             isInitialized = try_init(std::make_shared<AntiLagVk>(), "AntiLag Vulkan");
             break;
-        case LowLatencyMode::LatencyFlex:
-            isInitialized = try_init(std::make_shared<LatencyFlex>(), "LatencyFlex");
+        case LowLatencyMode::LatencyFlex1:
+            isInitialized = try_init(std::make_shared<LatencyFlex1>(), "LatencyFleX 1");
             break;
         case LowLatencyMode::LatencyFlex2:
             isInitialized = try_init(std::make_shared<LatencyFlex2>(api), "LatencyFleX 2");
@@ -124,14 +125,14 @@ bool InputCommon::init_tech(IUnknown* pDevice, API api, LowLatencyMode desiredMo
             break;
         }
 
-        if (!isInitialized && desiredMode != LowLatencyMode::LatencyFlex)
+        if (!isInitialized && desiredMode != LowLatencyMode::LatencyFlex1)
         {
             failed_output = desiredMode;
             failed_time = std::chrono::steady_clock::now();
-            isInitialized = try_init(std::make_shared<LatencyFlex>(), "LatencyFlex (Fallback)");
+            isInitialized = try_init(std::make_shared<LatencyFlex1>(), "LatencyFleX 1 (Fallback)");
             if (isInitialized)
             {
-                Config::Instance()->LowLatencyOutput.set_volatile_value(LowLatencyMode::LatencyFlex);
+                Config::Instance()->LowLatencyOutput.set_volatile_value(LowLatencyMode::LatencyFlex1);
             }
         }
 
@@ -169,7 +170,7 @@ LowLatencyMode InputCommon::default_output(API api)
         if (output_unavailable(LowLatencyMode::LatencyFlex2, api) == nullptr)
             return LowLatencyMode::LatencyFlex2;
 
-        return LowLatencyMode::LatencyFlex;
+        return LowLatencyMode::LatencyFlex1;
     }
 
     // On DXVK and vkd3d-proton without the driver's Reflex
@@ -187,7 +188,7 @@ LowLatencyMode InputCommon::default_output(API api)
     if (driver_reflex_available(api))
         return LowLatencyMode::Reflex;
 
-    return LowLatencyMode::LatencyFlex;
+    return LowLatencyMode::LatencyFlex1;
 }
 
 const char* InputCommon::output_unavailable(LowLatencyMode output, API api)
@@ -388,10 +389,10 @@ const char* InputCommon::incompatibility(LowLatencyInput input, LowLatencyMode o
     }
 
     // The other modes end frames on render submit markers, Reflex ID also sleeps on simulation start markers
-    if (output == LowLatencyMode::LatencyFlex &&
-        (LFXMode) Config::Instance()->FN_LatencyFlexMode.value_or_default() != LFXMode::Conservative)
+    if (output == LowLatencyMode::LatencyFlex1 &&
+        (LFX1Mode) Config::Instance()->FN_LatencyFlex1Mode.value_or_default() != LFX1Mode::Conservative)
     {
-        return "LatencyFlex only works in the Conservative mode with this input";
+        return "LatencyFleX 1 only works in the Conservative mode with this input";
     }
 
     return nullptr;
@@ -734,7 +735,7 @@ InputResult InputCommon::set_marker(const InputContext& inputContext, IUnknown* 
     if (activeOutput == LowLatencyMode::LatencyFlex2 && inputContext.markerMode != InputMarkerMode::FullMarkers)
         return InputResult::Ok;
 
-    // Markers without a frame id only let AntiLag 2 and LatencyFlex follow the sleep calls, Reflex and XeLL use ids
+    // Markers without a frame id only let AntiLag 2 and LatencyFleX 1 follow the sleep calls, Reflex and XeLL use ids
     if (marker_params.frame_id == 0 &&
         (activeOutput == LowLatencyMode::Reflex || activeOutput == LowLatencyMode::XeLL ||
          activeOutput == LowLatencyMode::LatencyFlex2))
@@ -1338,6 +1339,25 @@ void InputCommon::fg_frame_type(bool interpolated)
         tech->set_async_marker(nullptr, { 0, MarkerType::OUT_OF_BAND_PRESENT_START, interpolated });
 }
 
+void InputCommon::fg_queue_created(ID3D12CommandQueue* queue)
+{
+    if (queue == nullptr)
+        return;
+
+    // LatencyFleX 2 keeps it for when it starts. It times only DIRECT queues, this one can be either.
+    LatencyFlex2::notify_out_of_band(queue);
+
+    // The driver would count its submissions to the game's frame they come in. Harmless without the Reflex output.
+    if (driver_reflex_available(API::DX12) && NvApiHooks::o_NvAPI_QueryInterface != nullptr)
+    {
+        if (auto notify = GET_INTERFACE(NvAPI_D3D12_NotifyOutOfBandCommandQueue, NvApiHooks::o_NvAPI_QueryInterface))
+        {
+            auto result = notify(queue, OUT_OF_BAND_RENDER);
+            LOG_INFO("FG queue {:X} marked out of band for Reflex, result: {}", (size_t) queue, (int) result);
+        }
+    }
+}
+
 void InputCommon::dlssg_present()
 {
     // Only the present thread calls this
@@ -1482,7 +1502,7 @@ void InputCommon::update()
     {
         bool xefgPaced = xefg_paced();
 
-        // LatencyFlex and XeLL without XeFG fall apart with more than 1 generated DLSSG frame, AntiLag 2 only with
+        // LatencyFleX 1 and XeLL without XeFG fall apart with more than 1 generated DLSSG frame, AntiLag 2 only with
         // Dynamic MFG (its frame types come from the presents, dlssg_present). Only when it starts, Force State can be
         // changed back afterwards. The FPS Limiter doesn't care.
         static bool lastMultiFrame = false;
@@ -1527,7 +1547,7 @@ void InputCommon::update()
         // Vulkan's Reflex has no hooks to limit through, its sleep mode limits without low latency too. It needs the
         // swapchain though, with FSR-FG's swapchain OptiScaler's own limiter takes over in present.
         // The FPS Limiter is only a limiter, it ignores the game's state but can be force disabled.
-        if (mode == LowLatencyMode::AntiLag2 || mode == LowLatencyMode::XeLL || mode == LowLatencyMode::LatencyFlex ||
+        if (mode == LowLatencyMode::AntiLag2 || mode == LowLatencyMode::XeLL || mode == LowLatencyMode::LatencyFlex1 ||
             mode == LowLatencyMode::AntiLagVk)
         {
             active = current_tech->is_enabled();

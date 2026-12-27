@@ -29,6 +29,7 @@ constexpr uint64_t kExternalWindowMs = 1000;
 std::atomic<uint64_t> wrappedPresents { 0 };
 std::atomic<bool> measuredNow { false }; // the last window agrees with measuredPerFrameX100: only then it is shown
 std::atomic<int> measuredPerFrameX100 { 0 }; // wrapped presents per real DLSSG frame x 100, 0 unknown
+std::atomic<int> measuredRatioX100 { 0 };    // the same over the last two windows, whole or not: the figure shown
 std::atomic<float> measuredPresentFps { 0.0f }; // wrapped presents per second of the last window
 std::atomic<float> measuredRealFps { 0.0f };    // real DLSSG frames per second of the last window
 std::atomic<uint64_t> externalGenerated { 0 };     // evaluations an external provider completed
@@ -81,8 +82,6 @@ const char* ExternalName(FGNvngxReplacement replacement)
         return "Nukem's DLSSG";
     case FGNvngxReplacement::FFX:
         return "FSR FG (Nvngx)";
-    case FGNvngxReplacement::Combo:
-        return "Combo";
     case FGNvngxReplacement::HelixSR:
         return "NVIDIA FG Lite";
     case FGNvngxReplacement::XeMfgXmx:
@@ -401,6 +400,21 @@ void NoteOwnRealFrame()
     startMs = now;
 }
 
+std::string Times(const Status& s)
+{
+    if (s.appliedSource != AppliedSource::Measured || s.ratioX100 <= 0)
+        return {};
+
+    const int whole = (s.ratioX100 + 50) / 100;
+    return std::abs(s.ratioX100 - whole * 100) <= 10 ? std::to_string(whole) : std::format("{:.1f}", s.ratioX100 / 100.0);
+}
+
+std::string TimesX(const Status& s)
+{
+    const auto times = Times(s);
+    return times.empty() ? "--" : times + "X";
+}
+
 void LogMetrics(double shownFps)
 {
     static double lastMs = 0.0;
@@ -413,11 +427,11 @@ void LogMetrics(double shownFps)
     if (s.gen != Gen::Detected && s.gen != Gen::Confirmed)
         return;
 
-    LOG_INFO("ILION FG figures: {}, asked {}X, {} {}X, base {}, generated {}, final {}, overlay {:.1f} fps", s.name, s.requested,
+    LOG_INFO("ILION FG figures: {}, asked {}X, {} {}, base {}, generated {}, final {}, overlay {:.1f} fps", s.name, s.requested,
              s.appliedSource == AppliedSource::Measured ? "measured"
-             : s.appliedSource == AppliedSource::Own    ? "applied (not measured)"
-                                                        : "not measured, asked",
-             s.multiplier, s.baseMeasured ? std::format("{:.1f}", s.baseFps) : std::string("not measured"),
+             : s.appliedSource == AppliedSource::Own    ? "applied by ILION, not measured"
+                                                        : "not measured",
+             TimesX(s), s.baseMeasured ? std::format("{:.1f}", s.baseFps) : std::string("not measured"),
              s.generatedFps > 0.0f ? std::format("{:.1f}", s.generatedFps) : std::string("not counted"),
              s.finalMeasured ? std::format("{:.1f}", s.finalFps) : std::string("not measured"), shownFps);
 }
@@ -453,6 +467,8 @@ void NoteWrappedPresent()
     static int unsettled = 0; // windows in a row that matched no whole multiplier
     static int onlyReal = 0;  // windows in a row with one present per real frame
     static uint64_t lastGenerated = 0;
+    static uint64_t windowPresents = 0, windowFrames = 0; // the window before, for the figure shown
+    static int windowAsked = 0;
     const uint64_t generated = externalGenerated.load();
     const bool custom = State::Instance().activeFgNvngx == FGNvngxReplacement::Custom || ExternalOnVulkan();
 
@@ -468,6 +484,8 @@ void NoteWrappedPresent()
         unsettled = 0;
         onlyReal = 0;
         lastGenerated = generated;
+        windowPresents = windowFrames = 0;
+        measuredRatioX100.store(0);
         if (!ExternalGenerating())
         {
             measuredGeneratedFps.store(0.0f);
@@ -486,6 +504,23 @@ void NoteWrappedPresent()
     measuredPresentFps.store((float) ((presents - lastPresents) * 1000.0 / (now - lastMs)));
     measuredRealFps.store((float) (frames * 1000.0 / (now - lastMs)));
     measuredGeneratedFps.store((float) ((generated - lastGenerated) * 1000.0 / (now - lastMs)));
+
+    // The figure shown: presents per real frame of the last second, as counted. A window with a change of the count asked
+    // for mixes both: nothing is measured until the next one
+    if (const int asked = State::Instance().DlssgDetectedInterpolationCount();
+        asked != windowAsked && !BackendDynamic() && !IlionDrivesExternal())
+    {
+        windowAsked = asked;
+        windowPresents = windowFrames = 0;
+        measuredRatioX100.store(0);
+    }
+    else
+    {
+        const uint64_t total = presents - lastPresents + windowPresents, real = frames + windowFrames;
+        measuredRatioX100.store(real >= 10 ? (int) ((total * 100 + real / 2) / real) : 0);
+        windowPresents = presents - lastPresents;
+        windowFrames = frames;
+    }
 
     if (frames >= 10)
     {
@@ -919,12 +954,12 @@ Status Get()
             s.finalFps = ownFinalFps.load();
             s.finalMeasured = s.finalFps > 0.0f;
 
-            // The multiplier counted, when it is a whole one (Dynamic MFG changes it inside the window)
+            // The multiplier counted, whole or not (Dynamic MFG changes it inside the window)
             const int perFrame = ownPerFrameX100.load();
-            const int whole = (perFrame + 50) / 100;
-            if (whole >= 1 && std::abs(perFrame - whole * 100) <= 30)
+            if (perFrame >= 100)
             {
-                s.multiplier = whole;
+                s.multiplier = (perFrame + 50) / 100;
+                s.ratioX100 = perFrame;
                 s.appliedSource = AppliedSource::Measured;
                 s.gen = Gen::Confirmed;
             }
@@ -956,7 +991,26 @@ Status Get()
             s.requested = requested;
             s.multiplier = applied;
             s.appliedSource = source;
-            s.gen = source == AppliedSource::Measured ? Gen::Confirmed : Gen::Detected;
+            // What the screens show is counted, not the whole count the cap keeps: it said the one asked for each time the
+            // count wasn't a whole one, and the figure jumped between both. Under 1.5 the presents aren't the output,
+            // unless they are known to be only the real frames; over the maximum there are other presents among them
+            const int ratio = measuredRatioX100.load();
+            if (ratio >= 150 && ratio <= (state.dlssgMfgMax.value_or(5) + 1) * 100 + 30)
+            {
+                s.multiplier = (ratio + 50) / 100;
+                s.ratioX100 = ratio;
+                s.appliedSource = AppliedSource::Measured;
+            }
+            else if (source == AppliedSource::Measured && applied == 1)
+            {
+                s.ratioX100 = 100;
+            }
+            else
+            {
+                s.multiplier = requested;
+                s.appliedSource = AppliedSource::Requested;
+            }
+            s.gen = s.appliedSource == AppliedSource::Measured ? Gen::Confirmed : Gen::Detected;
             s.reported = ExternalReported();
 
             // ILION v1.4.0: XeMFG XMX whose last XeFG context failed (its log) generates nothing (realdody's
@@ -965,7 +1019,7 @@ Status Get()
             if (state.activeFgNvngx == FGNvngxReplacement::XeMfgXmx && Nvngx_XeMfgXmx::ReadBackend().ContextFailed())
             {
                 s.gen = Gen::Off;
-                s.multiplier = 0;
+                s.multiplier = s.ratioX100 = 0;
                 s.appliedSource = AppliedSource::None;
                 s.backendError = true;
             }
@@ -978,7 +1032,7 @@ Status Get()
                     failed != 0 && GetTickCount64() - failed < kExternalWindowMs)
                 {
                     s.gen = Gen::Off;
-                    s.multiplier = 0;
+                    s.multiplier = s.ratioX100 = 0;
                     s.appliedSource = AppliedSource::None;
                     s.backendError = true;
                 }

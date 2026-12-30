@@ -17,7 +17,8 @@ bool MenuDxBase::RenderMenu()
 
     if (MenuCommon::RenderMenu())
     {
-        ImGui::Render();
+        if (!MenuCommon::DrawnReused())
+            ImGui::Render();
         return true;
     }
 

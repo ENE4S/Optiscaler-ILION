@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +53,13 @@ class IlionBenchmark
         std::string dllFileVersion;
         std::string dllSha256;
         std::string frameGeneration;
+        // What ran: technology (FSR, FFX third party, DLSS, DLSS (d4r), XeSS...), what it reports about itself
+        // (FFX provider name or library version) and the model when it's known (DLSS preset imposed by d4r)
+        std::string technology;
+        std::string provider;
+        std::string model;
+        // Quality mode from the upscale ratio (DLAA / native AA, Quality, Balanced, Performance...)
+        std::string quality;
 
         // Upscale dispatches can be seen (FSR through the ffx api on DX12), needed to count frames without them
         bool upscaleObservable = false;
@@ -106,7 +114,7 @@ class IlionBenchmark
 
         // Frame generation was active for at least one frame, presented frames then include generated ones
         bool fgSeen = false;
-        int fgMultiplier = 1;
+        double fgMultiplier = 0.0; // counted, the mean of the test with one decimal; 0 not measured
 
         HwStat hardware[HwTelemetry::MetricCount];
         uint32_t hardwarePollMs = 500;
@@ -153,7 +161,8 @@ class IlionBenchmark
         _recordedMs = 0.0;
         _framesWithoutUpscale = 0;
         _fgSeen = false;
-        _fgMultiplier = 1;
+        _fgMultiplierSum = 0.0;
+        _fgMultiplierCount = 0;
         _lastHwTick = 0;
         _abortReason = "";
 
@@ -196,7 +205,7 @@ class IlionBenchmark
 
     // Once per presented frame, from the thread that draws the menu
     static void OnFrame(double frameTimeMs, double nowMs, HMODULE activeModule, bool upscaleDispatched, bool fgActive,
-                        int fgMultiplier, const HwTelemetry::Snapshot& hardware)
+                        double fgMultiplier, const HwTelemetry::Snapshot& hardware)
     {
         const auto state = GetState();
 
@@ -236,7 +245,11 @@ class IlionBenchmark
         if (fgActive)
         {
             _fgSeen = true;
-            _fgMultiplier = (std::max)(_fgMultiplier, fgMultiplier);
+            if (fgMultiplier > 0.0)
+            {
+                _fgMultiplierSum += fgMultiplier;
+                _fgMultiplierCount++;
+            }
         }
 
         // One hardware sample per poll of the telemetry thread, not per frame
@@ -391,6 +404,10 @@ class IlionBenchmark
             const auto csvPath = folder / "benchmarks.csv";
             const bool newFile = !std::filesystem::exists(csvPath, ec);
 
+            if (!newFile)
+                UpgradeCsvHeader(csvPath);
+
+
             std::ofstream csv(csvPath, std::ios::binary | std::ios::app);
 
             if (newFile)
@@ -410,7 +427,42 @@ class IlionBenchmark
                "low_01_fps,mean_ms,median_ms,p95_ms,p99_ms,min_ms,max_ms,stdev_ms,variation_percent,stutter_count,"
                "stutter_per_minute,stutter_total_ms,stutter_longest_ms,frames_without_upscale,gpu_usage_avg,"
                "gpu_usage_max,gpu_temp_avg,gpu_temp_max,gpu_hotspot_max,vram_used_avg_mb,vram_used_max_mb,"
-               "cpu_usage_avg,cpu_usage_max,cpu_temp_avg,cpu_temp_max";
+               "cpu_usage_avg,cpu_usage_max,cpu_temp_avg,cpu_temp_max,technology,provider,model,quality";
+    }
+
+    // Columns are only ever added at the end. A file written by an earlier ILION gets the current header once,
+    // its rows simply have the new columns empty.
+    static void UpgradeCsvHeader(const std::filesystem::path& csvPath)
+    {
+        std::ifstream in(csvPath, std::ios::binary);
+        std::string header;
+        if (!in || !std::getline(in, header))
+            return;
+
+        if (!header.empty() && header.back() == '\r')
+            header.pop_back();
+
+        const auto current = CsvHeader();
+        if (header == current || current.rfind(header + ",", 0) != 0)
+            return;
+
+        std::stringstream rest;
+        rest << in.rdbuf();
+        in.close();
+
+        std::error_code ec;
+        auto tempPath = csvPath;
+        tempPath += ".tmp";
+        {
+            std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
+            if (!out)
+                return;
+            out << current << '\n' << rest.str();
+        }
+
+        std::filesystem::rename(tempPath, csvPath, ec);
+        if (ec)
+            std::filesystem::remove(tempPath, ec);
     }
 
   private:
@@ -422,7 +474,8 @@ class IlionBenchmark
     inline static double _recordedMs = 0.0;
     inline static uint64_t _framesWithoutUpscale = 0;
     inline static bool _fgSeen = false;
-    inline static int _fgMultiplier = 1;
+    inline static double _fgMultiplierSum = 0.0;
+    inline static uint64_t _fgMultiplierCount = 0;
     inline static uint64_t _lastHwTick = 0;
     inline static const char* _abortReason = "";
     inline static HwStat _hardware[HwTelemetry::MetricCount];
@@ -438,7 +491,7 @@ class IlionBenchmark
         result.stoppedEarly = stoppedEarly;
         result.framesWithoutUpscale = _framesWithoutUpscale;
         result.fgSeen = _fgSeen;
-        result.fgMultiplier = _fgMultiplier;
+        result.fgMultiplier = _fgMultiplierCount > 0 ? std::round(_fgMultiplierSum / _fgMultiplierCount * 10.0) / 10.0 : 0.0;
         result.conditions = _conditions;
 
         for (int i = 0; i < HwTelemetry::MetricCount; i++)
@@ -531,6 +584,10 @@ class IlionBenchmark
         text("dll_file_version", r.conditions.dllFileVersion);
         text("dll_sha256", r.conditions.dllSha256);
         text("frame_generation", r.conditions.frameGeneration);
+        text("technology", r.conditions.technology);
+        text("provider", r.conditions.provider);
+        text("model", r.conditions.model);
+        text("quality", r.conditions.quality);
         out << "    \"fg_seen_during_test\": " << (r.fgSeen ? "true" : "false") << ",\n";
         number("fg_multiplier", r.fgMultiplier, false);
         out << "  },\n";
@@ -565,7 +622,8 @@ class IlionBenchmark
 
         static constexpr const char* hardwareKeys[HwTelemetry::MetricCount] = {
             "gpu_usage_percent", "gpu_temperature_c", "gpu_hotspot_c", "vram_used_mb",
-            "vram_total_mb",     "cpu_usage_percent", "cpu_temperature_c"
+            "vram_total_mb",     "cpu_usage_percent", "cpu_temperature_c", "gpu_power_w",
+            "cpu_power_w",       "ram_used_mb"
         };
 
         out << "  \"hardware\": {\n";
@@ -650,7 +708,7 @@ class IlionBenchmark
         add(CsvText(r.conditions.dllPath));
         add(CsvText(r.conditions.frameGeneration));
         add(r.fgSeen ? "1" : "0");
-        add(std::to_string(r.fgMultiplier));
+        add(Number(r.fgMultiplier));
         add(std::to_string(r.requestedSeconds));
         add(r.stoppedEarly ? "1" : "0");
         add(std::to_string(r.frames));
@@ -683,6 +741,10 @@ class IlionBenchmark
         hw(HwTelemetry::CpuUsage, false);
         hw(HwTelemetry::CpuTemp, true);
         hw(HwTelemetry::CpuTemp, false);
+        add(CsvText(r.conditions.technology));
+        add(CsvText(r.conditions.provider));
+        add(CsvText(r.conditions.model));
+        add(CsvText(r.conditions.quality));
 
         return line;
     }

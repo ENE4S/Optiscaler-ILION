@@ -8,27 +8,34 @@
 #include <menu/menu_overlay_dx.h>
 #include <resource_tracking/ResTrack_dx12.h>
 
-#include <hooks/Reflex_Hooks.h>
+#include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
 #include <hooks/DxgiFactory_Hooks.h>
 
+#include <misc/DeferredRelease.h>
 #include <magic_enum.hpp>
 
-#include <DirectXMath.h>
+HWND DLSSG_Dx12::Hwnd() { return _hwnd; }
 
-using namespace DirectX;
-
-feature_version DLSSG_Dx12::Version()
+// Streamline gets the device the swapchain is created on, the one the game renders with
+static bool InitStreamlineDevice(ID3D12CommandQueue* cmdQueue)
 {
-    if (StreamlineProxy::LoadStreamline())
+    if (StreamlineProxy::IsD3D12Inited())
+        return true;
+
+    ID3D12Device* device = nullptr;
+
+    if (cmdQueue == nullptr || cmdQueue->GetDevice(IID_PPV_ARGS(&device)) != S_OK || device == nullptr)
     {
-        auto ver = StreamlineProxy::Version();
-        return ver;
+        LOG_ERROR("Can't get the device of the swapchain's command queue");
+        return false;
     }
 
-    return { 0, 0, 0 };
-}
+    // Streamline holds its own reference
+    auto result = StreamlineProxy::InitWithD3D12(device);
+    device->Release();
 
-HWND DLSSG_Dx12::Hwnd() { return _hwnd; }
+    return result;
+}
 
 bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueue* cmdQueue,
                                          DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapChain)
@@ -39,14 +46,8 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
         return false;
     }
 
-    if (!StreamlineProxy::IsD3D12Inited())
-    {
-        if (State::Instance().currentD3D12Device != nullptr &&
-            !StreamlineProxy::InitWithD3D12(State::Instance().currentD3D12Device))
-        {
-            return false;
-        }
-    }
+    if (!InitStreamlineDevice(cmdQueue))
+        return false;
 
     _width = desc->BufferDesc.Width;
     _height = desc->BufferDesc.Height;
@@ -66,6 +67,9 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
 
     desc->Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 
+    if (State::Instance().gameQuirks & GameQuirk::DLSSGFrameLatencyWaitable)
+        desc->Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
     auto result = S_FALSE;
 
     {
@@ -73,22 +77,13 @@ bool DLSSG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQue
         result = factory->CreateSwapChain(cmdQueue, desc, swapChain);
     }
 
-    if (result != S_OK)
+    if (FAILED(result))
     {
         LOG_ERROR("CreateSwapChain error: {:X}", (UINT) result);
         return false;
     }
 
-    sl::DLSSGState dlssgState {};
-    sl::DLSSGOptions dlssgOptions {};
-    if (StreamlineProxy::DLSSGGetState()(viewport, dlssgState, &dlssgOptions) == sl::Result::eOk)
-    {
-        State::Instance().dlssgMfgMax = dlssgState.numFramesToGenerateMax;
-        _maxInterpolationCount = dlssgState.numFramesToGenerateMax;
-        LOG_INFO("Max supported interpolations: {}", dlssgState.numFramesToGenerateMax);
-
-        _supportsDMFG = dlssgState.bIsDynamicMFGSupported == sl::Boolean::eTrue;
-    }
+    QueryState();
 
     _gameCommandQueue = cmdQueue;
     _swapChain = *swapChain;
@@ -107,14 +102,8 @@ bool DLSSG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
         return false;
     }
 
-    if (!StreamlineProxy::IsD3D12Inited())
-    {
-        if (State::Instance().currentD3D12Device != nullptr &&
-            !StreamlineProxy::InitWithD3D12(State::Instance().currentD3D12Device))
-        {
-            return false;
-        }
-    }
+    if (!InitStreamlineDevice(cmdQueue))
+        return false;
 
     _width = desc->Width;
     _height = desc->Height;
@@ -140,28 +129,23 @@ bool DLSSG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQu
         StreamlineProxy::SetFeatureLoaded()(sl::kFeatureDLSS_G, true);
 
         desc->Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+
+        if (State::Instance().gameQuirks & GameQuirk::DLSSGFrameLatencyWaitable)
+            desc->Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
         auto result = factory2->CreateSwapChainForHwnd(cmdQueue, hwnd, desc, pFullscreenDesc, nullptr, swapChain);
 
         factory2->Release();
         factory2 = nullptr;
 
-        if (result != S_OK)
+        if (FAILED(result))
         {
             LOG_ERROR("CreateSwapChain error: {:X}", (UINT) result);
             return false;
         }
     }
 
-    sl::DLSSGState dlssgState {};
-    sl::DLSSGOptions dlssgOptions {};
-    if (StreamlineProxy::DLSSGGetState()(viewport, dlssgState, &dlssgOptions) == sl::Result::eOk)
-    {
-        State::Instance().dlssgMfgMax = dlssgState.numFramesToGenerateMax;
-        _maxInterpolationCount = dlssgState.numFramesToGenerateMax;
-        LOG_INFO("Max supported interpolations: {}", dlssgState.numFramesToGenerateMax);
-
-        _supportsDMFG = dlssgState.bIsDynamicMFGSupported == sl::Boolean::eTrue;
-    }
+    QueryState();
 
     _gameCommandQueue = cmdQueue;
     _swapChain = *swapChain;
@@ -189,41 +173,9 @@ void DLSSG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
     }
 }
 
-void DLSSG_Dx12::Activate()
-{
-    LOG_DEBUG("");
-
-    if (!_isActive)
-    {
-
-        UpdateTarget();
-        _isActive = true;
-    }
-}
-
-void DLSSG_Dx12::Deactivate()
-{
-    LOG_DEBUG("");
-
-    if (_isActive)
-    {
-        sl::DLSSGOptions options {};
-        options.mode = sl::DLSSGMode::eOff;
-        options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
-        StreamlineProxy::DLSSGSetOptions()(viewport, options); // Potential crash point on exit
-
-        sl::ReflexOptions reflexConst = {};
-        reflexConst.mode = sl::ReflexMode::eOff;
-        reflexConst.useMarkersToOptimize = false;
-        StreamlineProxy::ReflexSetOptions()(reflexConst);
-
-        _isActive = false;
-    }
-}
-
 void DLSSG_Dx12::DestroyFGContext()
 {
-    Deactivate();
+    Disable();
     ReleaseObjects();
 }
 
@@ -262,54 +214,7 @@ bool DLSSG_Dx12::Dispatch()
         return false;
     }
 
-    auto& state = State::Instance();
-
-    if (Config::Instance()->FGDLSSGInterpolationCount.value_or_default() > _maxInterpolationCount)
-    {
-        Config::Instance()->FGDLSSGInterpolationCount = _maxInterpolationCount;
-        LOG_WARN("Requested interpolation count is higher than max supported, setting to max: {}",
-                 _maxInterpolationCount);
-    }
-
-    const int targetCount = std::clamp(
-        Config::Instance()->FGInterpolationCount(Config::Instance()->FGDLSSGInterpolationCount.value_or_default()), 1,
-        std::max(_maxInterpolationCount, 1));
-
-    if (_framesToInterpolate != targetCount)
-    {
-        LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, targetCount);
-
-        _framesToInterpolate = targetCount;
-    }
-
-    sl::DLSSGOptions options {};
-    options.mode = sl::DLSSGMode::eOn;
-    options.numFramesToGenerate = _framesToInterpolate;
-    options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
-
-    if (Config::Instance()->FGDLSSGForceDMFG.value_or_default())
-    {
-        options.mode = sl::DLSSGMode::eDynamic;
-        options.dynamicTargetFrameRate = Config::Instance()->FGDLSSGFramerateTargetDMFG.value_or_default();
-    }
-
-    auto dlssgSetOptionsResult = StreamlineProxy::DLSSGSetOptions()(viewport, options);
-
-    if (dlssgSetOptionsResult != sl::Result::eOk)
-    {
-        LOG_ERROR("Couldn't set DLSSG options, error: {}", magic_enum::enum_name(dlssgSetOptionsResult));
-    }
-
-    sl::ReflexOptions reflexConst = {};
-    reflexConst.mode = sl::ReflexMode::eLowLatency;
-    reflexConst.useMarkersToOptimize = ReflexHooks::gameIsSendingMarkers();
-
-    auto reflexSetOptionsResult = StreamlineProxy::ReflexSetOptions()(reflexConst);
-
-    if (reflexSetOptionsResult != sl::Result::eOk)
-    {
-        LOG_ERROR("Couldn't set Reflex options, error: {}", magic_enum::enum_name(reflexSetOptionsResult));
-    }
+    SetOptions(true);
 
     if (!_haveHudless.has_value())
     {
@@ -338,152 +243,16 @@ bool DLSSG_Dx12::Dispatch()
         }
     }
 
-    sl::Constants constData = {};
+    auto mv = GetResource(FG_ResourceType::Velocity, fIndex);
 
-    if (IsInfiniteDepth() && _cameraFar[fIndex] > _cameraNear[fIndex])
-        _cameraFar[fIndex] = std::numeric_limits<float>::infinity();
-    else if (IsInfiniteDepth() && _cameraNear[fIndex] > _cameraFar[fIndex])
-        _cameraNear[fIndex] = std::numeric_limits<float>::infinity();
-
-    if (_cameraPosition[fIndex][0] != 0.0f || _cameraPosition[fIndex][1] != 0.0f || _cameraPosition[fIndex][2] != 0.0f)
+    if (!mv)
     {
-        constData.cameraPos.x = _cameraPosition[fIndex][0];
-        constData.cameraPos.y = _cameraPosition[fIndex][1];
-        constData.cameraPos.z = _cameraPosition[fIndex][2];
-
-        constData.cameraUp.x = _cameraUp[fIndex][0];
-        constData.cameraUp.y = _cameraUp[fIndex][1];
-        constData.cameraUp.z = _cameraUp[fIndex][2];
-
-        constData.cameraFwd.x = _cameraForward[fIndex][0];
-        constData.cameraFwd.y = _cameraForward[fIndex][1];
-        constData.cameraFwd.z = _cameraForward[fIndex][2];
-
-        constData.cameraRight.x = _cameraRight[fIndex][0];
-        constData.cameraRight.y = _cameraRight[fIndex][1];
-        constData.cameraRight.z = _cameraRight[fIndex][2];
-    }
-    else
-    {
-        constData.cameraPos = { 0.0f, 0.0f, 0.0f };
-        constData.cameraUp = { 0.0f, 0.0f, 1.0f };
-        constData.cameraRight = { 0.0f, 1.0f, 0.0f };
-        constData.cameraFwd = { 1.0f, 0.0f, 0.0f };
-        constData.cameraPinholeOffset = { 0.0f, 0.0f };
-
-        auto prev = XMMatrixIdentity();
-
-        XMFLOAT4X4 temp;
-        XMStoreFloat4x4(&temp, prev);
-        memcpy(&constData.clipToLensClip, &temp, sizeof(sl::float4x4));
-        memcpy(&constData.clipToPrevClip, &temp, sizeof(sl::float4x4));
-        memcpy(&constData.prevClipToClip, &temp, sizeof(sl::float4x4));
-    }
-
-    {
-        XMMATRIX cameraViewToClip {};
-        XMMATRIX clipToCameraView {};
-
-        float vFov = _cameraVFov[fIndex];
-
-        // XMMatrixPerspectiveFovRH will fail if input values are incorrect
-        if (_cameraNear[fIndex] > 0.f && _cameraFar[fIndex] > 0.f && std::isfinite(_cameraNear[fIndex]) &&
-            std::isfinite(_cameraFar[fIndex]) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
-            !XMScalarNearEqual(_cameraAspectRatio[fIndex], 0.0f, 0.00001f))
-        {
-            if (XMScalarNearEqual(_cameraNear[fIndex], _cameraFar[fIndex], 0.00001f))
-                _cameraFar[fIndex]++;
-
-            cameraViewToClip =
-                XMMatrixPerspectiveFovRH(vFov, _cameraAspectRatio[fIndex], _cameraNear[fIndex], _cameraFar[fIndex]);
-            clipToCameraView = XMMatrixInverse(nullptr, cameraViewToClip);
-        }
-        else
-        {
-            LOG_WARN("Can't calculate projectionMatrix");
-        }
-
-        // Convert to sl::float4x4 for Streamline
-        XMFLOAT4X4 temp;
-        XMStoreFloat4x4(&temp, cameraViewToClip);
-        memcpy(&constData.cameraViewToClip, &temp, sizeof(sl::float4x4));
-        XMStoreFloat4x4(&temp, clipToCameraView);
-        memcpy(&constData.clipToCameraView, &temp, sizeof(sl::float4x4));
-    }
-
-    constData.cameraAspectRatio = _cameraAspectRatio[fIndex];
-    constData.cameraFOV = _cameraVFov[fIndex];
-    constData.cameraNear = _cameraNear[fIndex];
-    constData.cameraFar = _cameraFar[fIndex];
-
-    constData.jitterOffset.x = _jitterX[fIndex];
-    constData.jitterOffset.y = _jitterY[fIndex];
-
-    {
-        auto mv = GetResource(FG_ResourceType::Velocity, fIndex);
-
-        if (!mv)
-        {
-            LOG_ERROR("Motion vectors missing for: {}", fIndex);
-
-            return false;
-        }
-
-        constData.mvecScale.x = _mvScaleX[fIndex] / (float) mv->width;
-        constData.mvecScale.y = _mvScaleY[fIndex] / (float) mv->height;
-    }
-
-    // LOG_DEBUG("MvRes: {}x{}, Games MvScale : {}x{}, SL MvScale: {}x{}", mv->width, mv->height, _mvScaleX[fIndex],
-    //           _mvScaleY[fIndex], constData.mvecScale.x, constData.mvecScale.y);
-
-    // if (State::Instance().currentFeature != nullptr)
-    //{
-    //     auto fResX = State::Instance().currentFeature->RenderWidth();
-    //     auto fResY = State::Instance().currentFeature->RenderHeight();
-
-    //    LOG_DEBUG("Feature LowResMV: {} RenderRes : {}x{}, CMvScale: {}x{}",
-    //              State::Instance().currentFeature->LowResMV(), fResX, fResY, 1.0f / (float) fResX,
-    //              1.0f / (float) fResY);
-    //}
-
-    if (!Config::Instance()->FGSkipReset.value_or_default())
-        constData.reset = _reset[fIndex] != 0 ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-    else
-        constData.reset = sl::Boolean::eFalse;
-
-    constData.depthInverted = IsInvertedDepth() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-    constData.cameraMotionIncluded = sl::Boolean::eTrue;
-    constData.motionVectors3D = sl::Boolean::eFalse;
-    // constData.motionVectorsInvalidValue = 0.0f;
-    constData.orthographicProjection = sl::Boolean::eFalse;
-    constData.motionVectorsDilated = IsLowResMV() ? sl::Boolean::eFalse : sl::Boolean::eTrue;
-    constData.motionVectorsJittered = IsJitteredMVs() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-
-    auto frameId = static_cast<uint32_t>(willDispatchFrame);
-
-    auto tokenResult = StreamlineProxy::GetNewFrameToken()(frameToken, &frameId);
-    if (tokenResult != sl::Result::eOk)
-    {
-        LOG_ERROR("GetNewFrameToken error: {} ({})", magic_enum::enum_name(tokenResult), (UINT) tokenResult);
-
-        state.fgChanged = true;
-        UpdateTarget();
-        Deactivate();
-
+        LOG_ERROR("Motion vectors missing for: {}", fIndex);
         return false;
     }
 
-    auto result = StreamlineProxy::SetConstants()(constData, *frameToken, viewport);
-    if (result != sl::Result::eOk)
-    {
-        LOG_ERROR("SetConstants error: {} ({})", magic_enum::enum_name(result), (UINT) result);
-
-        state.fgChanged = true;
-        UpdateTarget();
-        Deactivate();
-
+    if (!SetConstants(fIndex, static_cast<uint32_t>(willDispatchFrame), (uint32_t) mv->width, mv->height))
         return false;
-    }
 
     LOG_DEBUG("Result: Ok");
 
@@ -496,8 +265,6 @@ void* DLSSG_Dx12::SwapchainContext() { return (void*) 0x23372337; }
 
 DLSSG_Dx12::~DLSSG_Dx12() { Shutdown(); }
 
-bool DLSSG_Dx12::SetInterpolatedFrameCount(UINT interpolatedFrameCount) { return true; }
-
 void DLSSG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
 {
     LOG_FUNC();
@@ -507,7 +274,8 @@ void DLSSG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
     auto& state = State::Instance();
 
     // If needed hooks are missing or XeFG proxy is not inited or FG swapchain is not created
-    if (!StreamlineProxy::LoadStreamline() || state.currentFGSwapchain == nullptr)
+    // currentFGSwapchain can also be a plain fallback swapchain, so check that DLSSG created its own
+    if (!StreamlineProxy::LoadStreamline() || state.currentFGSwapchain == nullptr || _swapChain == nullptr)
         return;
 
     if (state.isShuttingDown)
@@ -540,7 +308,8 @@ void DLSSG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
     else
     {
         LOG_DEBUG("!FGEnabled");
-        Deactivate();
+        Disable();
+        ReleaseResourceCopies();
 
         state.clearCapturedHudlesses = true;
         Hudfix_Dx12::ResetCounters();
@@ -571,11 +340,11 @@ void DLSSG_Dx12::ReleaseObjects()
 {
     for (size_t i = 0; i < BUFFER_COUNT; i++)
     {
-        SAFE_RELEASE(_uiCommandAllocator[i]);
-        SAFE_RELEASE(_uiCommandList[i]);
-        SAFE_RELEASE(_scCommandAllocator[i]);
-        SAFE_RELEASE(_scCommandList[i]);
-        SAFE_RELEASE(dlssgFence[i]);
+        DeferredRelease::Release(_uiCommandAllocator[i]);
+        DeferredRelease::Release(_uiCommandList[i]);
+        DeferredRelease::Release(_scCommandAllocator[i]);
+        DeferredRelease::Release(_scCommandList[i]);
+        DeferredRelease::Release(dlssgFence[i]);
 
         // Reset command list state
         _scCommandListResetted[i] = false;
@@ -585,14 +354,21 @@ void DLSSG_Dx12::ReleaseObjects()
         _uiAllocatorFenceValues[i] = 0;
     }
 
+    ReleaseFences();
+
     _renderUI.reset();
     _hudlessCompare.reset();
     _mvFlip.reset();
     _depthFlip.reset();
+    _hudlessFlip.reset();
+
+    ReleaseResourceCopies();
 }
 
 void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
 {
+    // The game's queue is the real one, it can't execute command lists of ReShade's device
+    InDevice = Util::WithoutReShade(InDevice);
     _device = InDevice;
 
     if (_uiCommandAllocator[0] != nullptr)
@@ -603,8 +379,6 @@ void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
     do
     {
         HRESULT result;
-        ID3D12CommandAllocator* allocator = nullptr;
-        ID3D12GraphicsCommandList* cmdList = nullptr;
         ID3D12CommandQueue* cmdQueue = nullptr;
 
         // FG
@@ -626,8 +400,7 @@ void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
             }
 
             _uiCommandAllocator[i]->SetName(std::format(L"_uiCommandAllocator[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _uiCommandAllocator[i], (IUnknown**) &allocator))
-                _uiCommandAllocator[i] = allocator;
+            ReplaceWithRealObject(__FUNCTION__, _uiCommandAllocator[i]);
 
             result = InDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _uiCommandAllocator[i], NULL,
                                                  IID_PPV_ARGS(&_uiCommandList[i]));
@@ -637,8 +410,7 @@ void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
                 break;
             }
             _uiCommandList[i]->SetName(std::format(L"_uiCommandList[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _uiCommandList[i], (IUnknown**) &cmdList))
-                _uiCommandList[i] = cmdList;
+            ReplaceWithRealObject(__FUNCTION__, _uiCommandList[i]);
 
             result = _uiCommandList[i]->Close();
             if (result != S_OK)
@@ -676,8 +448,7 @@ void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
             }
 
             _scCommandAllocator[i]->SetName(std::format(L"_scCommandAllocator[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _scCommandAllocator[i], (IUnknown**) &allocator))
-                _scCommandAllocator[i] = allocator;
+            ReplaceWithRealObject(__FUNCTION__, _scCommandAllocator[i]);
 
             result = InDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _scCommandAllocator[i], NULL,
                                                  IID_PPV_ARGS(&_scCommandList[i]));
@@ -687,8 +458,7 @@ void DLSSG_Dx12::CreateObjects(ID3D12Device* InDevice)
                 break;
             }
             _scCommandList[i]->SetName(std::format(L"_scCommandList[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _scCommandList[i], (IUnknown**) &cmdList))
-                _scCommandList[i] = cmdList;
+            ReplaceWithRealObject(__FUNCTION__, _scCommandList[i]);
 
             result = _scCommandList[i]->Close();
             if (result != S_OK)
@@ -809,18 +579,7 @@ bool DLSSG_Dx12::Present()
             _uiCommandListResetted[fIndex] = false;
         }
 
-        if (_scCommandListResetted[fIndex])
-        {
-            LOG_DEBUG("Executing _scCommandList[{}]: {:X}", fIndex, (size_t) _scCommandList[fIndex]);
-            auto closeResult = _scCommandList[fIndex]->Close();
-
-            if (closeResult == S_OK)
-                _gameCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList**) &_scCommandList[fIndex]);
-            else
-                LOG_ERROR("_scCommandList[{}]->Close() error: {:X}", fIndex, (UINT) closeResult);
-
-            _scCommandListResetted[fIndex] = false;
-        }
+        SubmitSCCommandList(fIndex);
     }
 
     if ((_fgFramePresentId - _lastFGFramePresentId) > 3 && IsActive() && !_waitingNewFrameData)
@@ -918,6 +677,9 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
         return false;
     }
 
+    // Streamline and our shaders are on the real device
+    inputResource->cmdList = Util::WithoutReShade(inputResource->cmdList);
+
     auto fResource = &_frameResources[fIndex][type];
     fResource->type = type;
     fResource->state = inputResource->state;
@@ -928,14 +690,18 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
     fResource->width = inputResource->width;
     fResource->height = inputResource->height;
     fResource->cmdList = inputResource->cmdList;
+    fResource->flip = inputResource->flip;
 
-    auto willFlip = State::Instance().activeFgInput == FGInput::Upscaler &&
-                    Config::Instance()->FGResourceFlip.value_or_default() &&
-                    (type == FG_ResourceType::Velocity || type == FG_ResourceType::Depth);
+    // A new resource for the slot, its old copy is stale. A re-tag passes the slot itself
+    if (inputResource != fResource)
+        fResource->copy = nullptr;
+
+    // A re-tag at dispatch passes the slot, it's flipped already
+    auto willFlip = inputResource != fResource && WillFlip(fResource);
 
     // Resource flipping
     if (willFlip && _device != nullptr)
-        FlipResource(fResource);
+        FlipResource(fResource, fIndex);
 
     // We usually don't copy any resources for DLSSG, the ones with this tag are the exception
     if (inputResource->cmdList != nullptr && fResource->validity == FG_ResourceValidity::ValidButMakeCopy)
@@ -971,9 +737,11 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
     if ((type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity) ||
         fResource->validity != FG_ResourceValidity::UntilPresent)
     {
-        fResource->validity = (fResource->validity != FG_ResourceValidity::ValidNow || willFlip)
-                                  ? FG_ResourceValidity::UntilPresent
-                                  : FG_ResourceValidity::ValidNow;
+        // Flip only made a copy when the shader ran
+        fResource->validity =
+            (fResource->validity != FG_ResourceValidity::ValidNow || (willFlip && fResource->copy != nullptr))
+                ? FG_ResourceValidity::UntilPresent
+                : FG_ResourceValidity::ValidNow;
 
         if (type == FG_ResourceType::HudlessColor)
         {
@@ -982,6 +750,7 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
 
             if (lastFormat[fIndex] != DXGI_FORMAT_UNKNOWN && lastFormat[fIndex] != desc.Format)
             {
+                std::fill_n(lastFormat, BUFFER_COUNT, desc.Format);
                 State::Instance().fgChanged = true;
                 return false;
             }
@@ -1038,32 +807,25 @@ bool DLSSG_Dx12::SetResource(Dx12Resource* inputResource)
         {
             auto frameId = static_cast<uint32_t>(_frameCount - indexDiff);
 
-            auto tokenResult = StreamlineProxy::GetNewFrameToken()(frameToken, &frameId);
+            auto tokenResult = StreamlineProxy::GetNewFrameToken()(_frameToken, &frameId);
             if (tokenResult != sl::Result::eOk)
             {
                 LOG_ERROR("GetNewFrameToken error: {} ({})", magic_enum::enum_name(tokenResult), (UINT) tokenResult);
                 return false;
             }
 
-            auto result = StreamlineProxy::SetTagForFrame()(*frameToken, viewport, &resourceTag, 1, fResource->cmdList);
+            FGOverlapStreamlineHost_Dx12::ReportTag(resourceTag);
+
+            auto result =
+                StreamlineProxy::SetTagForFrame()(*_frameToken, _viewport, &resourceTag, 1, fResource->cmdList);
             LOG_DEBUG("SetTagForFrame, frameId: {}, type: {} result: {} ({})", frameId, magic_enum::enum_name(type),
                       magic_enum::enum_name(result), (int32_t) result);
 
             if (result != sl::Result::eOk)
             {
-                State::Instance().fgChanged = true;
-                UpdateTarget();
-                Deactivate();
-
+                PauseAfterError();
                 return false;
             }
-        }
-
-        // Potentially we don't need to restore but do it just to be safe
-        if (inputResource->state == D3D12_RESOURCE_STATE_COPY_SOURCE)
-        {
-            ResourceBarrier(inputResource->cmdList, inputResource->resource, D3D12_RESOURCE_STATE_COPY_DEST,
-                            inputResource->state);
         }
 
         SetResourceReady(type, fIndex);
@@ -1098,19 +860,9 @@ bool DLSSG_Dx12::ReleaseSwapchain(HWND hwnd)
 
     MenuOverlayDx::CleanupRenderTarget(true, NULL);
 
-    // if (_fgContext != nullptr)
-    //     DestroyFGContext();
-
-    // if (!State::Instance().isShuttingDown)
-    //{
-    //     if (_swapChainContext != nullptr)
-    //         DestroySwapchainContext();
-
-    //    _swapChainContext = nullptr;
-    //    State::Instance().currentFGSwapchain = nullptr;
-    //}
-
     ReleaseObjects();
+
+    ForgetDevice();
 
     if (Config::Instance()->FGUseMutexForSwapchain.value_or_default())
     {

@@ -62,25 +62,22 @@ bool FSR2FeatureVk::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
             _targetHeight = DisplayHeight();
         }
 
-        // extended limits changes how resolution
-        if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+        // Handle supersampling/downscaling when render resolution exceeds display resolution
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
             _contextDesc.maxRenderSize.width = RenderWidth();
             _contextDesc.maxRenderSize.height = RenderHeight();
-
-            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
 
             // if output scaling active let it to handle downsampling
             if (Config::Instance()->OutputScalingEnabled.value_or_default() &&
                 (LowResMV() || RenderWidth() == DisplayWidth()))
             {
-
-                _contextDesc.displaySize.width = _contextDesc.maxRenderSize.width;
-                _contextDesc.displaySize.height = _contextDesc.maxRenderSize.height;
-
                 // update target res
-                _targetWidth = _contextDesc.maxRenderSize.width;
-                _targetHeight = _contextDesc.maxRenderSize.height;
+                _targetWidth = std::max(TargetWidth(), _contextDesc.maxRenderSize.width);
+                _targetHeight = std::max(TargetHeight(), _contextDesc.maxRenderSize.height);
+
+                _contextDesc.displaySize.width = _targetWidth;
+                _contextDesc.displaySize.height = _targetHeight;
             }
             else
             {
@@ -100,6 +97,9 @@ bool FSR2FeatureVk::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
 
         if (DepthInverted())
             _contextDesc.flags |= FFX_FSR2_ENABLE_DEPTH_INVERTED;
+
+        if (DepthInfinite())
+            _contextDesc.flags |= FFX_FSR2_ENABLE_DEPTH_INFINITE;
 
         if (AutoExposure())
             _contextDesc.flags |= FFX_FSR2_ENABLE_AUTO_EXPOSURE;
@@ -125,6 +125,11 @@ bool FSR2FeatureVk::InitFSR2(const NVSDK_NGX_Parameter* InParameters)
         if (ret != FFX_OK)
         {
             LOG_ERROR("ffxFsr2ContextCreate error: {0}", ResultToString(ret));
+
+            // The destructor frees it only for inited features
+            free(_contextDesc.callbacks.scratchBuffer);
+            _contextDesc.callbacks.scratchBuffer = nullptr;
+
             return false;
         }
     }
@@ -159,7 +164,7 @@ bool FSR2FeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
     InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffset.x);
     InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &params.jitterOffset.y);
 
-    unsigned int reset;
+    unsigned int reset = 0;
     InParameters->Get(NVSDK_NGX_Parameter_Reset, &reset);
     params.reset = (reset == 1);
 
@@ -169,8 +174,9 @@ bool FSR2FeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
 
     params.commandList = ffxGetCommandListVK(InCmdBuffer);
 
-    NVSDK_NGX_Resource_VK* paramColor;
+    NVSDK_NGX_Resource_VK* paramColor = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_Color, (void**) &paramColor);
+    paramColor = SubrectInput(InCmdBuffer, paramColor, SubrectSlot::Color);
 
     if (paramColor)
     {
@@ -187,8 +193,9 @@ bool FSR2FeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
         return false;
     }
 
-    NVSDK_NGX_Resource_VK* paramVelocity;
+    NVSDK_NGX_Resource_VK* paramVelocity = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, (void**) &paramVelocity);
+    paramVelocity = SubrectInput(InCmdBuffer, paramVelocity, SubrectSlot::MV);
 
     if (paramVelocity)
     {
@@ -206,7 +213,7 @@ bool FSR2FeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
         return false;
     }
 
-    NVSDK_NGX_Resource_VK* paramOutput;
+    NVSDK_NGX_Resource_VK* paramOutput = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_Output, (void**) &paramOutput);
 
     if (paramOutput)
@@ -224,8 +231,9 @@ bool FSR2FeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
         return false;
     }
 
-    NVSDK_NGX_Resource_VK* paramDepth;
+    NVSDK_NGX_Resource_VK* paramDepth = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_Depth, (void**) &paramDepth);
+    paramDepth = SubrectInput(InCmdBuffer, paramDepth, SubrectSlot::Depth);
 
     if (paramDepth)
     {
@@ -274,9 +282,15 @@ bool FSR2FeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
 
     NVSDK_NGX_Resource_VK* paramReactiveMask = nullptr;
     InParameters->Get("FSR.reactive", (void**) &paramReactiveMask);
+    // The DLSS subrect base is for the bias mask, not for the FSR mask
+    paramReactiveMask = MaskInput(paramReactiveMask);
 
     NVSDK_NGX_Resource_VK* paramReactiveMask2 = nullptr;
     InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask2);
+
+    // Used only without the FSR mask
+    if (paramReactiveMask == nullptr)
+        paramReactiveMask2 = SubrectInput(InCmdBuffer, MaskInput(paramReactiveMask2), SubrectSlot::Mask);
 
     if (!Config::Instance()->DisableReactiveMask.value_or(paramReactiveMask == nullptr &&
                                                           paramReactiveMask2 == nullptr))
@@ -356,32 +370,51 @@ bool FSR2FeatureVk::EvaluateInternal(VkCommandBuffer InCmdBuffer, NVSDK_NGX_Para
     params.enableSharpening = _sharpness > 0.0f;
     params.sharpness = _sharpness;
 
-    if (DepthInverted())
+    const bool useFsrInputs = cfg.FsrUseFsrInputValues.value_or_default();
+
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_NearPlane, &params.cameraNear) != NVSDK_NGX_Result_Success)
     {
-        params.cameraFar = cfg.FsrCameraNear.value_or_default();
-        params.cameraNear = cfg.FsrCameraFar.value_or_default();
-    }
-    else
-    {
-        params.cameraFar = cfg.FsrCameraFar.value_or_default();
-        params.cameraNear = cfg.FsrCameraNear.value_or_default();
+        if (DepthInverted())
+            params.cameraFar = cfg.FsrCameraNear.value_or_default();
+        else
+            params.cameraNear = cfg.FsrCameraNear.value_or_default();
     }
 
-    if (cfg.FsrVerticalFov.has_value())
-        params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
-    else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_FarPlane, &params.cameraFar) != NVSDK_NGX_Result_Success)
     {
-        const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
-        params.cameraFovAngleVertical =
-            GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        if (DepthInverted())
+            params.cameraNear = cfg.FsrCameraFar.value_or_default();
+        else
+            params.cameraFar = cfg.FsrCameraFar.value_or_default();
     }
-    else
-        params.cameraFovAngleVertical = GetRadiansFromDeg(60);
 
-    if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
-            NVSDK_NGX_Result_Success ||
-        params.frameTimeDelta < 1.0f)
-        params.frameTimeDelta = (float) GetDeltaTime();
+    if (!useFsrInputs ||
+        InParameters->Get(OptiKeys::FSR_CameraFovVertical, &params.cameraFovAngleVertical) != NVSDK_NGX_Result_Success)
+    {
+        if (cfg.FsrVerticalFov.has_value())
+            params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
+        else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+        {
+            const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
+            params.cameraFovAngleVertical =
+                GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        }
+        else
+            params.cameraFovAngleVertical = GetRadiansFromDeg(60);
+    }
+
+    if (!useFsrInputs ||
+        InParameters->Get(OptiKeys::FSR_FrameTimeDelta, &params.frameTimeDelta) != NVSDK_NGX_Result_Success)
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
+                NVSDK_NGX_Result_Success ||
+            params.frameTimeDelta < 1.0f)
+            params.frameTimeDelta = (float) GetDeltaTime();
+    }
+
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_ViewSpaceToMetersFactor, &params.viewSpaceToMetersFactor) !=
+                             NVSDK_NGX_Result_Success)
+        params.viewSpaceToMetersFactor = 0.0f;
 
     if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, &params.preExposure) != NVSDK_NGX_Result_Success)
         params.preExposure = 1.0f;

@@ -238,7 +238,8 @@ bool ResTrack_Dx11::IsHudFixActive(ID3D11DeviceContext* context)
     if (context != _immediateContext)
     {
         auto& state = State::Instance();
-        if (Config::Instance()->FGHUDFix.value_or_default() &&
+        if (!_deferredContextWarning.load(std::memory_order_relaxed) &&
+            Config::Instance()->FGHUDFix.value_or_default() &&
             state.swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 &&
             context->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED && !_deferredContextWarning.exchange(true))
         {
@@ -377,10 +378,7 @@ void ResTrack_Dx11::NoteOMRenderTargets(ID3D11DeviceContext* context, UINT numVi
                                         ID3D11RenderTargetView* const* views)
 {
     if (context == _immediateContext && !InternalCallActive())
-    {
-        std::lock_guard<std::mutex> lock(_stateMutex);
-        _omRtvCount = std::min<UINT>(numViews, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT);
-    }
+        _omRtvCount.store(std::min<UINT>(numViews, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT), std::memory_order_relaxed);
 
     if (!IsHudFixActive(context) || Config::Instance()->FGHudfixDisableOM.value_or_default() ||
         Config::Instance()->FGHudfixDisableRTV.value_or_default() ||
@@ -401,10 +399,7 @@ void ResTrack_Dx11::NoteOMRenderTargetsAndUAVs(ID3D11DeviceContext* context, UIN
                                                ID3D11UnorderedAccessView* const* uavs)
 {
     if (context == _immediateContext && !InternalCallActive() && numRTVs != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL)
-    {
-        std::lock_guard<std::mutex> lock(_stateMutex);
-        _omRtvCount = std::min<UINT>(numRTVs, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT);
-    }
+        _omRtvCount.store(std::min<UINT>(numRTVs, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT), std::memory_order_relaxed);
 
     if (!IsHudFixActive(context) || Config::Instance()->FGHudfixDisableOM.value_or_default() ||
         !Config::Instance()->FGImmediateCapture.value_or_default())
@@ -566,11 +561,7 @@ void ResTrack_Dx11::ProcessCandidates(ID3D11DeviceContext* context, UINT dispatc
         return;
 
     // try OM UAVs, then RTVs
-    UINT omRtvCount = 0;
-    {
-        std::lock_guard<std::mutex> lock(_stateMutex);
-        omRtvCount = _omRtvCount;
-    }
+    const UINT omRtvCount = _omRtvCount.load(std::memory_order_relaxed);
 
     if (!config.FGHudfixDisableUAV.value_or_default() && omRtvCount < _uavSlotCount)
     {
@@ -769,110 +760,6 @@ void ResTrack_Dx11::OnDeviceReleased(ID3D11Device* device)
     ClearPossibleHudless();
     Hudfix_Dx11::ReleaseResources();
     Hudfix_Dx11::ResetCounters();
-
-    {
-        std::lock_guard<std::mutex> lock(_stateMutex);
-        _omRtvCount = 0;
-        _uavSlotCount = D3D11_PS_CS_UAV_REGISTER_COUNT;
-    }
-
-    _deferredContextWarning.store(false);
-    _immediateContext = nullptr;
-    _device = nullptr;
-}
-
-void ResTrack_Dx11::ReleaseHooks()
-{
-    std::lock_guard<std::mutex> hookLock(_hookMutex);
-
-    if (o_OMSetRenderTargets != nullptr)
-    {
-        DetourTransactionBegin();
-        DetourUpdateThread(GetCurrentThread());
-
-        if (o_PSSetShaderResources != nullptr)
-            DetourDetach(&(PVOID&) o_PSSetShaderResources, hkPSSetShaderResources);
-
-        if (o_VSSetShaderResources != nullptr)
-            DetourDetach(&(PVOID&) o_VSSetShaderResources, hkVSSetShaderResources);
-
-        if (o_GSSetShaderResources != nullptr)
-            DetourDetach(&(PVOID&) o_GSSetShaderResources, hkGSSetShaderResources);
-
-        if (o_HSSetShaderResources != nullptr)
-            DetourDetach(&(PVOID&) o_HSSetShaderResources, hkHSSetShaderResources);
-
-        if (o_DSSetShaderResources != nullptr)
-            DetourDetach(&(PVOID&) o_DSSetShaderResources, hkDSSetShaderResources);
-
-        if (o_CSSetShaderResources != nullptr)
-            DetourDetach(&(PVOID&) o_CSSetShaderResources, hkCSSetShaderResources);
-
-        if (o_CSSetUnorderedAccessViews != nullptr)
-            DetourDetach(&(PVOID&) o_CSSetUnorderedAccessViews, hkCSSetUnorderedAccessViews);
-
-        if (o_OMSetRenderTargets != nullptr)
-            DetourDetach(&(PVOID&) o_OMSetRenderTargets, hkOMSetRenderTargets);
-
-        if (o_OMSetRenderTargetsAndUnorderedAccessViews != nullptr)
-            DetourDetach(&(PVOID&) o_OMSetRenderTargetsAndUnorderedAccessViews,
-                         hkOMSetRenderTargetsAndUnorderedAccessViews);
-
-        if (o_Draw != nullptr)
-            DetourDetach(&(PVOID&) o_Draw, hkDraw);
-
-        if (o_DrawIndexed != nullptr)
-            DetourDetach(&(PVOID&) o_DrawIndexed, hkDrawIndexed);
-
-        if (o_DrawInstanced != nullptr)
-            DetourDetach(&(PVOID&) o_DrawInstanced, hkDrawInstanced);
-
-        if (o_DrawIndexedInstanced != nullptr)
-            DetourDetach(&(PVOID&) o_DrawIndexedInstanced, hkDrawIndexedInstanced);
-
-        if (o_DrawAuto != nullptr)
-            DetourDetach(&(PVOID&) o_DrawAuto, hkDrawAuto);
-
-        if (o_DrawIndexedInstancedIndirect != nullptr)
-            DetourDetach(&(PVOID&) o_DrawIndexedInstancedIndirect, hkDrawIndexedInstancedIndirect);
-
-        if (o_DrawInstancedIndirect != nullptr)
-            DetourDetach(&(PVOID&) o_DrawInstancedIndirect, hkDrawInstancedIndirect);
-
-        if (o_Dispatch != nullptr)
-            DetourDetach(&(PVOID&) o_Dispatch, hkDispatch);
-
-        if (o_DispatchIndirect != nullptr)
-            DetourDetach(&(PVOID&) o_DispatchIndirect, hkDispatchIndirect);
-
-        const auto result = DetourTransactionCommit();
-
-        if (result != NO_ERROR)
-            LOG_ERROR("Failed to unhook ID3D11DeviceContext Hudfix hooks: {:X}", result);
-    }
-
-    o_PSSetShaderResources = nullptr;
-    o_VSSetShaderResources = nullptr;
-    o_GSSetShaderResources = nullptr;
-    o_HSSetShaderResources = nullptr;
-    o_DSSetShaderResources = nullptr;
-    o_CSSetShaderResources = nullptr;
-    o_CSSetUnorderedAccessViews = nullptr;
-    o_OMSetRenderTargets = nullptr;
-    o_OMSetRenderTargetsAndUnorderedAccessViews = nullptr;
-    o_Draw = nullptr;
-    o_DrawIndexed = nullptr;
-    o_DrawInstanced = nullptr;
-    o_DrawIndexedInstanced = nullptr;
-    o_DrawAuto = nullptr;
-    o_DrawIndexedInstancedIndirect = nullptr;
-    o_DrawInstancedIndirect = nullptr;
-    o_Dispatch = nullptr;
-    o_DispatchIndirect = nullptr;
-    g_hookedOMSetRenderTargetsAddress = nullptr;
-
-    ClearPossibleHudless();
-    Hudfix_Dx11::ReleaseResources();
 
     {
         std::lock_guard<std::mutex> lock(_stateMutex);

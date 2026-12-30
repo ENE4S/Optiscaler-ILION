@@ -94,11 +94,6 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
         LOG_INFO("AutoExposure is always enabled for XeSS Dx11");
         xessParams.initFlags |= XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
 
-        // if (AutoExposure())
-        //     xessParams.initFlags |= XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
-        // else
-        //     xessParams.initFlags |= XESS_INIT_FLAG_EXPOSURE_SCALE_TEXTURE;
-
         if (!IsHdr())
             xessParams.initFlags |= XESS_INIT_FLAG_LDR_INPUT_COLOR;
 
@@ -109,7 +104,9 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
             xessParams.initFlags |= XESS_INIT_FLAG_HIGH_RES_MV;
 
         int responsiveMask = 0;
-        if (InParameters->Get("XeSS.ResponsivePixelMask", &responsiveMask) == NVSDK_NGX_Result_Success &&
+        // Evaluate disables the mask when none comes, the flag must stay off after its recreate
+        if (!Config::Instance()->DisableReactiveMask.value_or(false) &&
+            InParameters->Get("XeSS.ResponsivePixelMask", &responsiveMask) == NVSDK_NGX_Result_Success &&
             responsiveMask > 0)
             xessParams.initFlags |= XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK;
 
@@ -125,7 +122,7 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
         switch (PerfQualityValue())
         {
         case NVSDK_NGX_PerfQuality_Value_UltraPerformance:
-            if (Version().major >= 1 && Version().minor >= 3)
+            if (Version() >= feature_version { 1, 3, 0 })
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_ULTRA_PERFORMANCE;
             else
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_PERFORMANCE;
@@ -133,7 +130,7 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
             break;
 
         case NVSDK_NGX_PerfQuality_Value_MaxPerf:
-            if (Version().major >= 1 && Version().minor >= 3)
+            if (Version() >= feature_version { 1, 3, 0 })
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_BALANCED;
             else
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_PERFORMANCE;
@@ -141,7 +138,7 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
             break;
 
         case NVSDK_NGX_PerfQuality_Value_Balanced:
-            if (Version().major >= 1 && Version().minor >= 3)
+            if (Version() >= feature_version { 1, 3, 0 })
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_QUALITY;
             else
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_BALANCED;
@@ -149,7 +146,7 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
             break;
 
         case NVSDK_NGX_PerfQuality_Value_MaxQuality:
-            if (Version().major >= 1 && Version().minor >= 3)
+            if (Version() >= feature_version { 1, 3, 0 })
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_ULTRA_QUALITY;
             else
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_QUALITY;
@@ -157,7 +154,7 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
             break;
 
         case NVSDK_NGX_PerfQuality_Value_UltraQuality:
-            if (Version().major >= 1 && Version().minor >= 3)
+            if (Version() >= feature_version { 1, 3, 0 })
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_ULTRA_QUALITY_PLUS;
             else
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_ULTRA_QUALITY;
@@ -165,7 +162,7 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
             break;
 
         case NVSDK_NGX_PerfQuality_Value_DLAA:
-            if (Version().major >= 1 && Version().minor >= 3)
+            if (Version() >= feature_version { 1, 3, 0 })
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_AA;
             else
                 xessParams.qualitySetting = XESS_QUALITY_SETTING_ULTRA_QUALITY;
@@ -203,17 +200,10 @@ bool XeSSFeature_Dx11::InitInternal(ID3D11DeviceContext* InContext, NVSDK_NGX_Pa
             _targetHeight = DisplayHeight();
         }
 
-        if (Config::Instance()->ExtendedLimits.value_or(false) && RenderWidth() > DisplayWidth())
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
-            _targetWidth = RenderWidth();
-            _targetHeight = RenderHeight();
-
-            // enable output scaling to restore image
-            if (LowResMV())
-            {
-                Config::Instance()->OutputScalingMultiplier = 1.0f;
-                Config::Instance()->OutputScalingEnabled = true;
-            }
+            _targetWidth = std::max(TargetWidth(), RenderWidth());
+            _targetHeight = std::max(TargetHeight(), RenderHeight());
         }
 
         xessParams.outputResolution.x = TargetWidth();
@@ -344,40 +334,34 @@ bool XeSSFeature_Dx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
         }
     }
 
-    // if (!AutoExposure())
-    //{
-    //     ID3D11Resource* paramExp = nullptr;
-    //     if (InParameters->Get(NVSDK_NGX_Parameter_ExposureTexture, &paramExp) != NVSDK_NGX_Result_Success)
-    //         InParameters->Get(NVSDK_NGX_Parameter_ExposureTexture, (void**) &paramExp);
-
-    //    if (paramExp)
-    //    {
-    //        LOG_DEBUG("ExposureTexture exist..");
-    //        params.pExposureScaleTexture = paramExp;
-    //    }
-    //    else
-    //    {
-    //        LOG_WARN("AutoExposure disabled but ExposureTexture is not exist, it may cause problems!!");
-    //        State::Instance().AutoExposure = true;
-    //        State::Instance().changeBackend[_handle->Id] = true;
-    //        return true;
-    //    }
-    //}
-    // else
-    //{
-    //    LOG_DEBUG("AutoExposure is always enabled for XeSS Dx11!");
-    //}
-
     ID3D11Resource* paramReactiveMask = nullptr;
-    if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, &paramReactiveMask) !=
-        NVSDK_NGX_Result_Success)
-        InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask);
-
+    InParameters->Get("FSR.reactive", (void**) &paramReactiveMask);
     bool supportsFloatResponsivePixelMask = Version() >= feature_version { 2, 0, 1 };
 
-    if (!Config::Instance()->DisableReactiveMask.value_or(true) && supportsFloatResponsivePixelMask)
+    if (paramReactiveMask != nullptr)
     {
-        if (paramReactiveMask)
+        if (!Config::Instance()->DisableReactiveMask.value_or(!supportsFloatResponsivePixelMask))
+        {
+            if ((_xessInitFlags & XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK) == 0)
+            {
+                Config::Instance()->DisableReactiveMask = false;
+                LOG_WARN("Reactive mask exist but not enabled, enabling it!");
+                State::Instance().changeBackend[_handle->Id] = true;
+                return true;
+            }
+
+            LOG_DEBUG("Using FSR reactive mask");
+            params.pResponsivePixelMaskTexture = paramReactiveMask;
+        }
+    }
+    else
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, &paramReactiveMask) !=
+            NVSDK_NGX_Result_Success)
+            InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask);
+
+        if (!Config::Instance()->DisableReactiveMask.value_or(true) && supportsFloatResponsivePixelMask &&
+            paramReactiveMask)
         {
             LOG_DEBUG("Input Bias mask exist..");
             params.pResponsivePixelMaskTexture = paramReactiveMask;
@@ -415,6 +399,17 @@ bool XeSSFeature_Dx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
     }
     else
         LOG_WARN("Can't get motion vector scales!");
+
+    float maxResponsiveMaskValue = 1.0f;
+
+    if (InParameters->Get("XeSS.MaxResponsiveMaskValue", &maxResponsiveMaskValue) == NVSDK_NGX_Result_Success &&
+        XeSSProxy::D3D11SetMaxResponsiveMaskValue() != nullptr)
+    {
+        xessResult = XeSSProxy::D3D11SetMaxResponsiveMaskValue()(_xessContext, maxResponsiveMaskValue);
+
+        if (xessResult != XESS_RESULT_SUCCESS)
+            LOG_ERROR("xessSetMaxResponsiveMaskValue: {0}", ResultToString(xessResult));
+    }
 
     InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_X, &params.inputColorBase.x);
     InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Color_Subrect_Base_Y, &params.inputColorBase.y);

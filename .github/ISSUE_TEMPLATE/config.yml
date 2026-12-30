@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Dudas y ayuda / Questions and help (Discord)
+    url: https://discord.gg/rACPjTntFP
+    about: Comunidad de Canal de Ene / Canal de Ene community
+  - name: Fallos del instalador / Installer bugs (ILION Setup)
+    url: https://github.com/ENE4S/ILION-Setup/issues
+    about: Si falla ILION-Setup.exe / If ILION-Setup.exe fails

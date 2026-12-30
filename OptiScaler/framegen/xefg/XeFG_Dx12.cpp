@@ -1,13 +1,15 @@
 #include "pch.h"
+#include <low_latency/input/input_common.h>
 #include "XeFG_Dx12.h"
+#include <with_dx12/vk_xefg_diagnostics.h>
 
 #include <hudfix/Hudfix_Dx11.h>
 #include <hudfix/Hudfix_Dx12.h>
 
 #include <menu/menu_overlay_dx.h>
+#include <imgui/ImGuiNotify.hpp>
+#include <misc/DeferredRelease.h>
 #include <resource_tracking/ResTrack_dx12.h>
-
-#include <nvapi/fakenvapi.h>
 
 #include <magic_enum.hpp>
 
@@ -83,6 +85,7 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
     }
 
     auto createResult = false;
+    auto xellAcquired = false;
 
 #ifndef DONT_USE_XMX
     ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
@@ -95,9 +98,12 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
         if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
         {
             LOG_ERROR("D3D12CreateContext error: {} ({})", magic_enum::enum_name(result), (UINT) result);
+            _swapChainContext = nullptr;
             return false;
         }
 
+        if (VulkanXeFGDiagnostics::FixActive())
+            VulkanXeFGDiagnostics::ResetPresentation();
         LOG_INFO("XeFG context created");
         result = XeFGProxy::SetLoggingCallback()(_swapChainContext, XEFG_SWAPCHAIN_LOGGING_LEVEL_DEBUG, xefgLogCallback,
                                                  nullptr);
@@ -107,87 +113,46 @@ bool XeFG_Dx12::CreateSwapchainContext(ID3D12Device* device)
             LOG_ERROR("SetLoggingCallback error: {} ({})", magic_enum::enum_name(result), (UINT) result);
         }
 
-#ifndef LOW_LATENCY_INPUTS
-        // Force fakenvapi to create XeLL for us
-        if (fakenvapi::forceMode(device, LowLatencyMode::XeLL))
+        // XeFG reads the frames of the XeLL context it gets: the XeLL output's, or its own next to a Reflex or
+        // AntiLag 2 output. Either stays valid until this context is destroyed.
+        if (auto xellContext = InputCommon::acquire_xefg_xell(device); xellContext != nullptr)
         {
-            xell_sleep_params_t sleepParams = {};
-            sleepParams.bLowLatencyMode = true;
-            sleepParams.bLowLatencyBoost = false;
-            sleepParams.minimumIntervalUs = 0;
-
-            auto xellResult =
-                XeLLProxy::SetSleepMode()((xell_context_handle_t) fakenvapi::getCurrentContext(), &sleepParams);
-            if (xellResult != XELL_RESULT_SUCCESS)
-            {
-                LOG_ERROR("SetSleepMode error: {} ({})", magic_enum::enum_name(xellResult), (UINT) xellResult);
-                return false;
-            }
-
-            result = XeFGProxy::SetLatencyReduction()(_swapChainContext, fakenvapi::getCurrentContext());
+            xellAcquired = true;
+            result = XeFGProxy::SetLatencyReduction()(_swapChainContext, xellContext);
 
             if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
             {
                 LOG_ERROR("SetLatencyReduction error: {} ({})", magic_enum::enum_name(result), (UINT) result);
-                return false;
+                break;
             }
         }
-#else
-        InputXeLL::xell_input_handle_t localXellContext;
-        if (InputXeLL::D3D12CreateContext(device, &localXellContext) == XELL_RESULT_SUCCESS)
-        {
-            localXellContext->inputContext.localContext = true; // We created this context
-
-            xell_sleep_params_t sleepParams = {};
-            sleepParams.bLowLatencyMode = true;
-            sleepParams.bLowLatencyBoost = false;
-            sleepParams.minimumIntervalUs = 0;
-
-            auto xellResult = InputXeLL::SetSleepMode(localXellContext, &sleepParams);
-            if (xellResult != XELL_RESULT_SUCCESS)
-            {
-                LOG_ERROR("SetSleepMode error: {} ({})", magic_enum::enum_name(xellResult), (UINT) xellResult);
-                return false;
-            }
-
-            result = XeFGProxy::SetLatencyReduction()(_swapChainContext, (xell_context_handle_t) localXellContext);
-
-            if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
-            {
-                LOG_ERROR("SetLatencyReduction error: {} ({})", magic_enum::enum_name(result), (UINT) result);
-                return false;
-            }
-        }
-#endif
         else
         {
             LOG_ERROR("Couldn't create XeLL");
-            return false;
+            break;
         }
 
         createResult = true;
 
     } while (false);
 
+    // Callers take a context as created, a half initialized one is destroyed so the next try starts over
+    if (!createResult && _swapChainContext != nullptr)
+    {
+        auto result = XeFGProxy::Destroy()(_swapChainContext);
+        LOG_DEBUG("Destroyed the half initialized context: {} ({})", magic_enum::enum_name(result), (UINT) result);
+        _swapChainContext = nullptr;
+
+        // After the context, like DestroySwapchainContext
+        if (xellAcquired)
+            InputCommon::release_xefg_xell();
+    }
+
     return createResult;
 }
 
-const char* XeFG_Dx12::Name()
-{
-    static std::string nameBuffer;
-
-    if (_maxInterpolationCount == 1 || _framesToInterpolate < 0)
-    {
-        nameBuffer = "XeFG";
-    }
-    else
-    {
-        auto count = _framesToInterpolate + 1;
-        nameBuffer = "XeFG " + std::to_string(count) + "x";
-    }
-
-    return nameBuffer.c_str();
-}
+// The multiplier is shown from GetInterpolatedFrameCount, which also follows Dynamic MFG
+const char* XeFG_Dx12::Name() { return "XeFG"; }
 
 feature_version XeFG_Dx12::Version()
 {
@@ -223,6 +188,14 @@ bool XeFG_Dx12::DestroySwapchainContext()
         else
         {
             State::Instance().currentFGSwapchain = nullptr;
+            _allowLowerFrameId = true;
+
+            // New context starts with its defaults, Dispatch sets them again
+            _framesToInterpolate = -1;
+            _uiComposition = false;
+
+            // Its XeLL context isn't read anymore
+            InputCommon::release_xefg_xell();
         }
     }
 
@@ -301,6 +274,11 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
 
         xefg_swapchain_properties_t props {};
         auto result = XeFGProxy::GetProperties()(_swapChainContext, &props);
+        if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("capacity",
+            "context={:X} requested_x={} admitted_x={} sdk_result={} live_count_export={}",
+            (size_t) _swapChainContext, Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1,
+            result == XEFG_SWAPCHAIN_RESULT_SUCCESS ? (int) props.maxSupportedInterpolations + 1 : 0,
+            (int) result, XeFGProxy::SetNumInterpolatedFrames() != nullptr);
         if (result == XEFG_SWAPCHAIN_RESULT_SUCCESS)
         {
             _maxInterpolationCount = props.maxSupportedInterpolations;
@@ -376,16 +354,20 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
     {
         LOG_WARN("Invalid XeFG interpolation count: {}, max count: {}", intTarget, _maxInterpolationCount);
 
+        if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("reduction",
+            "reason=invalid_init_count requested_x={} admitted_x={} invalid_generated={} reduced_to_x=2",
+            Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1, _maxInterpolationCount + 1, intTarget);
         intTarget = 1;
     }
 
     if (_framesToInterpolate > intTarget)
         Config::Instance()->FGXeFGInterpolationCount.set_volatile_value(intTarget);
 
-    if (Config::Instance()->ForceXeLL.value_or_default())
-        params.maxInterpolatedFrames = 1;
-
     params.maxInterpolatedFrames = intTarget;
+    if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("init",
+        "context={:X} requested_x={} admitted_x={} init_capacity_x={} live_count_export={} applied_x=unknown reason=capacity_is_not_applied_count",
+        (size_t) _swapChainContext, Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1,
+        _maxInterpolationCount + 1, intTarget + 1, XeFGProxy::SetNumInterpolatedFrames() != nullptr);
 
     params.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_NONE;
 
@@ -436,12 +418,6 @@ bool XeFG_Dx12::CreateSwapchainInternal(IDXGIFactory* factory, ID3D12CommandQueu
         return false;
     }
 
-    // When forcing XeLL, always tell XeFG that FG is active, even tho we don't send anything
-    if (State::Instance().activeFgInput == FGInput::ForceXeLL)
-    {
-        XeFGProxy::SetEnabled()(_swapChainContext, true);
-    }
-
     _gameCommandQueue = realQueue;
     _swapChain = *swapChain;
     _hwnd = hwnd;
@@ -468,6 +444,11 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
 
         xefg_swapchain_properties_t props {};
         auto result = XeFGProxy::GetProperties()(_swapChainContext, &props);
+        if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("capacity",
+            "context={:X} requested_x={} admitted_x={} sdk_result={} live_count_export={}",
+            (size_t) _swapChainContext, Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1,
+            result == XEFG_SWAPCHAIN_RESULT_SUCCESS ? (int) props.maxSupportedInterpolations + 1 : 0,
+            (int) result, XeFGProxy::SetNumInterpolatedFrames() != nullptr);
         if (result == XEFG_SWAPCHAIN_RESULT_SUCCESS)
         {
             _maxInterpolationCount = props.maxSupportedInterpolations;
@@ -507,16 +488,20 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
     {
         LOG_WARN("Invalid XeFG interpolation count: {}, max count: {}", intTarget, _maxInterpolationCount);
 
+        if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("reduction",
+            "reason=invalid_init_count requested_x={} admitted_x={} invalid_generated={} reduced_to_x=2",
+            Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1, _maxInterpolationCount + 1, intTarget);
         intTarget = 1;
     }
 
     if (_framesToInterpolate > intTarget)
         Config::Instance()->FGXeFGInterpolationCount.set_volatile_value(intTarget);
 
-    if (Config::Instance()->ForceXeLL.value_or_default())
-        params.maxInterpolatedFrames = 1;
-
     params.maxInterpolatedFrames = intTarget;
+    if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("init",
+        "context={:X} requested_x={} admitted_x={} init_capacity_x={} live_count_export={} applied_x=unknown reason=capacity_is_not_applied_count",
+        (size_t) _swapChainContext, Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1,
+        _maxInterpolationCount + 1, intTarget + 1, XeFGProxy::SetNumInterpolatedFrames() != nullptr);
 
     params.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_NONE;
 
@@ -569,12 +554,6 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
         return false;
     }
 
-    // When forcing XeLL, always tell XeFG that FG is active, even tho we don't send anything
-    if (State::Instance().activeFgInput == FGInput::ForceXeLL)
-    {
-        XeFGProxy::SetEnabled()(_swapChainContext, true);
-    }
-
     _gameCommandQueue = realQueue;
     _swapChain = *swapChain;
     _hwnd = hwnd;
@@ -585,6 +564,15 @@ bool XeFG_Dx12::CreateSwapchain1Internal(IDXGIFactory* factory, ID3D12CommandQue
 void XeFG_Dx12::CreateContext(ID3D12Device* device, FG_Constants& fgConstants)
 {
     LOG_DEBUG("");
+
+    if (device == nullptr)
+    {
+        static bool logged = false;
+        if (!std::exchange(logged, true))
+            LOG_ERROR("No D3D12 device");
+
+        return;
+    }
 
     _device = device;
     CreateObjects(device);
@@ -617,20 +605,76 @@ void XeFG_Dx12::Activate()
         (IsLowResMV() || nativeAA || (State::Instance().gameQuirks & GameQuirk::ForceFGRenderSizeMVs) ||
          Config::Instance()->FGXeFGIgnoreInitChecks.value_or_default()))
     {
+        if (XeFG_DynamicMFG::Allowed() && XeFGProxy::SetNumInterpolatedFrames() != nullptr)
+        {
+#ifndef DONT_USE_XMX
+            ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+#endif
+            const auto seed = XeFGProxy::SetNumInterpolatedFrames()(_swapChainContext, 1);
+            if (seed != XEFG_SWAPCHAIN_RESULT_SUCCESS)
+            {
+                // R7: returning here made EvaluateState call Activate (and log) every frame with FG never on.
+                // Dynamic is turned off for this session only (not saved) and FG starts on the manual path, the
+                // count the user validated; the menu shows "Manual" and a notice says why.
+                LOG_ERROR("Dynamic MFG: initial 2X rejected: {} ({}), Dynamic off for this session, manual count used",
+                          magic_enum::enum_name(seed), (int) seed);
+                Config::Instance()->FGXeFGDynamicMFG.set_volatile_value(false);
+                ImGui::InsertNotification({ ImGuiToastType::Warning, 15000,
+                                            "Dynamic MFG unavailable: XeFG rejected 2X.\nThe manual multiplier is used." });
+            }
+            else
+            {
+                _framesToInterpolate = 1;
+            }
+        }
         auto result = XeFGProxy::SetEnabled()(_swapChainContext, true);
 
         if (result == XEFG_SWAPCHAIN_RESULT_SUCCESS)
         {
             _isActive = true;
+            _generationOff = false;
+            _dynamic.Restart();
+            State::Instance().xefgPresentTelemetry.Reset();
             _lastDispatchedFrame = 0;
+            _generationOff = false;
+
+            // FG back on: Dynamic MFG starts its averages over but keeps what it learned
+            _dynamic.Restart();
         }
 
         LOG_INFO("SetEnabled: true, result: {} ({})", magic_enum::enum_name(result), (UINT) result);
     }
 }
 
+void XeFG_Dx12::SetGenerationOff(bool off)
+{
+    if (_swapChainContext == nullptr || XeFGProxy::SetEnabled() == nullptr)
+        return;
+
+#ifndef DONT_USE_XMX
+    ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+#endif // !DONT_USE_XMX
+
+    // Only frame generation: OptiScaler's FG stays active and keeps dispatching, XeFG keeps its count
+    const auto result = XeFGProxy::SetEnabled()(_swapChainContext, !off);
+
+    if (result == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+        _generationOff = off;
+
+    LOG_INFO("Dynamic MFG 1X: frame generation {}, result: {} ({})", off ? "off" : "on", magic_enum::enum_name(result),
+             (UINT) result);
+}
+
 void XeFG_Dx12::Deactivate()
 {
+    _transitionTraceFrames = 0;
+    State::Instance().xefgDynamicCapFps = 0.0f;
+    State::Instance().lastFGPresentMs = 0.0;
+    State::Instance().xefgPresentTelemetry.Reset();
+    InputCommon::take_sleep_ms();
+    _generationOff = false;
+    if (VulkanXeFGDiagnostics::FixActive())
+        VulkanXeFGDiagnostics::ResetPresentation();
     LOG_DEBUG("");
 
     if (_isActive)
@@ -664,6 +708,9 @@ void XeFG_Dx12::Deactivate()
             _isActive = false;
         }
 
+        // Activate switches frame generation back on
+        _generationOff = false;
+
         //_lastDispatchedFrame = 0;
         _waitingNewFrameData = false;
 
@@ -673,7 +720,9 @@ void XeFG_Dx12::Deactivate()
 
 void XeFG_Dx12::DestroyFGContext()
 {
-    Deactivate();
+    if (VulkanXeFGDiagnostics::FixActive())
+        VulkanXeFGDiagnostics::ResetPresentation();
+    Disable();
 
     if (_fgContext != nullptr)
         _fgContext = nullptr;
@@ -703,10 +752,22 @@ bool XeFG_Dx12::Dispatch()
     UINT64 willDispatchFrame = 0;
     auto fIndex = GetDispatchIndex(willDispatchFrame);
     if (fIndex < 0)
+    {
+        if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("dispatch_skip",
+            "reason=no_new_frame requested_x={} admitted_x={} applied_backend_raw={} frame={} last_dispatch={}",
+            Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1, _maxInterpolationCount + 1,
+            _framesToInterpolate, FrameCount(), LastDispatchedFrame());
         return false;
+    }
 
     if (!IsActive() || IsPaused())
+    {
+        if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("dispatch_skip",
+            "reason=inactive_or_paused active={} paused={} requested_x={} admitted_x={} applied_backend_raw={}",
+            IsActive(), IsPaused(), Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1,
+            _maxInterpolationCount + 1, _framesToInterpolate);
         return false;
+    }
 
     LOG_DEBUG("_frameCount: {}, willDispatchFrame: {}, fIndex: {}", _frameCount, willDispatchFrame, fIndex);
 
@@ -715,11 +776,29 @@ bool XeFG_Dx12::Dispatch()
         !_resourceReady[fIndex].contains(FG_ResourceType::Velocity) ||
         !_resourceReady[fIndex].at(FG_ResourceType::Velocity))
     {
+        if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("dispatch_skip",
+            "reason=depth_or_velocity_not_ready slot={} depth={} velocity={} requested_x={} admitted_x={} applied_backend_raw={}",
+            fIndex, _resourceReady[fIndex].contains(FG_ResourceType::Depth) && _resourceReady[fIndex].at(FG_ResourceType::Depth),
+            _resourceReady[fIndex].contains(FG_ResourceType::Velocity) && _resourceReady[fIndex].at(FG_ResourceType::Velocity),
+            Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1, _maxInterpolationCount + 1, _framesToInterpolate);
         LOG_WARN("Depth or Velocity is not ready, skipping");
         return false;
     }
 
+    if (VulkanXeFGDiagnostics::FixActive())
+        VulkanXeFGDiagnostics::Record("dispatch_ready",
+            "frame={} slot={} depth=true velocity=true requested_x={} admitted_x={}",
+            willDispatchFrame, fIndex, Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1,
+            _maxInterpolationCount + 1);
+
     auto& state = State::Instance();
+    if (_transitionTraceFrames > 0 && XeFG_DynamicMFG::Allowed())
+    {
+        LOG_INFO("Dynamic MFG R3 post-transition: sample={}, applied={}X, base_interval_ms={:.3f}, present_wait_ms={:.3f}",
+                 9 - _transitionTraceFrames, _generationOff ? 1 : _framesToInterpolate + 1,
+                 state.lastFGFrameTime, state.lastFGPresentMs);
+        --_transitionTraceFrames;
+    }
 
     if (XeFGProxy::SetUiCompositionState() != nullptr &&
         Config::Instance()->FGXeFGUIComposition.value_or_default() != _uiComposition && IsUsingHudless(fIndex))
@@ -745,38 +824,110 @@ bool XeFG_Dx12::Dispatch()
 
     if (XeFGProxy::SetNumInterpolatedFrames() != nullptr)
     {
+        const bool dynamicEnabled = XeFG_DynamicMFG::Allowed();
         if (Config::Instance()->FGXeFGInterpolationCount.value_or_default() > _maxInterpolationCount)
         {
+            if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("reduction",
+                "reason=request_exceeds_sdk_capacity requested_x={} admitted_x={} reduced_to_x={}",
+                Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1,
+                _maxInterpolationCount + 1, _maxInterpolationCount + 1);
             Config::Instance()->FGXeFGInterpolationCount = _maxInterpolationCount;
             LOG_WARN("Requested interpolation count is higher than max supported, setting to max: {}",
                      _maxInterpolationCount);
         }
 
-        const int targetCount = std::clamp(
+        // R2: manual and Dynamic share the user's multiplier, never above what the XeFG context admits. In Dynamic
+        // it is the highest count the controller may choose (upstream's "Max Frame Gen").
+        int targetCount = std::clamp(
             Config::Instance()->FGInterpolationCount(Config::Instance()->FGXeFGInterpolationCount.value_or_default()),
             1, std::max(_maxInterpolationCount, 1));
+
+        // Dynamic MFG, the game's wait in the present path is its last present
+        const HWND window = _hwnd != nullptr ? _hwnd : state.currentSwapchainDesc.OutputWindow;
+        const auto dynamic =
+            _dynamic.Update(targetCount, _framesToInterpolate, _generationOff, state.lastFGPresentMs, window);
+        const bool dynamicChange = dynamic.ownChange;
+
+        // 1X: frame generation off. XeFG keeps its count, so nothing is rebuilt, and turns back on in microseconds;
+        // its first frame after that has no history and shows the real frame alone.
+        if (dynamic.generationOff != _generationOff)
+            SetGenerationOff(dynamic.generationOff);
+
+        targetCount = dynamic.count;
+
+        // ILION R1: a count XeFG rejected stays on the last confirmed one until its back-off ends, no retry every frame
+        if (dynamicEnabled && targetCount == _rejectedCount && Util::MillisecondsNow() < _rejectedUntilMs)
+            targetCount = _framesToInterpolate;
 
         if (_framesToInterpolate != targetCount)
         {
             LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, targetCount);
 
-            state.WAR_xefgRequestFGToggle = true;
+            // XeFG 3.x changes the count at the next frame, Dynamic MFG's own changes skip the FG toggle
+            if (!dynamicChange)
+                state.WAR_xefgRequestFGToggle = true;
 
 #ifndef DONT_USE_XMX
             ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
 #endif // !DONT_USE_XMX
 
+            const double sdkStart = dynamicEnabled ? Util::MillisecondsNow() : 0.0;
             auto intResult = XeFGProxy::SetNumInterpolatedFrames()(_swapChainContext, targetCount);
+            if (dynamicEnabled)
+                LOG_INFO("Dynamic MFG R3 SDK transition: {}X -> {}X, sdk_cpu_ms={:.3f}, base_interval_ms={:.3f}, "
+                         "present_wait_ms={:.3f}, cap_fps={:.1f}, sdk_result={}",
+                         _generationOff ? 1 : _framesToInterpolate + 1, targetCount + 1,
+                         Util::MillisecondsNow() - sdkStart, state.lastFGFrameTime, state.lastFGPresentMs,
+                         state.xefgDynamicCapFps, (int) intResult);
 
-            _framesToInterpolate = targetCount;
+            if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("apply",
+                "context={:X} requested_x={} effective_request_x={} admitted_x={} target_x={} applied_x={} previous_backend_raw={} sdk_result={} reason={}",
+                (size_t) _swapChainContext, Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1,
+                Config::Instance()->FGInterpolationCount(Config::Instance()->FGXeFGInterpolationCount.value_or_default()) + 1,
+                _maxInterpolationCount + 1, targetCount + 1,
+                intResult == XEFG_SWAPCHAIN_RESULT_SUCCESS ? std::to_string(targetCount + 1) : "unknown",
+                _framesToInterpolate, (int) intResult,
+                intResult != XEFG_SWAPCHAIN_RESULT_SUCCESS ? "sdk_rejected_count" :
+                (Config::Instance()->FGFollowsGame() ? "follow_game" : "accepted"));
+            if (dynamicEnabled && intResult == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+                _transitionTraceFrames = 8;
+            // Dynamic must never report a rejected count as applied. Preserve the legacy manual path.
+            if (!dynamicEnabled || intResult == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+                _framesToInterpolate = targetCount;
 
-            if (intResult != XEFG_SWAPCHAIN_RESULT_SUCCESS)
+            if (intResult == XEFG_SWAPCHAIN_RESULT_SUCCESS)
+            {
+                if (targetCount == _rejectedCount)
+                {
+                    _rejectedCount = -1;
+                    _rejectBackoffMs = 0.0;
+                }
+            }
+            else
             {
                 LOG_ERROR("SetNumInterpolatedFrames error: {} ({})", magic_enum::enum_name(intResult),
                           (UINT) intResult);
+
+                if (dynamicEnabled)
+                {
+                    // R1: keep the last confirmed count, ask for this one again only after a back-off, and let the
+                    // controller judge from the count really in use (what it learned stays)
+                    _rejectBackoffMs = targetCount == _rejectedCount ? std::min(_rejectBackoffMs * 2.0, 60000.0)
+                                                                     : 5000.0;
+                    _rejectedCount = targetCount;
+                    _rejectedUntilMs = Util::MillisecondsNow() + _rejectBackoffMs;
+                    _dynamic.Resync();
+                    LOG_WARN("Dynamic MFG: {}X rejected by XeFG, staying at {}X for {:.0f} s", targetCount + 1,
+                             _framesToInterpolate + 1, _rejectBackoffMs / 1000.0);
+                }
             }
         }
     }
+
+    if (XeFGProxy::SetNumInterpolatedFrames() == nullptr)
+        if (VulkanXeFGDiagnostics::Enabled()) VulkanXeFGDiagnostics::Record("apply_unavailable",
+            "reason=missing_live_count_export requested_x={} admitted_x={} backend_raw={} applied_x=unknown",
+            Config::Instance()->FGXeFGInterpolationCount.value_or_default() + 1, _maxInterpolationCount + 1, _framesToInterpolate);
 
     // Workaround for wrong frame limit
     if (state.WAR_xefgRequestFGToggle)
@@ -992,6 +1143,10 @@ bool XeFG_Dx12::Dispatch()
         }
     }
 
+    if (VulkanXeFGDiagnostics::FixActive())
+        VulkanXeFGDiagnostics::Record("dispatch_complete",
+            "frame={} slot={} backend_target_x={} note=dispatch_is_not_present_confirmation",
+            willDispatchFrame, fIndex, _framesToInterpolate < 0 ? 1 : _framesToInterpolate + 1);
     LOG_DEBUG("Result: Ok");
 
     return true;
@@ -1057,7 +1212,9 @@ void XeFG_Dx12::EvaluateState(ID3D12Device* device, FG_Constants& fgConstants)
     else
     {
         LOG_DEBUG("!FGEnabled");
-        Deactivate();
+        Disable();
+        ReleaseResourceCopies();
+        _depthInvert.reset();
 
         state.clearCapturedHudlesses = true;
         Hudfix_Dx12::ResetCounters();
@@ -1088,10 +1245,11 @@ void XeFG_Dx12::ReleaseObjects()
 {
     for (size_t i = 0; i < BUFFER_COUNT; i++)
     {
-        SAFE_RELEASE(_uiCommandAllocator[i]);
-        SAFE_RELEASE(_uiCommandList[i]);
-        SAFE_RELEASE(_scCommandAllocator[i]);
-        SAFE_RELEASE(_scCommandList[i]);
+        // GPU can still be executing them
+        DeferredRelease::Release(_uiCommandAllocator[i]);
+        DeferredRelease::Release(_uiCommandList[i]);
+        DeferredRelease::Release(_scCommandAllocator[i]);
+        DeferredRelease::Release(_scCommandList[i]);
 
         // Reset command list state
         _scCommandListResetted[i] = false;
@@ -1101,11 +1259,15 @@ void XeFG_Dx12::ReleaseObjects()
         _uiAllocatorFenceValues[i] = 0;
     }
 
+    ReleaseFences();
+
     _renderUI.reset();
     _hudlessCompare.reset();
     _mvFlip.reset();
     _depthFlip.reset();
     _depthInvert.reset();
+
+    ReleaseResourceCopies();
 }
 
 void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
@@ -1120,8 +1282,6 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
     do
     {
         HRESULT result;
-        ID3D12CommandAllocator* allocator = nullptr;
-        ID3D12GraphicsCommandList* cmdList = nullptr;
         ID3D12CommandQueue* cmdQueue = nullptr;
 
         // FG
@@ -1143,8 +1303,7 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
             }
 
             _uiCommandAllocator[i]->SetName(std::format(L"_uiCommandAllocator[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _uiCommandAllocator[i], (IUnknown**) &allocator))
-                _uiCommandAllocator[i] = allocator;
+            ReplaceWithRealObject(__FUNCTION__, _uiCommandAllocator[i]);
 
             result = InDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _uiCommandAllocator[i], NULL,
                                                  IID_PPV_ARGS(&_uiCommandList[i]));
@@ -1154,8 +1313,7 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
                 break;
             }
             _uiCommandList[i]->SetName(std::format(L"_uiCommandList[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _uiCommandList[i], (IUnknown**) &cmdList))
-                _uiCommandList[i] = cmdList;
+            ReplaceWithRealObject(__FUNCTION__, _uiCommandList[i]);
 
             result = _uiCommandList[i]->Close();
             if (result != S_OK)
@@ -1193,8 +1351,7 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
             }
 
             _scCommandAllocator[i]->SetName(std::format(L"_scCommandAllocator[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _scCommandAllocator[i], (IUnknown**) &allocator))
-                _scCommandAllocator[i] = allocator;
+            ReplaceWithRealObject(__FUNCTION__, _scCommandAllocator[i]);
 
             result = InDevice->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, _scCommandAllocator[i], NULL,
                                                  IID_PPV_ARGS(&_scCommandList[i]));
@@ -1204,8 +1361,7 @@ void XeFG_Dx12::CreateObjects(ID3D12Device* InDevice)
                 break;
             }
             _scCommandList[i]->SetName(std::format(L"_scCommandList[{}]", i).c_str());
-            if (CheckForRealObject(__FUNCTION__, _scCommandList[i], (IUnknown**) &cmdList))
-                _scCommandList[i] = cmdList;
+            ReplaceWithRealObject(__FUNCTION__, _scCommandList[i]);
 
             result = _scCommandList[i]->Close();
             if (result != S_OK)
@@ -1326,18 +1482,7 @@ bool XeFG_Dx12::Present()
             _uiCommandListResetted[fIndex] = false;
         }
 
-        if (_scCommandListResetted[fIndex])
-        {
-            LOG_DEBUG("Executing _scCommandList[{}]: {:X}", fIndex, (size_t) _scCommandList[fIndex]);
-            auto closeResult = _scCommandList[fIndex]->Close();
-
-            if (closeResult == S_OK)
-                _gameCommandQueue->ExecuteCommandLists(1, (ID3D12CommandList**) &_scCommandList[fIndex]);
-            else
-                LOG_ERROR("_scCommandList[{}]->Close() error: {:X}", fIndex, (UINT) closeResult);
-
-            _scCommandListResetted[fIndex] = false;
-        }
+        SubmitSCCommandList(fIndex);
     }
 
     if ((_fgFramePresentId - _lastFGFramePresentId) > 3 && IsActive() && !_waitingNewFrameData)
@@ -1453,14 +1598,18 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
     fResource->width = inputResource->width;
     fResource->height = inputResource->height;
     fResource->cmdList = inputResource->cmdList;
+    fResource->flip = inputResource->flip;
 
-    auto willFlip = State::Instance().activeFgInput == FGInput::Upscaler &&
-                    Config::Instance()->FGResourceFlip.value_or_default() &&
-                    (type == FG_ResourceType::Velocity || type == FG_ResourceType::Depth);
+    // A new resource for the slot, its old copy is stale. A re-tag passes the slot itself
+    if (inputResource != fResource)
+        fResource->copy = nullptr;
+
+    // A re-tag at dispatch passes the slot, it's flipped already
+    auto willFlip = inputResource != fResource && WillFlip(fResource);
 
     // Resource flipping
     if (willFlip && _device != nullptr)
-        FlipResource(fResource);
+        FlipResource(fResource, fIndex);
 
     // Depth Invert
     // https://github.com/intel/xess/issues/50
@@ -1470,26 +1619,44 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
     if (version < feature_version { 1, 2, 2 } && _device != nullptr && type == FG_ResourceType::Depth &&
         !Config::Instance()->FGXeFGDepthInverted.value_or_default())
     {
+        // Depth states are only valid on depth stencil resources
+        auto copyState = (fResource->state & (D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_DEPTH_WRITE)) != 0
+                             ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                             : fResource->state;
+
         if (_depthInvert.get() == nullptr)
         {
             _depthInvert = std::make_unique<DI_Dx12>("DepthInvert", _device);
         }
         else if (_depthInvert->IsInit())
         {
-            if (_depthInvert->CreateBufferResource(_device, fResource->GetResource(), fResource->width,
-                                                   fResource->height, fResource->state) &&
+            auto cmdList = (fResource->cmdList != nullptr) ? fResource->cmdList : GetUICommandList(fIndex);
+
+            if (cmdList != nullptr &&
+                _depthInvert->CreateBufferResource(_device, fResource->GetResource(), fResource->width,
+                                                   fResource->height, copyState) &&
                 _depthInvert->Buffer() != nullptr)
             {
-                auto cmdList = (fResource->cmdList != nullptr) ? fResource->cmdList : GetUICommandList(fIndex);
-
                 _depthInvert->SetBufferState(cmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-                if (_depthInvert->Dispatch(cmdList, fResource->GetResource(), _depthInvert->Buffer()))
+                // Shader reads the input as SRV
+                auto inResource = fResource->GetResource();
+                auto inState = fResource->state;
+                auto inNeedsBarrier = (inState & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) == 0;
+
+                if (inNeedsBarrier)
+                    ResourceBarrier(cmdList, inResource, inState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+                if (_depthInvert->Dispatch(cmdList, inResource, _depthInvert->Buffer()))
                 {
                     fResource->copy = _depthInvert->Buffer();
+                    fResource->state = copyState;
                 }
 
-                _depthInvert->SetBufferState(cmdList, fResource->state);
+                if (inNeedsBarrier)
+                    ResourceBarrier(cmdList, inResource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, inState);
+
+                _depthInvert->SetBufferState(cmdList, copyState);
             }
         }
     }
@@ -1528,9 +1695,11 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
     if ((type == FG_ResourceType::Depth || type == FG_ResourceType::Velocity) ||
         fResource->validity != FG_ResourceValidity::UntilPresent)
     {
-        fResource->validity = (fResource->validity != FG_ResourceValidity::ValidNow || willFlip)
-                                  ? FG_ResourceValidity::UntilPresent
-                                  : FG_ResourceValidity::ValidNow;
+        // Flip only made a copy when the shader ran
+        fResource->validity =
+            (fResource->validity != FG_ResourceValidity::ValidNow || (willFlip && fResource->copy != nullptr))
+                ? FG_ResourceValidity::UntilPresent
+                : FG_ResourceValidity::ValidNow;
 
         if (type == FG_ResourceType::HudlessColor)
         {
@@ -1539,6 +1708,7 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
 
             if (lastFormat[fIndex] != DXGI_FORMAT_UNKNOWN && lastFormat[fIndex] != desc.Format)
             {
+                std::fill_n(lastFormat, BUFFER_COUNT, desc.Format);
                 State::Instance().fgChanged = true;
                 return false;
             }
@@ -1547,6 +1717,9 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         }
 
         xefg_swapchain_d3d12_resource_data_t resourceParam = GetResourceData(type, fIndex);
+        auto taggedState = resourceParam.incomingState;
+        bool movedToCopyDest = false;
+        auto tagCmdList = fResource->cmdList;
 
         // SDK version 2.1.1 fixes those issues
         if (version < feature_version { 1, 2, 2 })
@@ -1554,18 +1727,21 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
             // HACK: XeFG docs lie and cmd list is technically required as it checks for it
             // But it doesn't seem to use it when the validity is UNTIL_NEXT_PRESENT
             // https://github.com/intel/xess/issues/45
-            if (fResource->cmdList == nullptr && resourceParam.validity == XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT)
-                fResource->cmdList = (ID3D12GraphicsCommandList*) 1;
+            // Not stored, a later re-tag would use it for a barrier
+            if (tagCmdList == nullptr && resourceParam.validity == XEFG_SWAPCHAIN_RV_UNTIL_NEXT_PRESENT)
+                tagCmdList = (ID3D12GraphicsCommandList*) 1;
 
             // HACK: XeFG seems to crash if the resource is in COPY_SOURCE state
             // even though the docs say it's the preferred state
             // https://github.com/intel/xess/issues/47
-            if (inputResource->state == D3D12_RESOURCE_STATE_COPY_SOURCE)
+            // Tagged resource can be our flip or invert copy
+            if (taggedState == D3D12_RESOURCE_STATE_COPY_SOURCE && inputResource->cmdList != nullptr)
             {
-                ResourceBarrier(inputResource->cmdList, inputResource->resource, inputResource->state,
+                ResourceBarrier(inputResource->cmdList, resourceParam.pResource, taggedState,
                                 D3D12_RESOURCE_STATE_COPY_DEST);
 
                 resourceParam.incomingState = D3D12_RESOURCE_STATE_COPY_DEST;
+                movedToCopyDest = true;
             }
         }
 
@@ -1573,31 +1749,32 @@ bool XeFG_Dx12::SetResource(Dx12Resource* inputResource)
         if (indexDiff < 0)
             indexDiff += BUFFER_COUNT;
 
+        auto result = XEFG_SWAPCHAIN_RESULT_SUCCESS;
+
         // We will us UI color later with Render UI
         if (type != FG_ResourceType::UIColor ||
             (XeFGProxy::SetUiCompositionState() != nullptr || Config::Instance()->FGDrawUIOverFG.value_or_default()))
         {
             auto frameId = static_cast<uint32_t>(_frameCount - indexDiff);
-            auto result =
-                XeFGProxy::D3D12TagFrameResource()(_swapChainContext, fResource->cmdList, frameId, &resourceParam);
+            result = XeFGProxy::D3D12TagFrameResource()(_swapChainContext, tagCmdList, frameId, &resourceParam);
             LOG_DEBUG("D3D12TagFrameResource, frameId: {}, type: {} result: {} ({})", frameId,
                       magic_enum::enum_name(type), magic_enum::enum_name(result), (int32_t) result);
-
-            if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
-            {
-                State::Instance().fgChanged = true;
-                UpdateTarget();
-                Deactivate();
-
-                return false;
-            }
         }
 
         // Potentially we don't need to restore but do it just to be safe
-        if (inputResource->state == D3D12_RESOURCE_STATE_COPY_SOURCE)
+        if (movedToCopyDest)
         {
-            ResourceBarrier(inputResource->cmdList, inputResource->resource, D3D12_RESOURCE_STATE_COPY_DEST,
-                            inputResource->state);
+            ResourceBarrier(inputResource->cmdList, resourceParam.pResource, D3D12_RESOURCE_STATE_COPY_DEST,
+                            taggedState);
+        }
+
+        if (result != XEFG_SWAPCHAIN_RESULT_SUCCESS)
+        {
+            State::Instance().fgChanged = true;
+            UpdateTarget();
+            Deactivate();
+
+            return false;
         }
 
         SetResourceReady(type, fIndex);
@@ -1637,11 +1814,15 @@ bool XeFG_Dx12::ReleaseSwapchain(HWND hwnd)
 
     if (!State::Instance().isShuttingDown)
     {
+        auto fgSwapchain = State::Instance().currentFGSwapchain;
+        State::Instance().currentFGSwapchain = nullptr;
+
         if (_swapChainContext != nullptr)
             DestroySwapchainContext();
 
-        _swapChainContext = nullptr;
-        State::Instance().currentFGSwapchain = nullptr;
+        // Destroy failed, the context still owns the swapchain and the window
+        if (_swapChainContext != nullptr)
+            State::Instance().currentFGSwapchain = fgSwapchain;
     }
 
     ReleaseObjects();

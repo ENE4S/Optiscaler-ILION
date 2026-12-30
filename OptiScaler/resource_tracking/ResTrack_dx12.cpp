@@ -4,6 +4,7 @@
 #include <Config.h>
 #include <State.h>
 #include <Util.h>
+#include <hooks/D3D12_Hooks.h>
 
 #include <menu/menu_overlay_dx.h>
 
@@ -568,21 +569,13 @@ void ResTrack_Dx12::hkCreateRenderTargetView(ID3D12Device* This, ID3D12Resource*
                                              D3D12_RENDER_TARGET_VIEW_DESC* pDesc,
                                              D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
-    // force hdr for swapchain buffer
-    if (pResource != nullptr && pDesc != nullptr && Config::Instance()->ForceHDR.value_or_default())
+    // force hdr for swapchain buffer, the game's desc can be read only
+    D3D12_RENDER_TARGET_VIEW_DESC hdrDesc {};
+    if (pDesc != nullptr && D3D12Hooks::IsForcedHDRBuffer(pResource))
     {
-        for (size_t i = 0; i < State::Instance().scBuffers.size(); i++)
-        {
-            if (State::Instance().scBuffers[i] == pResource)
-            {
-                if (Config::Instance()->UseHDR10.value_or_default())
-                    pDesc->Format = DXGI_FORMAT_R10G10B10A2_UNORM;
-                else
-                    pDesc->Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-
-                break;
-            }
-        }
+        hdrDesc = *pDesc;
+        hdrDesc.Format = D3D12Hooks::ForcedHDRFormat();
+        pDesc = &hdrDesc;
     }
 
     o_CreateRenderTargetView(This, pResource, pDesc, DestDescriptor);
@@ -598,9 +591,6 @@ void ResTrack_Dx12::hkCreateRenderTargetView(ID3D12Device* This, ID3D12Resource*
         return;
     }
 
-    // if (!CheckResource(pResource))
-    //     return;
-
     auto heap = GetHeapByCpuHandleRTV(DestDescriptor.ptr);
     if (heap != nullptr)
     {
@@ -608,31 +598,19 @@ void ResTrack_Dx12::hkCreateRenderTargetView(ID3D12Device* This, ID3D12Resource*
         resInfo.captureInfo = CaptureInfo::CreateRTV;
         heap->SetByCpuHandle(DestDescriptor.ptr, resInfo);
     }
-    // else
-    //{
-    //     LOG_TRACK("Heap not found for RTV: {:X}", DestDescriptor.ptr);
-    // }
 }
 
 void ResTrack_Dx12::hkCreateShaderResourceView(ID3D12Device* This, ID3D12Resource* pResource,
                                                D3D12_SHADER_RESOURCE_VIEW_DESC* pDesc,
                                                D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
-    // force hdr for swapchain buffer
-    if (pResource != nullptr && pDesc != nullptr && Config::Instance()->ForceHDR.value_or_default())
+    // force hdr for swapchain buffer, the game's desc can be read only
+    D3D12_SHADER_RESOURCE_VIEW_DESC hdrDesc {};
+    if (pDesc != nullptr && D3D12Hooks::IsForcedHDRBuffer(pResource))
     {
-        for (size_t i = 0; i < State::Instance().scBuffers.size(); i++)
-        {
-            if (State::Instance().scBuffers[i] == pResource)
-            {
-                if (Config::Instance()->UseHDR10.value_or_default())
-                    pDesc->Format = DXGI_FORMAT_R10G10B10A2_UNORM;
-                else
-                    pDesc->Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-
-                break;
-            }
-        }
+        hdrDesc = *pDesc;
+        hdrDesc.Format = D3D12Hooks::ForcedHDRFormat();
+        pDesc = &hdrDesc;
     }
 
     o_CreateShaderResourceView(This, pResource, pDesc, DestDescriptor);
@@ -648,9 +626,6 @@ void ResTrack_Dx12::hkCreateShaderResourceView(ID3D12Device* This, ID3D12Resourc
         return;
     }
 
-    // if (!CheckResource(pResource))
-    //     return;
-
     auto heap = GetHeapByCpuHandleSRV(DestDescriptor.ptr);
     if (heap != nullptr)
     {
@@ -658,10 +633,6 @@ void ResTrack_Dx12::hkCreateShaderResourceView(ID3D12Device* This, ID3D12Resourc
         resInfo.captureInfo = CaptureInfo::CreateSRV;
         heap->SetByCpuHandle(DestDescriptor.ptr, resInfo);
     }
-    // else
-    //{
-    //     LOG_TRACK("Heap not found for SRV: {:X}", DestDescriptor.ptr);
-    // }
 }
 
 void ResTrack_Dx12::hkCreateUnorderedAccessView(ID3D12Device* This, ID3D12Resource* pResource,
@@ -669,20 +640,13 @@ void ResTrack_Dx12::hkCreateUnorderedAccessView(ID3D12Device* This, ID3D12Resour
                                                 D3D12_UNORDERED_ACCESS_VIEW_DESC* pDesc,
                                                 D3D12_CPU_DESCRIPTOR_HANDLE DestDescriptor)
 {
-    if (pResource != nullptr && pDesc != nullptr && Config::Instance()->ForceHDR.value_or_default())
+    // force hdr for swapchain buffer, the game's desc can be read only
+    D3D12_UNORDERED_ACCESS_VIEW_DESC hdrDesc {};
+    if (pDesc != nullptr && D3D12Hooks::IsForcedHDRBuffer(pResource))
     {
-        for (size_t i = 0; i < State::Instance().scBuffers.size(); i++)
-        {
-            if (State::Instance().scBuffers[i] == pResource)
-            {
-                if (Config::Instance()->UseHDR10.value_or_default())
-                    pDesc->Format = DXGI_FORMAT_R10G10B10A2_UNORM;
-                else
-                    pDesc->Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-
-                break;
-            }
-        }
+        hdrDesc = *pDesc;
+        hdrDesc.Format = D3D12Hooks::ForcedHDRFormat();
+        pDesc = &hdrDesc;
     }
 
     o_CreateUnorderedAccessView(This, pResource, pCounterResource, pDesc, DestDescriptor);
@@ -698,9 +662,6 @@ void ResTrack_Dx12::hkCreateUnorderedAccessView(ID3D12Device* This, ID3D12Resour
         return;
     }
 
-    // if (!CheckResource(pResource))
-    //     return;
-
     auto heap = GetHeapByCpuHandleUAV(DestDescriptor.ptr);
     if (heap != nullptr)
     {
@@ -708,10 +669,6 @@ void ResTrack_Dx12::hkCreateUnorderedAccessView(ID3D12Device* This, ID3D12Resour
         resInfo.captureInfo = CaptureInfo::CreateUAV;
         heap->SetByCpuHandle(DestDescriptor.ptr, resInfo);
     }
-    // else
-    //{
-    //     LOG_TRACK("Heap not found for UAV: {:X}", DestDescriptor.ptr);
-    // }
 }
 
 #pragma endregion
@@ -774,16 +731,23 @@ HRESULT ResTrack_Dx12::hkCreateDescriptorHeap(ID3D12Device* This, D3D12_DESCRIPT
 
         if (!o_HeapRelease)
         {
-            PVOID* vtbl = *(PVOID**) heap;
-            o_HeapRelease = (PFN_HeapRelease) vtbl[2];
-            DetourTransactionBegin();
-            DetourUpdateThread(GetCurrentThread());
-            DetourAttach(&(PVOID&) o_HeapRelease, hkHeapRelease);
-            auto detourResult = DetourTransactionCommit();
-            if (detourResult != NO_ERROR)
+            // Heaps can be created on several threads, only one may hook
+            static std::mutex heapReleaseHookMutex;
+            std::scoped_lock hookLock(heapReleaseHookMutex);
+
+            if (!o_HeapRelease)
             {
-                LOG_ERROR("Failed to hook Heap Release: {:X}", detourResult);
-                o_HeapRelease = nullptr;
+                PVOID* vtbl = *(PVOID**) heap;
+                o_HeapRelease = (PFN_HeapRelease) vtbl[2];
+                DetourTransactionBegin();
+                DetourUpdateThread(GetCurrentThread());
+                DetourAttach(&(PVOID&) o_HeapRelease, hkHeapRelease);
+                auto detourResult = DetourTransactionCommit();
+                if (detourResult != NO_ERROR)
+                {
+                    LOG_ERROR("Failed to hook Heap Release: {:X}", detourResult);
+                    o_HeapRelease = nullptr;
+                }
             }
         }
 
@@ -791,8 +755,15 @@ HRESULT ResTrack_Dx12::hkCreateDescriptorHeap(ID3D12Device* This, D3D12_DESCRIPT
         auto numDescriptors = pDescriptorHeapDesc->NumDescriptors;
         auto cpuStart = (SIZE_T) (heap->GetCPUDescriptorHandleForHeapStart().ptr);
         auto cpuEnd = cpuStart + (increment * numDescriptors);
-        auto gpuStart = (SIZE_T) (heap->GetGPUDescriptorHandleForHeapStart().ptr);
-        auto gpuEnd = gpuStart + (increment * numDescriptors);
+        // Only shader visible heaps have GPU handles
+        SIZE_T gpuStart = 0;
+        SIZE_T gpuEnd = 0;
+
+        if (pDescriptorHeapDesc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)
+        {
+            gpuStart = (SIZE_T) (heap->GetGPUDescriptorHandleForHeapStart().ptr);
+            gpuEnd = gpuStart + (increment * numDescriptors);
+        }
         auto type = (UINT) pDescriptorHeapDesc->Type;
 
         LOG_TRACE("Heap: {:X}, Heap type: {}, Cpu: {}-{}, Gpu: {}-{}, Desc count: {}", (size_t) *ppvHeap, type,
@@ -835,8 +806,8 @@ HRESULT ResTrack_Dx12::hkCreateDescriptorHeap(ID3D12Device* This, D3D12_DESCRIPT
         if (ppvHeap != nullptr && *ppvHeap != nullptr)
         {
             auto heap = (ID3D12DescriptorHeap*) (*ppvHeap);
-            LOG_TRACE("Skipping, Heap type: {}, Cpu: {}, Gpu: {}", (UINT) pDescriptorHeapDesc->Type,
-                      heap->GetCPUDescriptorHandleForHeapStart().ptr, heap->GetGPUDescriptorHandleForHeapStart().ptr);
+            LOG_TRACE("Skipping, Heap type: {}, Cpu: {}", (UINT) pDescriptorHeapDesc->Type,
+                      heap->GetCPUDescriptorHandleForHeapStart().ptr);
         }
     }
 
@@ -1073,20 +1044,10 @@ void ResTrack_Dx12::RemoveBindingState(ID3D12GraphicsCommandList* commandList)
     shard.map.erase(commandList);
 }
 
-void ResTrack_Dx12::ClearBindingStates()
+// Table and render target binds skip the lock while Hudfix is off, heaps and root signatures are always recorded
+static bool RecordsBinds()
 {
-    if (!_useShards)
-    {
-        std::lock_guard<std::mutex> lock(_bindingStateMutex);
-        _bindingStates.clear();
-        return;
-    }
-
-    for (auto& shard : _bindingShards)
-    {
-        std::lock_guard<BindingStateMutex> lock(shard.mutex);
-        shard.map.clear();
-    }
+    return Config::Instance()->FGHUDFix.value_or_default() && Config::Instance()->IsFGEnabled();
 }
 
 CommandListBindingState* ResTrack_Dx12::GetOrCreateBindingState(ID3D12GraphicsCommandList* commandList)
@@ -1697,7 +1658,7 @@ void ResTrack_Dx12::hkSetGraphicsRootDescriptorTable(ID3D12GraphicsCommandList* 
                                                      D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor)
 {
     bool persistentBinding = false;
-    if (This != MenuOverlayDx::MenuCommandList() && !Hudfix_Dx12::SkipHudlessChecks())
+    if (This != MenuOverlayDx::MenuCommandList() && !Hudfix_Dx12::SkipHudlessChecks() && RecordsBinds())
     {
         if (auto* state = GetOrCreateBindingState(This);
             state != nullptr && RootParameterIndex < CommandListBindingState::MAX_ROOT_PARAMETERS)
@@ -1834,7 +1795,7 @@ void ResTrack_Dx12::hkOMSetRenderTargets(ID3D12GraphicsCommandList* This, UINT N
                                          D3D12_CPU_DESCRIPTOR_HANDLE* pDepthStencilDescriptor)
 {
     bool persistentBinding = false;
-    if (This != MenuOverlayDx::MenuCommandList() && !Hudfix_Dx12::SkipHudlessChecks())
+    if (This != MenuOverlayDx::MenuCommandList() && !Hudfix_Dx12::SkipHudlessChecks() && RecordsBinds())
     {
         if (auto* state = GetOrCreateBindingState(This); state != nullptr)
         {
@@ -1984,7 +1945,7 @@ void ResTrack_Dx12::hkSetComputeRootDescriptorTable(ID3D12GraphicsCommandList* T
                                                     D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor)
 {
     bool persistentBinding = false;
-    if (This != MenuOverlayDx::MenuCommandList() && !Hudfix_Dx12::SkipHudlessChecks())
+    if (This != MenuOverlayDx::MenuCommandList() && !Hudfix_Dx12::SkipHudlessChecks() && RecordsBinds())
     {
         if (auto* state = GetOrCreateBindingState(This);
             state != nullptr && RootParameterIndex < CommandListBindingState::MAX_ROOT_PARAMETERS)
@@ -2472,6 +2433,12 @@ void ResTrack_Dx12::hkDispatch(ID3D12GraphicsCommandList* This, UINT ThreadGroup
 
 void ResTrack_Dx12::HookCommandList(ID3D12Device* InDevice)
 {
+    if (o_OMSetRenderTargets != nullptr)
+        return;
+
+    // Devices can be created on several threads, only one may hook
+    static std::mutex hookMutex;
+    std::scoped_lock hookLock(hookMutex);
 
     if (o_OMSetRenderTargets != nullptr)
         return;
@@ -2579,6 +2546,13 @@ void ResTrack_Dx12::HookDevice(ID3D12Device* device)
     if (device == nullptr)
         return;
 
+    // Devices can be created on several threads, only one may hook
+    static std::mutex hookMutex;
+    std::scoped_lock hookLock(hookMutex);
+
+    if (o_CreateDescriptorHeap != nullptr)
+        return;
+
     bool initializeTracking = false;
     {
         std::unique_lock lock(_heapRegistryMutex);
@@ -2676,163 +2650,6 @@ void ResTrack_Dx12::HookDevice(ID3D12Device* device)
     }
 
     HookCommandList(device);
-}
-
-void ResTrack_Dx12::ReleaseDeviceHooks()
-{
-    LOG_DEBUG("");
-
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_CreateDescriptorHeap != nullptr)
-        DetourDetach(&(PVOID&) o_CreateDescriptorHeap, hkCreateDescriptorHeap);
-
-    if (o_CreateRenderTargetView != nullptr)
-        DetourDetach(&(PVOID&) o_CreateRenderTargetView, hkCreateRenderTargetView);
-
-    if (o_CreateShaderResourceView != nullptr)
-        DetourDetach(&(PVOID&) o_CreateShaderResourceView, hkCreateShaderResourceView);
-
-    if (o_CreateUnorderedAccessView != nullptr)
-        DetourDetach(&(PVOID&) o_CreateUnorderedAccessView, hkCreateUnorderedAccessView);
-
-    if (o_CopyDescriptors != nullptr)
-        DetourDetach(&(PVOID&) o_CopyDescriptors, hkCopyDescriptors);
-
-    if (o_CopyDescriptorsSimple != nullptr)
-        DetourDetach(&(PVOID&) o_CopyDescriptorsSimple, hkCopyDescriptorsSimple);
-
-    // CommandList
-    if (o_Reset != nullptr)
-        DetourDetach(&(PVOID&) o_Reset, hkReset);
-    if (o_ClearState != nullptr)
-        DetourDetach(&(PVOID&) o_ClearState, hkClearState);
-
-    if (o_OMSetRenderTargets != nullptr)
-        DetourDetach(&(PVOID&) o_OMSetRenderTargets, hkOMSetRenderTargets);
-
-    if (o_SetGraphicsRootDescriptorTable != nullptr)
-        DetourDetach(&(PVOID&) o_SetGraphicsRootDescriptorTable, hkSetGraphicsRootDescriptorTable);
-
-    if (o_SetComputeRootDescriptorTable != nullptr)
-        DetourDetach(&(PVOID&) o_SetComputeRootDescriptorTable, hkSetComputeRootDescriptorTable);
-
-    if (o_DrawIndexedInstanced != nullptr)
-        DetourDetach(&(PVOID&) o_DrawIndexedInstanced, hkDrawIndexedInstanced);
-
-    if (o_DrawInstanced != nullptr)
-        DetourDetach(&(PVOID&) o_DrawInstanced, hkDrawInstanced);
-
-    if (o_Dispatch != nullptr)
-        DetourDetach(&(PVOID&) o_Dispatch, hkDispatch);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook DX12 methods: {:X}", detourResult);
-    }
-    else
-    {
-        // Device
-        o_CreateDescriptorHeap = nullptr;
-        o_CreateRenderTargetView = nullptr;
-        o_CreateShaderResourceView = nullptr;
-        o_CreateUnorderedAccessView = nullptr;
-        o_CopyDescriptors = nullptr;
-        o_CopyDescriptorsSimple = nullptr;
-
-        // CommandList
-        o_Reset = nullptr;
-        o_ClearState = nullptr;
-        o_OMSetRenderTargets = nullptr;
-        o_SetGraphicsRootDescriptorTable = nullptr;
-        o_SetComputeRootDescriptorTable = nullptr;
-        o_DrawIndexedInstanced = nullptr;
-        o_DrawInstanced = nullptr;
-        o_Dispatch = nullptr;
-
-        _bindingTrackingEnabled.store(false, std::memory_order_release);
-        ClearBindingStates();
-    }
-}
-
-void ResTrack_Dx12::ReleaseHooks()
-{
-    LOG_DEBUG("");
-
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    // if (o_CreateDescriptorHeap != nullptr)
-    //     DetourDetach(&(PVOID&) o_CreateDescriptorHeap, hkCreateDescriptorHeap);
-
-    // if (o_CreateRenderTargetView != nullptr)
-    //     DetourDetach(&(PVOID&) o_CreateRenderTargetView, hkCreateRenderTargetView);
-
-    // if (o_CreateShaderResourceView != nullptr)
-    //     DetourDetach(&(PVOID&) o_CreateShaderResourceView, hkCreateShaderResourceView);
-
-    // if (o_CreateUnorderedAccessView != nullptr)
-    //     DetourDetach(&(PVOID&) o_CreateUnorderedAccessView, hkCreateUnorderedAccessView);
-
-    // if (o_CopyDescriptors != nullptr)
-    //     DetourDetach(&(PVOID&) o_CopyDescriptors, hkCopyDescriptors);
-
-    // if (o_CopyDescriptorsSimple != nullptr)
-    //     DetourDetach(&(PVOID&) o_CopyDescriptorsSimple, hkCopyDescriptorsSimple);
-
-    // o_CreateDescriptorHeap = nullptr;
-    // o_CreateRenderTargetView = nullptr;
-    // o_CreateShaderResourceView = nullptr;
-    // o_CreateUnorderedAccessView = nullptr;
-    // o_CopyDescriptors = nullptr;
-    // o_CopyDescriptorsSimple = nullptr;
-
-    if (o_Reset != nullptr)
-        DetourDetach(&(PVOID&) o_Reset, hkReset);
-
-    if (o_ClearState != nullptr)
-        DetourDetach(&(PVOID&) o_ClearState, hkClearState);
-
-    if (o_OMSetRenderTargets != nullptr)
-        DetourDetach(&(PVOID&) o_OMSetRenderTargets, hkOMSetRenderTargets);
-
-    if (o_SetGraphicsRootDescriptorTable != nullptr)
-        DetourDetach(&(PVOID&) o_SetGraphicsRootDescriptorTable, hkSetGraphicsRootDescriptorTable);
-
-    if (o_SetComputeRootDescriptorTable != nullptr)
-        DetourDetach(&(PVOID&) o_SetComputeRootDescriptorTable, hkSetComputeRootDescriptorTable);
-
-    if (o_DrawIndexedInstanced != nullptr)
-        DetourDetach(&(PVOID&) o_DrawIndexedInstanced, hkDrawIndexedInstanced);
-
-    if (o_DrawInstanced != nullptr)
-        DetourDetach(&(PVOID&) o_DrawInstanced, hkDrawInstanced);
-
-    if (o_Dispatch != nullptr)
-        DetourDetach(&(PVOID&) o_Dispatch, hkDispatch);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook CommandList methods: {:X}", detourResult);
-    }
-    else
-    {
-        o_Reset = nullptr;
-        o_ClearState = nullptr;
-        o_OMSetRenderTargets = nullptr;
-        o_SetGraphicsRootDescriptorTable = nullptr;
-        o_SetComputeRootDescriptorTable = nullptr;
-        o_DrawIndexedInstanced = nullptr;
-        o_DrawInstanced = nullptr;
-        o_Dispatch = nullptr;
-
-        _bindingTrackingEnabled.store(false, std::memory_order_release);
-
-        ClearBindingStates();
-    }
 }
 
 void ResTrack_Dx12::ClearPossibleHudless()

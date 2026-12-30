@@ -12,12 +12,12 @@
 #include <proxies/XeSS_Proxy.h>
 #include <proxies/XeFG_Proxy.h>
 #include <proxies/XeLL_Proxy.h>
-#include <proxies/NVNGX_Proxy.h>
+#include <inputs/FG/XeFG_Inputs_Dx12.h>
+#include <proxies/Nvngx_Proxy.h>
 #include <proxies/FfxApi_Proxy.h>
 
 #include <inputs/FSR2_Dx12.h>
 #include <inputs/FSR3_Dx12.h>
-#include <inputs/FfxApiExe_Dx12.h>
 
 #include <spoofing/Dxgi_Spoofing.h>
 
@@ -27,28 +27,90 @@
 #include <hooks/Vulkan_Hooks.h>
 #include <hooks/Gdi32_Hooks.h>
 #include <hooks/Streamline_Hooks.h>
+#include <framegen/nvngx/Nvngx_HelixSR.h>
+#include <framegen/nvngx/Nvngx_XeMfgXmx.h>
+#include <hooks/Amdxc64_Hooks.h>
 
-#include <fsr4/FSR4ModelSelection.h>
-#include <fsr4/FSR4Upgrade.h>
 #include <misc/IdentifyGpu.h>
 #include <low_latency/input/input_uell.h>
 
 // #define LOG_LIB_OPERATIONS
 
-HMODULE LibraryLoadHooks::LoadLibraryCheckA(std::string libName, LPCSTR lpLibFullPath)
+namespace
 {
-    auto fullPath = std::string(lpLibFullPath);
+bool IsInSystemDirectory(const std::filesystem::path& path)
+{
+    static const std::wstring sysDir = []
+    {
+        wchar_t buffer[MAX_PATH] {};
+        GetSystemDirectoryW(buffer, MAX_PATH);
+        auto dir = std::filesystem::path(buffer).lexically_normal().wstring();
+        to_lower_in_place(dir);
+        return dir;
+    }();
 
-    return LoadLibraryCheckW(string_to_wstring(libName), string_to_wstring(fullPath).c_str());
+    if (!path.has_parent_path())
+        return false;
+
+    auto dir = path.parent_path().lexically_normal().wstring();
+    to_lower_in_place(dir);
+    return dir == sysDir;
 }
+
+bool IsSystemModule(HMODULE module)
+{
+    wchar_t modulePath[MAX_PATH] {};
+    if (module == nullptr || GetModuleFileNameW(module, modulePath, MAX_PATH) == 0)
+        return false;
+
+    return IsInSystemDirectory(modulePath);
+}
+} // namespace
 
 HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibFullPath)
 {
     auto libNameA = wstring_to_string(libName);
 
+    // The external D3D12 shim itself uses a locally supplied CUDA NGX core.
+    // Keep that exact absolute path distinct from game-facing NGX interception.
+    if (State::Instance().dlssExternalBackend)
+    {
+        // ILION 1.5.4: the path goes on the heap. A 64 KB array here made every LoadLibrary through this hook ask 64 KB
+        // of stack, even with this branch off, and small-stack threads (WinHTTP's, which Kerosene starts) overflowed
+        const auto needed = GetEnvironmentVariableW(L"D4R_NGX_CORE", nullptr, 0);
+        if (needed > 1 && needed <= 32768)
+        {
+            std::wstring corePath(needed, L'\0');
+            const auto length = GetEnvironmentVariableW(L"D4R_NGX_CORE", corePath.data(), needed);
+            corePath.resize(length < needed ? length : 0);
+            if (!corePath.empty() &&
+                Util::ToLower(std::filesystem::path(libName).lexically_normal().wstring()) ==
+                    Util::ToLower(std::filesystem::path(corePath).lexically_normal().wstring()))
+                return nullptr;
+        }
+    }
+
 #ifdef LOG_LIB_OPERATIONS
     LOG_TRACE("{}", libNameA);
 #endif
+
+    // ILION dev.51-exp3: NVIDIA FG Lite. HelixSR's frame generation loads NVIDIA's NGX core (helixsr-fg\_nvngx.dll) by
+    // its full path; answering that with this DLL made HelixSR call ILION, which called HelixSR again, and the game
+    // hung at start (Cyberpunk: "ngx: init (ext)"). Files under HelixSR's folder load as they are, as HelixSR Scaler does
+    if (const auto helixFolder = Nvngx_HelixSR::LoadedFolder();
+        !helixFolder.empty() && Util::IsSubpath(std::filesystem::path(libName), helixFolder))
+    {
+        LOG_INFO("{} is HelixSR's (NVIDIA FG Lite): loaded as it is", libNameA);
+        return nullptr;
+    }
+
+    // ILION v1.4.0: XeMFG XMX loads its own libxess_fg.dll from its folder: loaded as it is
+    if (const auto xmxFolder = Nvngx_XeMfgXmx::LoadedFolder();
+        !xmxFolder.empty() && Util::IsSubpath(std::filesystem::path(libName), xmxFolder))
+    {
+        LOG_INFO("{} is XeMFG XMX's: loaded as it is", libNameA);
+        return nullptr;
+    }
 
     // C:\\Path\\like\\this.dll
     auto path = std::filesystem::path(libName).lexically_normal();
@@ -61,16 +123,10 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
 
     const bool pathInsideLocalSlPath = Util::IsSubpath(path, normalizedLocalSlPath);
 
-    // exe path
-    auto exePath = Util::ExePath().parent_path().wstring();
-
-    for (size_t i = 0; i < exePath.size(); i++)
-        exePath[i] = std::tolower(exePath[i]);
-
-    auto pos = libName.rfind(exePath);
+    const bool pathInsideExePath = Util::IsSubpath(path, Util::ExePath().parent_path());
 
     if (Config::Instance()->EnableDlssInputs.value_or_default() && CheckDllNameW(&libName, &nvngxNamesW) &&
-        (!Config::Instance()->HookOriginalNvngxOnly.value_or_default() || pos == std::string::npos))
+        (!Config::Instance()->HookOriginalNvngxOnly.value_or_default() || !pathInsideExePath))
     {
         LOG_INFO("nvngx call: {0}, returning this dll!", libNameA);
 
@@ -83,6 +139,16 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     if ((State::Instance().workingMode != WorkingMode::Dxgi || !State::Instance().skipDxgiLoadChecks) &&
         CheckDllNameW(&libName, &dllNamesW))
     {
+        // A load by system directory path wants the system dll. When the chained original is not the system one
+        // (DXVK's dxgi as dxgi-original.dll) serving Opti would hand it that original instead. The Vulkan loader
+        // enumerates adapters through system dxgi while DXVK creates its instance, so that re-enters DXVK and
+        // deadlocks.
+        if (IsInSystemDirectory(path) && !IsSystemModule(originalModule))
+        {
+            LOG_INFO("{} call, original is not the system dll, loading the system dll", libNameA);
+            return NtdllProxy::LoadLibraryExW_Ldr(libName.c_str(), NULL, 0);
+        }
+
         if (!State::Instance().ServeOriginal())
         {
             LOG_INFO("{} call, returning this dll!", libNameA);
@@ -132,9 +198,14 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     // NvApi64.dll
     if (CheckDllNameW(&libName, &nvapiNamesW))
     {
+        // An explicit external CUDA backend owns its NVAPI topology provider.
+        // Returning OptiScaler's fake-NVAPI would replace that provider and can
+        // recurse into DXGI while the NGX loader holds the loader lock.
+        if (State::Instance().dlssExternalBackend)
+            return nullptr; // Continue through the original loader.
         LOG_INFO("{} call!", libNameA);
 
-        return LibraryLoadHooks::LoadNvApi();
+        return LibraryLoadHooks::LoadNvApi(lpLibFullPath);
     }
 
     // Hook SL from local path if using Nvngx FG (and probably upgrading SL for it)
@@ -145,14 +216,63 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     {
         auto streamlineModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
 
-        if (streamlineModule != nullptr && streamlineModule != State::Instance().optiSlInterposer)
+        const auto optiInterposer = State::Instance().optiSlInterposer;
+
+        // A bare-name load can return Opti's already initialized interposer instead of the game's.
+        // Only resolve the collision after the original load actually returned that module.
+        const std::filesystem::path requestedPath(lpLibFullPath);
+        if (streamlineModule != nullptr && streamlineModule == optiInterposer && !requestedPath.has_parent_path() &&
+            !requestedPath.has_root_path())
+        {
+            // Restrict the fallback to the game's exe directory, avoiding an unrestricted DLL search.
+            const auto gameInterposerPath = Util::ExePath().parent_path() / L"sl.interposer.dll";
+            std::error_code ec;
+            if (gameInterposerPath.is_absolute() && !Util::IsSubpath(gameInterposerPath, normalizedLocalSlPath) &&
+                std::filesystem::is_regular_file(gameInterposerPath, ec))
+            {
+                auto gameModule = NtdllProxy::LoadLibraryExW_Ldr(gameInterposerPath.c_str(), NULL, 0);
+                if (gameModule != nullptr && gameModule != optiInterposer)
+                {
+                    // The original load acquired a reference. Return only the game's load reference.
+                    NtdllProxy::FreeLibrary_Ldr(streamlineModule);
+                    streamlineModule = gameModule;
+                    LOG_INFO(L"Redirected sl.interposer.dll to the game's interposer: {}",
+                             gameInterposerPath.wstring());
+                }
+                else if (gameModule != nullptr)
+                {
+                    // The explicit load resolved to the same module; release only its extra reference.
+                    NtdllProxy::FreeLibrary_Ldr(gameModule);
+                    LOG_WARN("Game interposer resolved to Opti's module; retaining the original load");
+                }
+                else
+                {
+                    const auto error = GetLastError();
+                    LOG_WARN(L"Failed to load game interposer: {} (error {}); retaining the original load",
+                             gameInterposerPath.wstring(), error);
+                }
+            }
+            else
+            {
+                LOG_WARN(L"No separate game interposer at {}; retaining the original load",
+                         gameInterposerPath.wstring());
+            }
+        }
+
+        if (streamlineModule != nullptr && streamlineModule != optiInterposer)
         {
             StreamlineHooks::hookInterposer(streamlineModule);
             slInterposerModule = streamlineModule;
         }
-        else
+
+        else if (streamlineModule == nullptr)
+
         {
             LOG_ERROR("Trying to load dll: {}", libNameA);
+        }
+        else
+        {
+            LOG_DEBUG("Not hooking Opti's own sl.interposer.dll");
         }
 
         return streamlineModule;
@@ -164,9 +284,9 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     if (shouldHookSl && (CheckDllNameW(&libName, &slDlssNamesW) ||
                          (normalizedPath.contains(L"\\versions\\") && normalizedPath.contains(L"\\sl_dlss_0"))))
     {
-        std::scoped_lock lock(StreamlineHooks::mutexHookDlss);
-
         auto dlssModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
+
+        std::scoped_lock lock(StreamlineHooks::mutexHookDlss);
 
         if (dlssModule != nullptr)
         {
@@ -180,14 +300,30 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
         return dlssModule;
     }
 
+    // sl.dlss_d.dll
+    if (shouldHookSl && (CheckDllNameW(&libName, &slDlssdNamesW) ||
+                         (normalizedPath.contains(L"\\versions\\") && normalizedPath.contains(L"\\sl_dlss_d_"))))
+    {
+        auto dlssdModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
+
+        std::scoped_lock lock(StreamlineHooks::mutexHookDlssd);
+
+        if (dlssdModule != nullptr)
+            StreamlineHooks::hookDlssd(dlssdModule);
+        else
+            LOG_ERROR("Trying to load dll as sl.dlss_d: {}", libNameA);
+
+        return dlssdModule;
+    }
+
     // sl.dlss_g.dll
     if ((CheckDllNameW(&libName, &slDlssgNamesW) ||
          (normalizedPath.contains(L"\\versions\\") && normalizedPath.contains(L"\\sl_dlss_g_"))))
     {
+        auto dlssgModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
+
         std::scoped_lock lock1(StreamlineHooks::mutexHookDlssg);
         std::scoped_lock lock2(StreamlineHooks::mutexHookLocalDlssg);
-
-        auto dlssgModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
 
         if (dlssgModule != nullptr)
         {
@@ -210,9 +346,9 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     if (shouldHookSl && (CheckDllNameW(&libName, &slReflexNamesW) ||
                          (normalizedPath.contains(L"\\versions\\") && normalizedPath.contains(L"\\sl_reflex_"))))
     {
-        std::scoped_lock lock(StreamlineHooks::mutexHookReflex);
-
         auto reflexModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
+
+        std::scoped_lock lock(StreamlineHooks::mutexHookReflex);
 
         if (reflexModule != nullptr && reflexModule != State::Instance().optiSlReflex)
         {
@@ -230,9 +366,9 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     if (shouldHookSl && (CheckDllNameW(&libName, &slPclNamesW) ||
                          (normalizedPath.contains(L"\\versions\\") && normalizedPath.contains(L"\\sl_pcl_"))))
     {
-        std::scoped_lock lock(StreamlineHooks::mutexHookPcl);
-
         auto pclModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
+
+        std::scoped_lock lock(StreamlineHooks::mutexHookPcl);
 
         if (pclModule != nullptr && pclModule != State::Instance().optiSlPCL)
         {
@@ -250,9 +386,9 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     if (shouldHookSl && (CheckDllNameW(&libName, &slCommonNamesW) ||
                          (normalizedPath.contains(L"\\versions\\") && normalizedPath.contains(L"\\sl_common_"))))
     {
-        std::scoped_lock lock(StreamlineHooks::mutexHookCommon);
-
         auto commonModule = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
+
+        std::scoped_lock lock(StreamlineHooks::mutexHookCommon);
 
         if (commonModule != nullptr && commonModule != State::Instance().optiSlCommon)
         {
@@ -277,6 +413,12 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     if (CheckDllNameW(&libName, &blockedDllNamesW))
     {
         LOG_DEBUG("Blocking dll: {}", wstring_to_string(libName));
+
+        // MacType injects through a global window hook, win32k retries the blocked load
+        // for every hooked message and that costs a lot of performance with high polling rate mice
+        if (normalizedPath.contains(L"mactype"))
+            macTypeRejections.fetch_add(1, std::memory_order_relaxed);
+
         return (HMODULE) 1337;
     }
     else if (Config::Instance()->DisableOverlays.value_or_default() && CheckDllNameW(&libName, &blockOverlayNamesW))
@@ -308,24 +450,40 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
 
         if (module != nullptr)
         {
-            if (DxgiProxy::Module() != nullptr)
+            // The Steam overlay Vulkan layer loads the overlay dll from inside vkCreateInstance. With DXVK's dxgi that
+            // instance creation runs inside a factory creation of this thread (the game, IdentifyGpu, Opti's factory
+            // hooks) and creating another factory there re-enters DXVK's instance creation and deadlocks.
+            if (State::Instance().creatingD3DDevice || State::Instance().creatingVulkanInstance)
+            {
+                LOG_DEBUG("Skipping CreateDxgiFactory methods for overlay, a D3D/DXGI/Vulkan creation is in progress");
+            }
+            else if (DxgiProxy::Module() != nullptr)
             {
                 LOG_INFO("Calling CreateDxgiFactory methods for overlay!");
                 IDXGIFactory* factory = nullptr;
                 IDXGIFactory1* factory1 = nullptr;
                 IDXGIFactory2* factory2 = nullptr;
 
-                auto ocResult = DxgiProxy::CreateDxgiFactory_()(__uuidof(factory), &factory);
+                // DXVK's dxgi creates a Vulkan instance here and the Steam overlay Vulkan layer loads the overlay
+                // dll again from inside it, re-entering DXVK's instance creation would deadlock
+                insideThisCode = true;
+                bool factoryCreated = false;
+
+                // As dxgi.dll these resolve to the original's unhooked exports. Mark the creation as Opti's own,
+                // otherwise the Vulkan hooks treat DXVK's instance and device as a Vulkan game's
+                ScopedCreatingD3DDevice creatingD3DDevice {};
+
+                auto ocResult = DxgiProxy::CreateDxgiFactory_Hooked()(__uuidof(factory), &factory);
                 LOG_DEBUG("CreateDxgiFactory result: {:X}", ocResult);
 
                 if (ocResult == S_OK && factory != nullptr)
                 {
-                    insideThisCode = true;
+                    factoryCreated = true;
                     LOG_DEBUG("CreateDxgiFactory ok");
                     factory->Release();
                 }
 
-                ocResult = DxgiProxy::CreateDxgiFactory1_()(__uuidof(factory1), &factory1);
+                ocResult = DxgiProxy::CreateDxgiFactory1_Hooked()(__uuidof(factory1), &factory1);
                 LOG_DEBUG("CreateDxgiFactory1 result: {:X}", ocResult);
 
                 if (ocResult == S_OK && factory1 != nullptr)
@@ -334,7 +492,7 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
                     factory1->Release();
                 }
 
-                ocResult = DxgiProxy::CreateDxgiFactory2_()(0, __uuidof(factory2), &factory2);
+                ocResult = DxgiProxy::CreateDxgiFactory2_Hooked()(0, __uuidof(factory2), &factory2);
                 LOG_DEBUG("CreateDxgiFactory2 result: {:X}", ocResult);
 
                 if (ocResult == S_OK && factory2 != nullptr)
@@ -342,6 +500,8 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
                     LOG_DEBUG("CreateDxgiFactory2 ok");
                     factory2->Release();
                 }
+
+                insideThisCode = factoryCreated;
             }
 
             return module;
@@ -398,7 +558,7 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
 
     if (!State::Instance().skipDxgiLoadChecks && CheckDllNameW(&libName, &dxgiNamesW))
     {
-        auto module = NtdllProxy::LoadLibraryExW_Ldr(libName.c_str(), NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        auto module = NtdllProxy::LoadLibraryExW_Ldr(libName.c_str(), NULL, 0);
 
         if (module != nullptr)
         {
@@ -463,6 +623,14 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
         return module;
     }
 
+    // Also the game's own XeFG, for its XeLL context
+    if (CheckDllNameW(&libName, &xefgNamesW))
+    {
+        auto module = NtdllProxy::LoadLibraryExW_Ldr(lpLibFullPath, NULL, 0);
+        XeFGInputs::Hook(module);
+        return module;
+    }
+
     if (CheckDllNameW(&libName, &xessDx11NamesW))
     {
         if (XeSSProxy::ModuleDx11() != nullptr)
@@ -483,36 +651,7 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
     {
         HMODULE moduleAmdxc64 = nullptr;
 
-        if (Config::Instance()->LoadCustomAmdxc64OnRdna2.value_or_default())
-        {
-            auto allDetectedGpus = IdentifyGpu::getAllGpus();
-            GpuInformation gpuMatchingDriverStore {};
-
-            for (auto& gpu : allDetectedGpus)
-            {
-                // Only grabbing the first one
-                if (Util::IsSubpath(path, gpu.driverStore))
-                {
-                    gpuMatchingDriverStore = gpu;
-                    break;
-                }
-            }
-
-            // kGfx10_3 == RDNA 2
-            if (gpuMatchingDriverStore.amdHwGeneration == device_info::HwGeneration::kGfx10_3)
-            {
-                LOG_INFO("Trying to loading custom amdxc64.dll");
-
-                HMODULE memModule = nullptr;
-                auto& optiPath = Config::Instance()->MainDllPath.value();
-                Util::LoadProxyLibrary(L"amdxc64.dll", L"", optiPath, &memModule, &moduleAmdxc64);
-
-                if (moduleAmdxc64 == nullptr && memModule != nullptr)
-                    moduleAmdxc64 = memModule;
-            }
-        }
-
-        if (moduleAmdxc64 == nullptr && !Config::Instance()->Fsr4DoNotLoadAmdxc64.value_or_default())
+        if (!Config::Instance()->Fsr4DoNotLoadAmdxc64.value_or_default())
             moduleAmdxc64 = NtdllProxy::LoadLibraryExW_Ldr(libName.c_str(), NULL, 0);
 
         if (moduleAmdxc64 != nullptr)
@@ -571,7 +710,11 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
 
     if (CheckDllNameW(&libName, &ffxVkNamesW))
     {
-        if (FfxApiProxy::VkModule() != nullptr)
+        // FFX SDK 2.x and the legacy dll take different backend types, only the input hooks convert between them
+        const bool sameBackend = CheckDllNameW(&libName, &ffxVkLegacyNamesW) != FfxApiProxy::VkModule_BackendV2();
+
+        if (FfxApiProxy::VkModule() != nullptr &&
+            (sameBackend || Config::Instance()->EnableFfxInputs.value_or_default()))
         {
             auto module = NtdllProxy::LoadLibraryExW_Ldr(FfxApiProxy::VkModule_Path().c_str(), NULL, NULL);
             return module;
@@ -581,6 +724,38 @@ HMODULE LibraryLoadHooks::LoadLibraryCheckW(std::wstring libName, LPCWSTR lpLibF
 
         if (module != nullptr)
             FfxApiProxy::InitFfxVk(module);
+
+        return module;
+    }
+
+    if (CheckDllNameW(&libName, &ffxVkUpscalerNamesW))
+    {
+        if (FfxApiProxy::VkModule_SR() != nullptr)
+        {
+            auto module = NtdllProxy::LoadLibraryExW_Ldr(FfxApiProxy::VkModule_SR_Path().c_str(), NULL, NULL);
+            return module;
+        }
+
+        auto module = NtdllProxy::LoadLibraryExW_Ldr(libName.c_str(), NULL, NULL);
+
+        if (module != nullptr)
+            FfxApiProxy::InitFfxVk_SR(module);
+
+        return module;
+    }
+
+    if (CheckDllNameW(&libName, &ffxVkFGNamesW))
+    {
+        if (FfxApiProxy::VkModule_FG() != nullptr)
+        {
+            auto module = NtdllProxy::LoadLibraryExW_Ldr(FfxApiProxy::VkModule_FG_Path().c_str(), NULL, NULL);
+            return module;
+        }
+
+        auto module = NtdllProxy::LoadLibraryExW_Ldr(libName.c_str(), NULL, NULL);
+
+        if (module != nullptr)
+            FfxApiProxy::InitFfxVk_FG(module);
 
         return module;
     }
@@ -629,7 +804,6 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for OptiScaler, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
         result = TRUE;
     }
     else if (lpLibrary == FfxApiProxy::Dx12Module())
@@ -637,7 +811,20 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for FFX Dx12, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
+        result = TRUE;
+    }
+    else if (lpLibrary == FfxApiProxy::Dx12Module_SR())
+    {
+#ifdef LOG_LIB_OPERATIONS
+        LOG_WARN("Call for FFX Dx12 SR, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+#endif
+        result = TRUE;
+    }
+    else if (lpLibrary == FfxApiProxy::Dx12Module_FG())
+    {
+#ifdef LOG_LIB_OPERATIONS
+        LOG_WARN("Call for FFX Dx12 FG, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+#endif
         result = TRUE;
     }
     else if (lpLibrary == FfxApiProxy::VkModule())
@@ -645,7 +832,20 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for FFX Vulkan, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
+        result = TRUE;
+    }
+    else if (lpLibrary == FfxApiProxy::VkModule_SR())
+    {
+#ifdef LOG_LIB_OPERATIONS
+        LOG_WARN("Call for FFX Vulkan SR, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+#endif
+        result = TRUE;
+    }
+    else if (lpLibrary == FfxApiProxy::VkModule_FG())
+    {
+#ifdef LOG_LIB_OPERATIONS
+        LOG_WARN("Call for FFX Vulkan FG, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+#endif
         result = TRUE;
     }
     else if (lpLibrary == XeSSProxy::Module())
@@ -653,7 +853,27 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for XeSS, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
+        result = TRUE;
+    }
+    else if (lpLibrary == XeSSProxy::ModuleDx11())
+    {
+#ifdef LOG_LIB_OPERATIONS
+        LOG_WARN("Call for XeSS Dx11, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+#endif
+        result = TRUE;
+    }
+    else if (lpLibrary == XeLLProxy::Module())
+    {
+#ifdef LOG_LIB_OPERATIONS
+        LOG_WARN("Call for XeLL, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+#endif
+        result = TRUE;
+    }
+    else if (lpLibrary == XeFGProxy::Module())
+    {
+#ifdef LOG_LIB_OPERATIONS
+        LOG_WARN("Call for XeFG, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
+#endif
         result = TRUE;
     }
     else if (lpLibrary == DxgiProxy::Module())
@@ -661,7 +881,6 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for DXGI, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
         result = TRUE;
     }
     else if (lpLibrary == D3d12Proxy::Module())
@@ -669,7 +888,6 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for D3D12, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
         result = TRUE;
     }
     else if (lpLibrary == Kernel32Proxy::Module())
@@ -677,7 +895,6 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for Kernel32, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
         result = TRUE;
     }
     else if (lpLibrary == KernelBaseProxy::Module())
@@ -685,7 +902,6 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for KernelBase, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
         result = TRUE;
     }
     else if (lpLibrary == NtdllProxy::Module())
@@ -693,7 +909,6 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for ntdll, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
         result = TRUE;
     }
     else if (lpLibrary == vulkanModule)
@@ -701,7 +916,6 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for Vulkan, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
         result = TRUE;
     }
     else if (lpLibrary == d3d11Module)
@@ -709,9 +923,16 @@ std::optional<NTSTATUS> LibraryLoadHooks::FreeLibrary(PVOID lpLibrary)
 #ifdef LOG_LIB_OPERATIONS
         LOG_WARN("Call for D3D11, caller: {}", Util::WhoIsTheCaller(_ReturnAddress()));
 #endif
-        State::Instance().modulesToFree.insert(lpLibrary);
         result = TRUE;
     }
+
+    // FreeLibrary comes from any thread, e.g. GetFileVersionInfo inside parallel FFX context creation
+    if (result.has_value())
+    {
+        std::scoped_lock lock(State::Instance().modulesToFreeMutex);
+        State::Instance().modulesToFree.insert(lpLibrary);
+    }
+
     return result;
 }
 
@@ -725,15 +946,38 @@ void LibraryLoadHooks::AfterFreeLibrary(PVOID lpLibrary)
     StreamlineHooks::onModuleFreed(lpLibrary);
 }
 
-HMODULE LibraryLoadHooks::LoadNvApi()
+void LibraryLoadHooks::AfterLoadLibrary(HMODULE library)
+{
+    if (library == nullptr || State::Instance().isShuttingDown)
+        return;
+
+    // libxell also comes in as another library's import, which isn't loaded through here
+    if (auto libxell = KernelBaseProxy::GetModuleHandleW_()(L"libxell.dll"))
+        XeLLProxy::RedirectToInput(libxell);
+
+    // Or as another copy by its full path
+    wchar_t path[MAX_PATH];
+
+    if (GetModuleFileNameW(library, path, MAX_PATH) != 0 &&
+        EndsWithInsensitive(std::wstring_view(path), std::wstring_view(L"\\libxell.dll")))
+    {
+        XeLLProxy::RedirectToInput(library);
+    }
+}
+
+HMODULE LibraryLoadHooks::LoadNvApi(LPCWSTR requestedName)
 {
     LOG_FUNC();
 
     HMODULE nvapi = nullptr;
 
-    // Opti exports a query function that nvapi would export
-    if (Config::Instance()->UseFakenvapi.value_or_default() &&
-        IdentifyGpu::getPrimaryGpu().vendorId != VendorId::Nvidia)
+    // Opti exports a query function that nvapi would export.
+    // Vendor is unknown when detection fails, then the real nvapi is used if it can be loaded.
+    // While detecting it's only unknown when the startup check found no Nvidia GPU.
+    const auto vendorId = IdentifyGpu::getPrimaryGpu().vendorId;
+    const bool vendorKnown = vendorId != VendorId::Invalid || IdentifyGpu::isDetecting();
+
+    if (Config::Instance()->UseFakenvapi.value_or_default() && vendorId != VendorId::Nvidia && vendorKnown)
     {
         nvapi = dllModule;
         fakenvapi::setUsingAsMainNvapi(true);
@@ -742,14 +986,14 @@ HMODULE LibraryLoadHooks::LoadNvApi()
             LOG_WARN("nvapi64.dll is loaded when Nvidia is not the primary GPU");
     }
 
-    // Try to load nvapi only from system32, like the original call would
+    // Same name and search order as the original call, a requested full path stays full
     if (nvapi == nullptr)
-        nvapi = NtdllProxy::LoadLibraryExW_Ldr(L"nvapi64.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        nvapi = NtdllProxy::LoadLibraryExW_Ldr(requestedName, NULL, 0);
 
-    // Fallback for Nvidia, doubt it's helpful
+    // Fallback for Nvidia and unknown vendors
     if (Config::Instance()->UseFakenvapi.value_or_default() && nvapi == nullptr)
     {
-        LOG_WARN("Using fakenvapi on Nvidia as the main nvapi");
+        LOG_WARN("Real nvapi can't be loaded, using fakenvapi as the main nvapi");
         nvapi = dllModule;
         fakenvapi::setUsingAsMainNvapi(true);
     }
@@ -795,209 +1039,8 @@ HMODULE LibraryLoadHooks::LoadNvngxDlss(std::wstring originalPath)
     return nullptr;
 }
 
-// HMODULE LibraryLoadHooks::LoadLibxess(std::wstring originalPath)
-//{
-//     if (XeSSProxy::Module() != nullptr)
-//         return XeSSProxy::Module();
-//
-//     HMODULE libxess = nullptr;
-//
-//     if (Config::Instance()->XeSSLibrary.has_value())
-//     {
-//         std::filesystem::path libPath(Config::Instance()->XeSSLibrary.value().c_str());
-//
-//         if (libPath.has_filename())
-//             libxess = NtdllProxy::LoadLibraryExW_Ldr(libPath.c_str(), NULL, 0);
-//         else
-//             libxess = NtdllProxy::LoadLibraryExW_Ldr((libPath / L"libxess.dll").c_str(), NULL, 0);
-//
-//         if (libxess != nullptr)
-//         {
-//             LOG_INFO("libxess.dll loaded from {0}", wstring_to_string(Config::Instance()->XeSSLibrary.value()));
-//             return libxess;
-//         }
-//         else
-//         {
-//             LOG_WARN("libxess.dll can't found at {0}", wstring_to_string(Config::Instance()->XeSSLibrary.value()));
-//         }
-//     }
-//
-//     if (libxess == nullptr)
-//     {
-//         libxess = NtdllProxy::LoadLibraryExW_Ldr(originalPath.c_str(), NULL, 0);
-//
-//         if (libxess != nullptr)
-//         {
-//             LOG_INFO("libxess.dll loaded from {0}", wstring_to_string(originalPath));
-//             return libxess;
-//         }
-//     }
-//
-//     return nullptr;
-// }
-//
-// HMODULE LibraryLoadHooks::LoadLibxessDx11(std::wstring originalPath)
-//{
-//     if (XeSSProxy::ModuleDx11() != nullptr)
-//         return XeSSProxy::ModuleDx11();
-//
-//     HMODULE libxess = nullptr;
-//
-//     if (Config::Instance()->XeSSDx11Library.has_value())
-//     {
-//         std::filesystem::path libPath(Config::Instance()->XeSSDx11Library.value().c_str());
-//
-//         if (libPath.has_filename())
-//             libxess = NtdllProxy::LoadLibraryExW_Ldr(libPath.c_str(), NULL, 0);
-//         else
-//             libxess = NtdllProxy::LoadLibraryExW_Ldr((libPath / L"libxess_dx11.dll").c_str(), NULL, 0);
-//
-//         if (libxess != nullptr)
-//         {
-//             LOG_INFO("libxess_dx11.dll loaded from {0}",
-//                      wstring_to_string(Config::Instance()->XeSSDx11Library.value()));
-//             return libxess;
-//         }
-//         else
-//         {
-//             LOG_WARN("libxess_dx11.dll can't found at {0}",
-//                      wstring_to_string(Config::Instance()->XeSSDx11Library.value()));
-//         }
-//     }
-//
-//     if (libxess == nullptr)
-//     {
-//         libxess = NtdllProxy::LoadLibraryExW_Ldr(originalPath.c_str(), NULL, 0);
-//
-//         if (libxess != nullptr)
-//         {
-//             LOG_INFO("libxess_dx11.dll loaded from {0}", wstring_to_string(originalPath));
-//             return libxess;
-//         }
-//     }
-//
-//     return nullptr;
-// }
-//
-// HMODULE LibraryLoadHooks::LoadFfxapiDx12(std::wstring originalPath)
-//{
-//     if (FfxApiProxy::Dx12Module() != nullptr)
-//         return FfxApiProxy::Dx12Module();
-//
-//     HMODULE ffxDx12 = nullptr;
-//
-//     std::vector<std::wstring> dllNames = { L"amd_fidelityfx_loader_dx12.dll", L"amd_fidelityfx_dx12.dll" };
-//
-//     for (size_t i = 0; i < dllNames.size(); i++)
-//     {
-//         if (Config::Instance()->FfxDx12Path.has_value())
-//         {
-//             std::filesystem::path libPath(Config::Instance()->FfxDx12Path.value().c_str());
-//
-//             if (libPath.has_filename())
-//                 ffxDx12 = NtdllProxy::LoadLibraryExW_Ldr(libPath.c_str(), NULL, 0);
-//             else
-//                 ffxDx12 = NtdllProxy::LoadLibraryExW_Ldr((libPath / dllNames[i]).c_str(), NULL, 0);
-//
-//             if (ffxDx12 != nullptr)
-//             {
-//                 LOG_INFO("{0} loaded from {1}", wstring_to_string(dllNames[i]),
-//                          wstring_to_string(Config::Instance()->FfxDx12Path.value()));
-//                 return ffxDx12;
-//             }
-//             else
-//             {
-//                 LOG_WARN("{0} can't found at {1}", wstring_to_string(dllNames[i]),
-//                          wstring_to_string(Config::Instance()->FfxDx12Path.value()));
-//             }
-//         }
-//
-//         if (ffxDx12 == nullptr)
-//         {
-//             ffxDx12 = NtdllProxy::LoadLibraryExW_Ldr(originalPath.c_str(), NULL, 0);
-//
-//             if (ffxDx12 != nullptr)
-//             {
-//                 LOG_INFO("{0} loaded from {1}", wstring_to_string(dllNames[i]), wstring_to_string(originalPath));
-//                 return ffxDx12;
-//             }
-//         }
-//     }
-//
-//     return nullptr;
-// }
-//
-// HMODULE LibraryLoadHooks::LoadFfxapiVk(std::wstring originalPath)
-//{
-//     if (FfxApiProxy::VkModule() != nullptr)
-//         return FfxApiProxy::VkModule();
-//
-//     HMODULE ffxVk = nullptr;
-//
-//     if (Config::Instance()->FfxVkPath.has_value())
-//     {
-//         std::filesystem::path libPath(Config::Instance()->FfxVkPath.value().c_str());
-//
-//         if (libPath.has_filename())
-//             ffxVk = NtdllProxy::LoadLibraryExW_Ldr(libPath.c_str(), NULL, 0);
-//         else
-//             ffxVk = NtdllProxy::LoadLibraryExW_Ldr((libPath / L"amd_fidelityfx_vk.dll").c_str(), NULL, 0);
-//
-//         if (ffxVk != nullptr)
-//         {
-//             LOG_INFO("amd_fidelityfx_vk.dll loaded from {0}",
-//             wstring_to_string(Config::Instance()->FfxVkPath.value())); return ffxVk;
-//         }
-//         else
-//         {
-//             LOG_WARN("amd_fidelityfx_vk.dll can't found at {0}",
-//                      wstring_to_string(Config::Instance()->FfxVkPath.value()));
-//         }
-//     }
-//
-//     if (ffxVk == nullptr)
-//     {
-//         ffxVk = NtdllProxy::LoadLibraryExW_Ldr(originalPath.c_str(), NULL, 0);
-//
-//         if (ffxVk != nullptr)
-//         {
-//             LOG_INFO("amd_fidelityfx_vk.dll loaded from {0}", wstring_to_string(originalPath));
-//             return ffxVk;
-//         }
-//     }
-//
-//     return nullptr;
-// }
-
 void LibraryLoadHooks::CheckModulesInMemory()
 {
-    if (!StreamlineHooks::isInterposerHooked())
-    {
-        // hook streamline right away if it's already loaded
-        HMODULE slModule = nullptr;
-        slModule = GetDllNameWModule(&slInterposerNamesW);
-        if (slModule != nullptr && slModule != State::Instance().optiSlInterposer)
-        {
-            LOG_DEBUG("sl.interposer.dll already in memory");
-            StreamlineHooks::hookInterposer(slModule);
-            slInterposerModule = slModule;
-        }
-    }
-
-    {
-        std::scoped_lock lock(StreamlineHooks::mutexHookDlss);
-        if (!StreamlineHooks::isDlssHooked())
-        {
-            HMODULE slDlss = nullptr;
-            slDlss = GetDllNameWModule(&slDlssNamesW);
-            if (slDlss != nullptr)
-            {
-                LOG_DEBUG("sl.dlss.dll already in memory");
-                StreamlineHooks::hookDlss(slDlss);
-            }
-        }
-    }
-
     const auto isLocalStreamlineModule = [](HMODULE module) -> bool
     {
         if (module == nullptr)
@@ -1013,18 +1056,67 @@ void LibraryLoadHooks::CheckModulesInMemory()
         return Util::IsSubpath(path, localSlPath.lexically_normal());
     };
 
-    // DLSS-G
+    if (!StreamlineHooks::isInterposerHooked())
     {
-        std::scoped_lock lock1(StreamlineHooks::mutexHookDlssg);
-        std::scoped_lock lock2(StreamlineHooks::mutexHookLocalDlssg);
-        if (!StreamlineHooks::isDlssgHooked() || !StreamlineHooks::isLocalDlssgHooked())
+        // hook streamline right away if it's already loaded
+        HMODULE slModule = nullptr;
+        slModule = GetDllNameWModule(&slInterposerNamesW);
+
+        const bool gameInterposer =
+            slModule != nullptr && slModule != State::Instance().optiSlInterposer &&
+            (!isLocalStreamlineModule(slModule) || State::Instance().activeFgInput == FGInput::NvngxFG);
+
+        if (gameInterposer)
         {
-            HMODULE slDlssg = GetDllNameWModule(&slDlssgNamesW);
+            LOG_DEBUG("sl.interposer.dll already in memory");
+            StreamlineHooks::hookInterposer(slModule);
+            slInterposerModule = slModule;
+        }
+    }
 
-            if (slDlssg != nullptr && slDlssg != State::Instance().optiSlDLSSG)
+    // try_lock: this runs on every load, including nested ones from threads already inside the loader.
+    // A busy mutex means another thread is hooking that plugin, and the next call catches anything missed.
+    // Modules are looked up before locking, GetModuleHandle/GetModuleFileName can take the loader lock.
+    // The unlocked is*Hooked checks only skip the lookups, they are checked again under the lock.
+    if (!StreamlineHooks::isDlssHooked())
+    {
+        if (HMODULE slDlss = GetDllNameWModule(&slDlssNamesW))
+        {
+            std::unique_lock lock(StreamlineHooks::mutexHookDlss, std::try_to_lock);
+            if (lock.owns_lock() && !StreamlineHooks::isDlssHooked())
             {
-                const bool localDlssg = isLocalStreamlineModule(slDlssg);
+                LOG_DEBUG("sl.dlss.dll already in memory");
+                StreamlineHooks::hookDlss(slDlss);
+            }
+        }
+    }
 
+    if (!StreamlineHooks::isDlssdHooked())
+    {
+        if (HMODULE slDlssd = GetDllNameWModule(&slDlssdNamesW))
+        {
+            std::unique_lock lock(StreamlineHooks::mutexHookDlssd, std::try_to_lock);
+            if (lock.owns_lock() && !StreamlineHooks::isDlssdHooked())
+            {
+                LOG_DEBUG("sl.dlss_d.dll already in memory");
+                StreamlineHooks::hookDlssd(slDlssd);
+            }
+        }
+    }
+
+    // DLSS-G
+    if (!StreamlineHooks::isDlssgHooked() || !StreamlineHooks::isLocalDlssgHooked())
+    {
+        HMODULE slDlssg = GetDllNameWModule(&slDlssgNamesW);
+
+        if (slDlssg != nullptr && slDlssg != State::Instance().optiSlDLSSG)
+        {
+            const bool localDlssg = isLocalStreamlineModule(slDlssg);
+
+            std::unique_lock lock1(StreamlineHooks::mutexHookDlssg, std::try_to_lock);
+            std::unique_lock lock2(StreamlineHooks::mutexHookLocalDlssg, std::try_to_lock);
+            if (lock1.owns_lock() && lock2.owns_lock())
+            {
                 if (localDlssg && State::Instance().activeFgOutput == FGOutput::DLSSG)
                 {
                     if (!StreamlineHooks::isLocalDlssgHooked())
@@ -1043,17 +1135,18 @@ void LibraryLoadHooks::CheckModulesInMemory()
     }
 
     // Reflex
+    if (!StreamlineHooks::isReflexHooked())
     {
-        std::scoped_lock lock(StreamlineHooks::mutexHookReflex);
-        if (!StreamlineHooks::isReflexHooked())
+        HMODULE slReflex = GetDllNameWModule(&slReflexNamesW);
+
+        if (slReflex != nullptr && slReflex != State::Instance().optiSlReflex)
         {
-            HMODULE slReflex = GetDllNameWModule(&slReflexNamesW);
+            const bool localReflex = isLocalStreamlineModule(slReflex);
 
-            if (slReflex != nullptr && slReflex != State::Instance().optiSlReflex)
+            if (!localReflex || State::Instance().activeFgOutput != FGOutput::DLSSG)
             {
-                const bool localReflex = isLocalStreamlineModule(slReflex);
-
-                if (!localReflex || State::Instance().activeFgOutput != FGOutput::DLSSG)
+                std::unique_lock lock(StreamlineHooks::mutexHookReflex, std::try_to_lock);
+                if (lock.owns_lock() && !StreamlineHooks::isReflexHooked())
                 {
                     if (localReflex)
                         LOG_DEBUG("local sl.reflex.dll already in memory");
@@ -1067,17 +1160,18 @@ void LibraryLoadHooks::CheckModulesInMemory()
     }
 
     // PCL
+    if (!StreamlineHooks::isPclHooked())
     {
-        std::scoped_lock lock(StreamlineHooks::mutexHookPcl);
-        if (!StreamlineHooks::isPclHooked())
+        HMODULE slPcl = GetDllNameWModule(&slPclNamesW);
+
+        if (slPcl != nullptr && slPcl != State::Instance().optiSlPCL)
         {
-            HMODULE slPcl = GetDllNameWModule(&slPclNamesW);
+            const bool localPcl = isLocalStreamlineModule(slPcl);
 
-            if (slPcl != nullptr && slPcl != State::Instance().optiSlPCL)
+            if (!localPcl || State::Instance().activeFgOutput != FGOutput::DLSSG)
             {
-                const bool localPcl = isLocalStreamlineModule(slPcl);
-
-                if (!localPcl || State::Instance().activeFgOutput != FGOutput::DLSSG)
+                std::unique_lock lock(StreamlineHooks::mutexHookPcl, std::try_to_lock);
+                if (lock.owns_lock() && !StreamlineHooks::isPclHooked())
                 {
                     if (localPcl)
                         LOG_DEBUG("local sl.pcl.dll already in memory");
@@ -1090,66 +1184,20 @@ void LibraryLoadHooks::CheckModulesInMemory()
         }
     }
 
+    if (!StreamlineHooks::isCommonHooked())
     {
-        std::scoped_lock lock(StreamlineHooks::mutexHookCommon);
-        if (!StreamlineHooks::isCommonHooked())
+        HMODULE slCommon = GetDllNameWModule(&slCommonNamesW);
+
+        if (slCommon != nullptr && slCommon != State::Instance().optiSlCommon)
         {
-            HMODULE slCommon = nullptr;
-            slCommon = GetDllNameWModule(&slCommonNamesW);
-            if (slCommon != nullptr && slCommon != State::Instance().optiSlCommon)
+            std::unique_lock lock(StreamlineHooks::mutexHookCommon, std::try_to_lock);
+            if (lock.owns_lock() && !StreamlineHooks::isCommonHooked())
             {
                 LOG_DEBUG("sl.common.dll already in memory");
                 StreamlineHooks::hookCommon(slCommon);
             }
         }
     }
-
-    //// XeSS
-    // if (XeSSProxy::Module() == nullptr)
-    //{
-    //     HMODULE xessModule = nullptr;
-    //     xessModule = GetDllNameWModule(&xessNamesW);
-    //     if (xessModule != nullptr)
-    //     {
-    //         LOG_DEBUG("libxess.dll already in memory");
-    //         XeSSProxy::HookXeSS(xessModule);
-    //     }
-    // }
-
-    // if (XeSSProxy::ModuleDx11() == nullptr)
-    //{
-    //     HMODULE xessDx11Module = nullptr;
-    //     xessDx11Module = GetDllNameWModule(&xessDx11NamesW);
-    //     if (xessDx11Module != nullptr)
-    //     {
-    //         LOG_DEBUG("libxess_dx11.dll already in memory");
-    //         XeSSProxy::HookXeSSDx11(xessDx11Module);
-    //     }
-    // }
-
-    //// FFX Dx12
-    // if (FfxApiProxy::Dx12Module() == nullptr)
-    //{
-    //     HMODULE ffxDx12Module = nullptr;
-    //     ffxDx12Module = GetDllNameWModule(&ffxDx12NamesW);
-    //     if (ffxDx12Module != nullptr)
-    //     {
-    //         LOG_DEBUG("amd_fidelityfx_dx12.dll already in memory");
-    //         FfxApiProxy::InitFfxDx12(ffxDx12Module);
-    //     }
-    // }
-
-    //// FFX Vulkan
-    // if (FfxApiProxy::VkModule() == nullptr)
-    //{
-    //     HMODULE ffxVkModule = nullptr;
-    //     ffxVkModule = GetDllNameWModule(&ffxVkNamesW);
-    //     if (ffxVkModule != nullptr)
-    //     {
-    //         LOG_DEBUG("amd_fidelityfx_vk.dll already in memory");
-    //         FfxApiProxy::InitFfxVk(ffxVkModule);
-    //     }
-    // }
 }
 
 bool LibraryLoadHooks::EndsWithInsensitive(std::wstring_view text, std::wstring_view suffix)

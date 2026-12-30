@@ -8,6 +8,7 @@
 #include "DllNames.h"
 #include "BuildInfo.h"
 #include "misc/GameConfigs.h"
+#include "plugins/PluginApi.h"
 
 #include "proxies/Dxgi_Proxy.h"
 #include "proxies/Kernel32_Proxy.h"
@@ -18,7 +19,7 @@
 #include <proxies/XeSS_Proxy.h>
 #include <proxies/XeFG_Proxy.h>
 #include <proxies/XeLL_Proxy.h>
-#include <proxies/NVNGX_Proxy.h>
+#include <proxies/Nvngx_Proxy.h>
 #include <proxies/FfxApi_Proxy.h>
 
 #include "inputs/FSR2_Dx11.h"
@@ -26,9 +27,9 @@
 #include "inputs/FSR2_Vk.h"
 #include "inputs/FSR3_Dx12.h"
 #include "inputs/FG/FSR3_Dx12_FG.h"
+#include "inputs/FG/XeFG_Inputs_Dx12.h"
 
-#include <fsr4/FSR4ModelSelection.h>
-
+#include <hooks/Amdxc64_Hooks.h>
 #include <hooks/Dxgi_Hooks.h>
 #include <hooks/D3D11_Hooks.h>
 #include <hooks/D3D12_Hooks.h>
@@ -37,67 +38,44 @@
 #include <hooks/Kernel_Hooks.h>
 #include <hooks/Gdi32_Hooks.h>
 #include <hooks/Wintrust_Hooks.h>
+#include <misc/IlionReShade.h>
 #include <hooks/Crypt32_Hooks.h>
 #include <hooks/Advapi32_Hooks.h>
 #include <hooks/Streamline_Hooks.h>
+#include <plugins/PluginApi.h>
+#include <framegen/nvngx/Nvngx_XeMfgXmx.h>
+#include <framegen/nvngx/Nvngx_FakeMichau.h>
 
 #include <nvapi/NvApiHooks.h>
 
+#include <low_latency/input/camera_scan.h>
+#include <low_latency/input/ue_camera.h>
+
+#include <shaders/reproject/CameraGate_Dx12.h>
 #include "spoofing/User32_Spoofing.h"
 
 #include <cwctype>
+#include <d3dkmthk.h>
+#pragma comment(lib, "gdi32.lib")
+#include <array>
+#include <regex>
+#include <fstream>
 #include <magic_enum.hpp>
 #include <version_check.h>
 #include <misc/IdentifyGpu.h>
+#include <misc/CrashDumps.h>
+#include <misc/IlionOpenRr.h>
+#include <dlssnr/mochi/MochiProvider.h> // ILION 1.5.2
 #include <sha1/sha1.hpp>
 
 static std::vector<HMODULE> _asiHandles;
 static std::vector<std::filesystem::directory_entry> _lateLoadingEntries;
 static bool _passThruMode = false;
+static bool _staticLoad = false;
 
 typedef const char*(CDECL* PFN_wine_get_version)(void);
 typedef void (*PFN_InitializeASI)(void);
 typedef bool (*PFN_PatchResult)(void);
-
-static inline void* ManualGetProcAddress(HMODULE hModule, const char* functionName)
-{
-    if (!hModule)
-        return nullptr;
-
-    // Verify the alignment
-    auto dosHeader = (IMAGE_DOS_HEADER*) hModule;
-    if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE)
-        return nullptr;
-
-    auto ntHeaders = (IMAGE_NT_HEADERS*) ((BYTE*) hModule + dosHeader->e_lfanew);
-    if (ntHeaders->Signature != IMAGE_NT_SIGNATURE)
-        return nullptr;
-
-    // Look at the export directory
-    IMAGE_DATA_DIRECTORY exportData = ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-    if (!exportData.VirtualAddress)
-        return nullptr;
-
-    auto exportDir = (IMAGE_EXPORT_DIRECTORY*) ((BYTE*) hModule + exportData.VirtualAddress);
-
-    DWORD* nameRvas = (DWORD*) ((BYTE*) hModule + exportDir->AddressOfNames);
-    WORD* ordinalTable = (WORD*) ((BYTE*) hModule + exportDir->AddressOfNameOrdinals);
-    DWORD* functionTable = (DWORD*) ((BYTE*) hModule + exportDir->AddressOfFunctions);
-
-    // Iterate over exported names
-    for (DWORD i = 0; i < exportDir->NumberOfNames; ++i)
-    {
-        const char* name = (const char*) hModule + nameRvas[i];
-        if (_stricmp(name, functionName) == 0)
-        {
-            WORD ordinal = ordinalTable[i];
-            DWORD funcRva = functionTable[ordinal];
-            return (BYTE*) hModule + funcRva;
-        }
-    }
-
-    return nullptr; // Not found
-}
 
 static bool IsRunningOnWine()
 {
@@ -127,7 +105,64 @@ static bool IsRunningOnWine()
     return false;
 }
 
-UINT customD3D12SDKVersion = 615;
+uint32_t CheckAgilitySDK(HMODULE exe)
+{
+    auto version = reinterpret_cast<const uint32_t*>(GetProcAddress(exe, "D3D12SDKVersion"));
+    auto path = reinterpret_cast<const char* const*>(GetProcAddress(exe, "D3D12SDKPath"));
+
+    LOG_INFO(" ");
+
+    if (version && path)
+    {
+        LOG_INFO("Agility SDK Version: {}", *version);
+        LOG_INFO("Agility SDK Path: {}", *path);
+
+        return *version;
+    }
+
+    LOG_INFO("Agility SDK exports missing");
+    return 0;
+}
+
+constexpr UINT minCustomD3D12SDKVersion = 615;
+
+static std::filesystem::path CustomD3D12CorePath()
+{
+    return std::filesystem::path(Config::Instance()->MainDllPath.value()) / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+}
+
+// SDK version of the provided D3D12Core.dll (file version 1.<sdk>.x.x), 0 if missing or older than the minimum
+static UINT CustomD3D12SDKVersion()
+{
+    static UINT sdkVersion = []() -> UINT
+    {
+        auto corePath = CustomD3D12CorePath();
+
+        if (std::error_code ec; !std::filesystem::exists(corePath, ec))
+        {
+            LOG_INFO("Custom Agility SDK {} is missing", wstring_to_string(corePath.wstring()));
+            return 0;
+        }
+
+        version_t fileVersion {};
+        if (!Util::GetFileVersion(corePath.wstring(), &fileVersion, nullptr))
+        {
+            LOG_ERROR("Can't read version of {}", wstring_to_string(corePath.wstring()));
+            return 0;
+        }
+
+        if (fileVersion.minor < minCustomD3D12SDKVersion)
+        {
+            LOG_WARN("Custom Agility SDK {} is too old, minimum is {}", fileVersion.minor, minCustomD3D12SDKVersion);
+            return 0;
+        }
+
+        LOG_INFO("Custom Agility SDK Version: {}", fileVersion.minor);
+        return fileVersion.minor;
+    }();
+
+    return sdkVersion;
+}
 
 static void RunAgilityUpgrade(HMODULE dx12Module)
 {
@@ -170,26 +205,45 @@ static void RunAgilityUpgrade(HMODULE dx12Module)
 
             if (!pathSet)
             {
-                std::wstring widePath = Config::Instance()->MainDllPath.value();
-                widePath = std::filesystem::relative(widePath, Util::ExePath().parent_path());
-                widePath = widePath + L"\\D3D12_OptiScaler\\";
+                std::error_code ec;
+                std::wstring widePath = std::filesystem::relative(Config::Instance()->MainDllPath.value(),
+                                                                  Util::ExePath().parent_path(), ec);
 
-                // Properly convert wstring → string
-                int size = WideCharToMultiByte(CP_UTF8, 0, widePath.c_str(), -1, nullptr, 0, nullptr, nullptr);
-                path.resize(size - 1);
-                WideCharToMultiByte(CP_UTF8, 0, widePath.c_str(), -1, path.data(), size, nullptr, nullptr);
+                // SDK path must be relative to the exe, not possible across drives
+                if (!widePath.empty())
+                {
+                    widePath = widePath + L"\\D3D12_OptiScaler\\";
+
+                    // Properly convert wstring → string
+                    int size = WideCharToMultiByte(CP_UTF8, 0, widePath.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                    path.resize(size - 1);
+                    WideCharToMultiByte(CP_UTF8, 0, widePath.c_str(), -1, path.data(), size, nullptr, nullptr);
+                }
 
                 pathSet = true;
             }
 
-            hr = sdkConfig->SetSDKVersion(customD3D12SDKVersion, reinterpret_cast<LPCSTR>(path.c_str()));
-            if (FAILED(hr))
+            auto sdkVersion = CustomD3D12SDKVersion();
+
+            if (path.empty())
             {
-                LOG_ERROR("Failed to upgrade Agility SDK: {0}", hr);
+                LOG_ERROR("Can't upgrade Agility SDK, Opti folder isn't reachable from the exe folder");
+            }
+            else if (sdkVersion == 0)
+            {
+                LOG_ERROR("Can't upgrade Agility SDK, no usable D3D12Core.dll in D3D12_OptiScaler");
             }
             else
             {
-                LOG_INFO("Agility SDK upgraded successfully");
+                hr = sdkConfig->SetSDKVersion(sdkVersion, reinterpret_cast<LPCSTR>(path.c_str()));
+                if (FAILED(hr))
+                {
+                    LOG_ERROR("Failed to upgrade Agility SDK: {0}", hr);
+                }
+                else
+                {
+                    LOG_INFO("Agility SDK upgraded successfully to {}", sdkVersion);
+                }
             }
         }
         else
@@ -210,6 +264,437 @@ static void RunAgilityUpgrade(HMODULE dx12Module)
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// ILION v1.4.1.3: NVIDIA MFG unlock. NVIDIA's DLSS FG answers "one generated frame" (2X) on RTX 40/30/20; ILION follows
+// that maximum (Streamline_Hooks), so the game's DLSS FG and the DLSSG replacements (XeMFG XMX, DLSSG-XeFG, ANR FG) stay
+// at 2X there. MFG-Unlocker (dashdogy, MIT) lifts it. ILION already ships it as the XeMFG variant
+// plugins\XeMFG\dashdogy-v<version>\MFGUnlocker.asi; here only its unlock is wanted, so it's loaded only where its own
+// XeMFG stays idle (its docs: XeMFG acts with FGOutput = XeFG, as the "MFGUnlocker" nvngx replacement, or standalone from
+// its menu) and never as a second copy.
+namespace
+{
+enum class NvidiaGen
+{
+    None,
+    Other,
+    Turing,
+    Ampere,
+    Ada,
+    Blackwell
+};
+
+const wchar_t* NvidiaGenName(NvidiaGen gen)
+{
+    switch (gen)
+    {
+    case NvidiaGen::Turing:
+        return L"RTX 20";
+    case NvidiaGen::Ampere:
+        return L"RTX 30";
+    case NvidiaGen::Ada:
+        return L"RTX 40";
+    case NvidiaGen::Blackwell:
+        return L"RTX 50";
+    case NvidiaGen::Other:
+        return L"other NVIDIA";
+    default:
+        return L"no NVIDIA";
+    }
+}
+
+NvidiaGen NvidiaGenOfDevice(uint32_t device)
+{
+    if (device >= 0x1E00 && device <= 0x1F7F)
+        return NvidiaGen::Turing; // TU102/TU104/TU106 (the GTX 16 TU116/TU117 are outside)
+    if (device >= 0x2200 && device <= 0x25FF)
+        return NvidiaGen::Ampere; // GA102-GA107
+    if (device >= 0x2680 && device <= 0x28FF)
+        return NvidiaGen::Ada; // AD102-AD107
+    if (device >= 0x2B00 && device <= 0x2FFF)
+        return NvidiaGen::Blackwell; // GB202-GB207
+    return NvidiaGen::Other;
+}
+
+// The adapters Windows has active right now (D3DKMT, gdi32: no DXGI or NVAPI, which DllMain can't use under the loader
+// lock; a removed card's registry keys stay behind, these don't). The unlock has to load before the game's Streamline
+// asks for the GPU's generation. With an RTX 50 present the answer is RTX 50 (nothing to unlock)
+NvidiaGen NvidiaGeneration(uint32_t& device)
+{
+    device = 0;
+    auto best = NvidiaGen::None;
+
+#ifdef ILION_LAB_FAKE_NVIDIA
+    // Lab builds only (never in a published build): ILION_LAB_NVIDIA_DEVICE=2684 pretends that GPU, to test the rules
+    if (wchar_t fake[16] {}; GetEnvironmentVariableW(L"ILION_LAB_NVIDIA_DEVICE", fake, 16) > 0)
+    {
+        device = static_cast<uint32_t>(wcstoul(fake, nullptr, 16));
+        return NvidiaGenOfDevice(device);
+    }
+#endif
+
+    D3DKMT_ENUMADAPTERS2 enumerate {};
+
+    if (D3DKMTEnumAdapters2(&enumerate) != 0 || enumerate.NumAdapters == 0)
+        return best;
+
+    std::vector<D3DKMT_ADAPTERINFO> adapters(enumerate.NumAdapters);
+    enumerate.pAdapters = adapters.data();
+
+    if (D3DKMTEnumAdapters2(&enumerate) != 0)
+        return best;
+
+    for (ULONG i = 0; i < enumerate.NumAdapters; i++)
+    {
+        D3DKMT_QUERY_DEVICE_IDS ids {};
+        D3DKMT_QUERYADAPTERINFO query {};
+        query.hAdapter = adapters[i].hAdapter;
+        query.Type = KMTQAITYPE_PHYSICALADAPTERDEVICEIDS;
+        query.pPrivateDriverData = &ids;
+        query.PrivateDriverDataSize = sizeof(ids);
+
+        if (D3DKMTQueryAdapterInfo(&query) == 0)
+            LOG_DEBUG("NVIDIA MFG unlock: active adapter {:04X}:{:04X}", ids.DeviceIds.VendorID, ids.DeviceIds.DeviceID);
+
+        if (ids.DeviceIds.VendorID == 0x10DE)
+        {
+            const auto gen = NvidiaGenOfDevice(ids.DeviceIds.DeviceID);
+
+            if (static_cast<int>(gen) > static_cast<int>(best))
+            {
+                best = gen;
+                device = ids.DeviceIds.DeviceID;
+            }
+        }
+
+        D3DKMT_CLOSEADAPTER close { adapters[i].hAdapter };
+        D3DKMTCloseAdapter(&close);
+    }
+
+    return best;
+}
+
+// The game's exe imports this dll (static or delay-loaded import)
+bool ExeImports(const char* dllName)
+{
+    const auto base = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+
+    if (base == nullptr)
+        return false;
+
+    const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return false;
+
+    const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+
+    if (nt->Signature != IMAGE_NT_SIGNATURE)
+        return false;
+
+    const auto& imports = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+
+    if (imports.VirtualAddress != 0)
+    {
+        for (auto entry = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + imports.VirtualAddress); entry->Name != 0;
+             entry++)
+        {
+            if (_stricmp(reinterpret_cast<const char*>(base + entry->Name), dllName) == 0)
+                return true;
+        }
+    }
+
+    const auto& delayed = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+
+    if (delayed.VirtualAddress != 0)
+    {
+        for (auto entry = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + delayed.VirtualAddress);
+             entry->DllNameRVA != 0; entry++)
+        {
+            if (_stricmp(reinterpret_cast<const char*>(base + entry->DllNameRVA), dllName) == 0)
+                return true;
+        }
+    }
+
+    return false;
+}
+
+// A file whose version resource says ProductName "MFG Unlocker" (a copy under any name: a proxy dll beside the exe or an
+// .asi). Read as bytes: loading it, even as data, could go through ILION's own LoadLibrary hooks
+bool IsMfgUnlockerFile(const std::filesystem::path& file)
+{
+    std::error_code ec;
+
+    if (!std::filesystem::is_regular_file(file, ec))
+        return false;
+
+    const auto length = std::filesystem::file_size(file, ec);
+
+    if (ec || length > 64ull * 1024 * 1024)
+        return false;
+
+    std::ifstream stream(file, std::ios::binary);
+
+    if (!stream)
+        return false;
+
+    const std::string bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    const auto wide = [](std::string_view ascii)
+    {
+        std::string out;
+
+        for (char c : ascii)
+        {
+            out.push_back(c);
+            out.push_back('\0');
+        }
+
+        return out;
+    };
+    const auto key = wide("ProductName");
+    const auto value = wide("MFG Unlocker");
+
+    for (auto at = bytes.find(key); at != std::string::npos; at = bytes.find(key, at + 1))
+    {
+        // The value follows the key's terminating null and padding to a 4 byte boundary (UTF-16, so even offsets)
+        for (size_t skip = 2; skip <= 8; skip += 2)
+        {
+            if (bytes.compare(at + key.size() + skip, value.size(), value) == 0)
+                return true;
+        }
+    }
+
+    return false;
+}
+
+// Newest plugins\XeMFG\dashdogy-v<x.y.z>\MFGUnlocker.asi, from 1.7.1 on (the build tested with ILION on RTX 40)
+std::optional<std::filesystem::path> FindMfgUnlocker(const std::filesystem::path& pluginPath)
+{
+    std::optional<std::filesystem::path> best;
+    std::array<int, 3> bestVersion { 1, 7, 1 };
+    std::error_code ec;
+    const auto folder = pluginPath / L"XeMFG";
+
+    if (!std::filesystem::is_directory(folder, ec))
+        return best;
+
+    static const std::wregex pattern(LR"(^dashdogy-v?(\d+)\.(\d+)\.(\d+))", std::regex::icase);
+
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec))
+    {
+        std::wsmatch match;
+        const auto name = entry.path().filename().wstring();
+
+        if (!entry.is_directory(ec) || !std::regex_search(name, match, pattern))
+            continue;
+
+        std::array<int, 3> version {};
+
+        try
+        {
+            version = { std::stoi(match[1].str()), std::stoi(match[2].str()), std::stoi(match[3].str()) };
+        }
+        catch (const std::exception&)
+        {
+            continue;
+        }
+
+        const auto file = entry.path() / L"MFGUnlocker.asi";
+
+        if (version >= bestVersion && std::filesystem::is_regular_file(file, ec))
+        {
+            best = file;
+            bestVersion = version;
+        }
+    }
+
+    return best;
+}
+
+// The plugin to load for the unlock, or none (the reason goes to the log). asiToLoad: the .asi files LoadAsiPlugins is
+// about to load (a chosen dashdogy variant is MFG-Unlocker itself)
+// ILION 1.5.3: with live FG Nvngx switching XeMFG XMX can be picked after the start, and its libxess_fg 1.3.4 only works
+// when it is the one loaded at start (one copy per process, a later one fails "Failed to create heap" on AMD). With the
+// game's DLSSG as input ILION's XeFG output is never active, so OptiScaler's own copy (1.3.1) has no use there: the XMX
+// copy is preloaded whenever XMX is installed, unless DLSSG-XeFG is the pick (it brings its own)
+static bool XmxLibraryPreferred()
+{
+    if (Nvngx_XeMfgXmx::InUse())
+        return true;
+    if (Config::Instance()->FGInput.value_or_default() != FGInput::NvngxFG || Nvngx_FakeMichau::InUse())
+        return false;
+    const auto xmx = Nvngx_XeMfgXmx::FindInstall();
+    return !xmx.dll.empty() && xmx.libxessFg;
+}
+
+std::optional<std::filesystem::path> NvidiaMfgUnlockPlugin(const std::filesystem::path& pluginPath,
+                                                           const std::vector<std::filesystem::path>& asiToLoad)
+{
+    const auto config = Config::Instance();
+    // Unset = auto (RTX 40). Not value_for_config(): that one reports a value equal to the default (false) as unset
+    const std::optional<bool> setting =
+        config->NvidiaMfgUnlock.has_value() ? std::optional<bool>(config->NvidiaMfgUnlock.value()) : std::nullopt;
+
+    if (setting.has_value() && !*setting)
+    {
+        LOG_INFO("NVIDIA MFG unlock: off (NvidiaMfgUnlock=false)");
+        return std::nullopt;
+    }
+
+    uint32_t device = 0;
+    const auto gen = NvidiaGeneration(device);
+
+    if (gen == NvidiaGen::None)
+        return std::nullopt; // AMD / Intel: nothing to do
+
+    const bool olderRtx = gen == NvidiaGen::Ampere || gen == NvidiaGen::Turing;
+    const bool wanted = gen == NvidiaGen::Ada || (setting.value_or(false) && olderRtx);
+
+    if (!wanted)
+    {
+        LOG_INFO(L"NVIDIA MFG unlock: not needed or not enabled on {} (device {:04X}){}", NvidiaGenName(gen), device,
+                 olderRtx ? L"; NvidiaMfgUnlock=true enables it (experimental there)" : L"");
+        return std::nullopt;
+    }
+
+    // Where its XeMFG would act, or another unlock is in charge
+    const auto input = config->FGInput.value_or_default();
+    const auto output = config->FGOutput.value_or_default();
+    const auto replacement = config->FGNvngxReplacement.value_or_default();
+    const bool dlssgRoute = input == FGInput::NvngxFG || output == FGOutput::DLSSG;
+    const bool fgReplacement =
+        dlssgRoute && (replacement == FGNvngxReplacement::XeMfgXmx || replacement == FGNvngxReplacement::FakeMichauXeFG ||
+                       replacement == FGNvngxReplacement::ApexFg);
+
+    if (dlssgRoute && replacement == FGNvngxReplacement::Arturs)
+    {
+        LOG_INFO("NVIDIA MFG unlock: not loaded, Artur's MFG enabler is the DLSSG replacement");
+        return std::nullopt;
+    }
+
+    if (!fgReplacement && (input == FGInput::XeFG || !(output == FGOutput::NoFG || output == FGOutput::DLSSG)))
+    {
+        LOG_INFO("NVIDIA MFG unlock: not loaded with the FG output {} (its XeMFG would run beside ILION's)",
+                 magic_enum::enum_name(output));
+        return std::nullopt;
+    }
+
+    if (ExeImports("vulkan-1.dll") && !ExeImports("d3d12.dll"))
+    {
+        LOG_INFO("NVIDIA MFG unlock: not loaded in a Vulkan game (DirectX 12 only)");
+        return std::nullopt;
+    }
+
+    const auto exeDir = Util::ExePath().parent_path();
+    std::error_code ec;
+
+    if (std::filesystem::exists(exeDir / L"dlssg_sm86.ini", ec) ||
+        std::filesystem::is_directory(exeDir / L"dlssg_sm86", ec))
+    {
+        LOG_INFO("NVIDIA MFG unlock: not loaded, DLSS for SM86 is installed in this game");
+        return std::nullopt;
+    }
+
+    // Never a second copy: a chosen dashdogy variant, an .asi of its own in plugins, or a proxy dll beside the exe
+    for (const auto& asi : asiToLoad)
+    {
+        if (IsMfgUnlockerFile(asi))
+        {
+            LOG_INFO(L"NVIDIA MFG unlock: MFG-Unlocker is already loaded from {}", asi.wstring());
+            return std::nullopt;
+        }
+    }
+
+    HMODULE self = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&NvidiaGenOfDevice), &self);
+    wchar_t selfPath[MAX_PATH] {};
+    GetModuleFileNameW(self, selfPath, MAX_PATH);
+
+    for (const auto name : { L"version.dll", L"winmm.dll", L"dinput8.dll", L"dbghelp.dll", L"dxgi.dll", L"d3d12.dll",
+                             L"d3d11.dll", L"wininet.dll", L"winhttp.dll", L"xinput1_3.dll", L"xinput1_4.dll" })
+    {
+        const auto file = exeDir / name;
+
+        if (std::filesystem::equivalent(file, std::filesystem::path(selfPath), ec))
+            continue;
+
+        if (IsMfgUnlockerFile(file))
+        {
+            LOG_INFO(L"NVIDIA MFG unlock: MFG-Unlocker is installed beside the game as {}", name);
+            return std::nullopt;
+        }
+    }
+
+    const auto plugin = FindMfgUnlocker(pluginPath);
+
+    if (!plugin.has_value())
+    {
+        LOG_WARN(L"NVIDIA MFG unlock: {} found, but no MFG-Unlocker 1.7.1 or newer in {}\\XeMFG\\dashdogy-v*: install "
+                 L"MFG-Unlocker 1.7.1 with ILION Setup",
+                 NvidiaGenName(gen), pluginPath.wstring());
+        return std::nullopt;
+    }
+
+    LOG_INFO(L"NVIDIA MFG unlock: {} (device {:04X}), {}: loading {}", NvidiaGenName(gen), device,
+             fgReplacement ? L"with a DLSSG replacement" : L"DLSS FG", plugin->wstring());
+    return plugin;
+}
+} // namespace
+void RunAgilityUpgradeOnce()
+{
+    static std::once_flag once;
+
+    if (Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+        std::call_once(once, [] { RunAgilityUpgrade(GetDllNameWModule(&dx12NamesW)); });
+}
+
+// Remembers the plugin for the menu
+static void RegisterLoadedAsi(const std::filesystem::path& path)
+{
+    std::string name = wstring_to_string(path.filename().wstring()); // .string() can crash
+    std::string version = Util::GetFileVersionString(path.wstring());
+    auto& state = State::Instance();
+    std::lock_guard<std::mutex> lock(state.loadedAsiPluginsMutex);
+    // Late-load entries can be handled more than once
+    for (const auto& plugin : state.loadedAsiPlugins)
+    {
+        if (plugin.name == name)
+            return;
+    }
+    state.loadedAsiPlugins.push_back({ name, version });
+}
+
+// ILION 1.5.0: OpenRR-ASI (Ray Reconstruction on Radeon, managed in Mejoras > Ray Reconstruction) is loaded when it is
+// in the plugins folder even with LoadAsiPlugins off: ILION Setup's recipe installs only its files, never the ini.
+// With LoadAsiPlugins on, LoadAsiPlugins() loads it with the rest
+static void LoadOpenRrAlone()
+{
+    const std::filesystem::path asi = std::filesystem::path(Config::Instance()->PluginPath.value_or(L"plugins")) / L"openrr-amd.asi";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(asi, ec))
+        return;
+
+    HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(asi.c_str(), NULL, 0);
+    if (hMod == nullptr)
+    {
+        LOG_WARN(L"OpenRR: could not load {}", asi.wstring());
+        return;
+    }
+
+    LOG_INFO(L"OpenRR: loaded {} (LoadAsiPlugins off; only this plugin)", asi.wstring());
+    _asiHandles.push_back(hMod);
+    {
+        std::scoped_lock lock(State::Instance().loadedAsiMutex);
+        State::Instance().loadedAsiPaths.push_back(asi.wstring());
+    }
+    RegisterLoadedAsi(asi);
+
+    if (auto init = (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI"); init != nullptr)
+        init();
+
+    PluginApi::InitPlugin(hMod, (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(hMod, OPTI_PLUGIN_INIT_NAME), asi);
+}
+
 void LoadAsiPlugins()
 {
     std::filesystem::path pluginPath(Config::Instance()->PluginPath.value_or(L"plugins"));
@@ -217,10 +702,131 @@ void LoadAsiPlugins()
 
     LOG_DEBUG(L"Checking {} for *.asi", folderPath);
 
-    if (!std::filesystem::exists(pluginPath))
+    // ILION 1.5.5: a manual install may have no plugins folder, and Neural Rendering (loaded below, from its own folder)
+    // must not depend on it
+    std::error_code folderError;
+    if (!std::filesystem::exists(pluginPath, folderError) && DlssNr::Mochi::Chosen())
+        std::filesystem::create_directories(pluginPath, folderError);
+
+    if (!std::filesystem::exists(pluginPath, folderError))
         return;
 
+    // ILION 1.5.1: no XeMFG variant in the ini (auto) and the Clasica folder installed: Clasica, as the 1.4.1.2 ini had it.
+    // 1.5.0's ini left it on auto, which loaded no variant: XeFG stayed at 2X and the variant selector was empty
+    if (!Config::Instance()->XeMfgVariant.has_value())
+    {
+        std::error_code ec;
+        if (std::filesystem::is_directory(pluginPath / L"XeMFG" / L"Clasica", ec))
+        {
+            Config::Instance()->XeMfgVariant.set_volatile_value(L"Clasica");
+            LOG_INFO("XeMFG variant not set: Clasica");
+        }
+    }
+
+    // ILION: XeMFG variants live in plugins/XeMFG/<variant>/. Only the chosen one is loaded, after the plugins of the
+    // folder itself, and a plugin of the same file name in the folder itself is then left out: never two copies
+    const auto lowerName = [](std::wstring name)
+    {
+        std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return std::towlower(c); });
+        return name;
+    };
+
+    std::vector<std::filesystem::directory_entry> variantEntries;
+    std::vector<std::wstring> variantNames;
+
+    // ILION v1.4.0: XeMFG XMX (realdody) as the DLSSG replacement is another implementation of the same technique (its
+    // XeFG port comes from MFG-Unlocker): no XeMFG variant with it, never two in one process. The choice stays in the
+    // config
+    // ILION v1.4.1.2: FakeMichau's DLSSG-XeFG is the same technique (XeSS FG past 2X/4X through a DLSSG replacement):
+    // the same rule. The XeMFG variants serve ILION's XeFG output, which is never active with a DLSSG replacement
+    const bool xmxReplacement = XmxLibraryPreferred();
+    const bool fakeMichauReplacement = Nvngx_FakeMichau::InUse();
+    if (const auto variant = Config::Instance()->XeMfgVariant.value_or(L""); !variant.empty() && xmxReplacement)
+    {
+        LOG_INFO(L"XeMFG XMX selected: XeMFG variant {} not loaded", variant);
+    }
+    else if (const auto variant = Config::Instance()->XeMfgVariant.value_or(L""); !variant.empty() && fakeMichauReplacement)
+    {
+        LOG_INFO(L"DLSSG-XeFG selected: XeMFG variant {} not loaded", variant);
+    }
+    else if (const auto variant = Config::Instance()->XeMfgVariant.value_or(L""); !variant.empty())
+    {
+        const auto variantFolder = pluginPath / L"XeMFG" / variant;
+        std::error_code ec;
+
+        if (std::filesystem::is_directory(variantFolder, ec))
+        {
+            for (const auto& entry : std::filesystem::directory_iterator(variantFolder, ec))
+            {
+                if (entry.is_regular_file() && lowerName(entry.path().extension().wstring()) == L".asi")
+                {
+                    variantEntries.push_back(entry);
+                    variantNames.push_back(lowerName(entry.path().filename().wstring()));
+                }
+            }
+
+            LOG_INFO(L"XeMFG variant {}: {} plugin(s)", variant, variantEntries.size());
+        }
+        else
+        {
+            LOG_WARN(L"XeMFG variant folder not found: {}", variantFolder.wstring());
+        }
+    }
+
+    std::vector<std::filesystem::directory_entry> entries;
+
     for (const auto& entry : std::filesystem::directory_iterator(folderPath))
+    {
+        if (entry.is_regular_file() &&
+            std::find(variantNames.begin(), variantNames.end(), lowerName(entry.path().filename().wstring())) != variantNames.end())
+        {
+            LOG_INFO(L"Left out for the XeMFG variant: {}", entry.path().wstring());
+            continue;
+        }
+
+        entries.push_back(entry);
+    }
+
+    entries.insert(entries.end(), variantEntries.begin(), variantEntries.end());
+
+    // ILION v1.4.1.3: MFG-Unlocker's NVIDIA MFG unlock on RTX 40 (RTX 30/20 when enabled), loaded with the rest
+    {
+        std::vector<std::filesystem::path> asiToLoad;
+
+        for (const auto& entry : entries)
+        {
+            if (entry.is_regular_file() && lowerName(entry.path().extension().wstring()) == L".asi")
+                asiToLoad.push_back(entry.path());
+        }
+
+        if (const auto unlock = NvidiaMfgUnlockPlugin(pluginPath, asiToLoad); unlock.has_value())
+            entries.emplace_back(*unlock);
+    }
+
+    // ILION 1.5.2: Mochizuki is ILION's provider, never a loose plugin. Copies of dlssnr-amd.asi in the plugins
+    // folder (a stand-alone install) are left out; when chosen ([DlssNr] NrBackend=mochi) ILION loads the original
+    // plugin from ILION\NR\Mochizuki\<version>\ after putting its data and settings in place
+    {
+        const auto isMochi = [&](const std::filesystem::directory_entry& e)
+        { return lowerName(e.path().filename().wstring()) == L"dlssnr-amd.asi"; };
+        for (const auto& e : entries)
+            if (isMochi(e))
+                LOG_INFO(L"Left out (Mochizuki loads from ILION\\NR\\Mochizuki): {}", e.path().wstring());
+        entries.erase(std::remove_if(entries.begin(), entries.end(), isMochi), entries.end());
+        if (DlssNr::Mochi::Chosen())
+        {
+            if (const auto asi = DlssNr::Mochi::PrepareBeforeLoad(); asi.has_value())
+                entries.emplace_back(*asi);
+            else
+                LOG_WARN("Mochizuki not loaded: {}", DlssNr::Mochi::LastError());
+        }
+        else
+        {
+            DlssNr::Mochi::ReleaseWhenNotChosen();
+        }
+    }
+
+    for (const auto& entry : entries)
     {
         if (!entry.is_regular_file())
             continue;
@@ -234,23 +840,40 @@ void LoadAsiPlugins()
             std::transform(fileName.begin(), fileName.end(), fileName.begin(),
                            [](wchar_t c) { return std::towlower(c); });
 
-            HMODULE hMod = nullptr;
-
             if (fileName.rfind(L"-loadlate") != std::wstring::npos)
+            {
                 _lateLoadingEntries.push_back(entry);
-            else
-                hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
+                continue;
+            }
+
+            // ILION 1.5.2: only the versioned copy is in the list (see above)
+            const bool mochiAsi = fileName == L"dlssnr-amd.asi";
+
+            HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
+            if (mochiAsi)
+                DlssNr::Mochi::NoteLoaded(hMod);
 
             if (hMod != nullptr)
             {
                 LOG_INFO(L"Loaded: {}", entry.path().wstring());
                 _asiHandles.push_back(hMod);
+                {
+                    std::scoped_lock lock(State::Instance().loadedAsiMutex);
+                    State::Instance().loadedAsiPaths.push_back(entry.path().wstring());
+                }
 
                 auto init = (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI");
                 auto patchResult = (PFN_PatchResult) KernelBaseProxy::GetProcAddress_()(hMod, "PatchResult");
 
+                RegisterLoadedAsi(entry.path());
+
                 if (init != nullptr)
                     init();
+
+                // ILION v1.4.0: OptiScaler v10's plugin API, right after InitializeASI
+                PluginApi::InitPlugin(
+                    hMod, (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(hMod, OPTI_PLUGIN_INIT_NAME),
+                    entry.path());
 
                 if (patchResult != nullptr)
                 {
@@ -282,76 +905,242 @@ void LoadAsiPlugins()
                 DWORD err = GetLastError();
                 LOG_ERROR(L"Failed to load: {}, error {:X}", entry.path().wstring(), err);
             }
+        }
+    }
 
-            if (_lateLoadingEntries.size() > 0)
+    if (_lateLoadingEntries.size() > 0)
+    {
+        std::thread(
+            []()
             {
-                std::thread(
-                    []()
+                try
+                {
+
+                    auto delay = Config::Instance()->LateAsiPluginsDelay.value_or_default();
+                    LOG_INFO("Waiting {} seconds before loading late-load plugins...", delay);
+                    std::this_thread::sleep_for(std::chrono::seconds(delay));
+
+                    for (const auto& entry : _lateLoadingEntries)
                     {
-                        try
+                        HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
+
+                        if (hMod != nullptr)
                         {
+                            LOG_INFO(L"Loaded late: {}", entry.path().wstring());
+                            _asiHandles.push_back(hMod);
 
-                            auto delay = Config::Instance()->LateAsiPluginsDelay.value_or_default();
-                            LOG_INFO("Waiting {} seconds before loading late-load plugins...", delay);
-                            std::this_thread::sleep_for(std::chrono::seconds(delay));
+                            auto init = (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI");
 
-                            for (const auto& entry : _lateLoadingEntries)
+                            auto patchResult =
+                                (PFN_PatchResult) KernelBaseProxy::GetProcAddress_()(hMod, "PatchResult");
+
+                            RegisterLoadedAsi(entry.path());
                             {
-                                HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
+                                std::scoped_lock lock(State::Instance().loadedAsiMutex);
+                                State::Instance().loadedAsiPaths.push_back(entry.path().wstring());
+                            }
 
-                                if (hMod != nullptr)
+                            if (init != nullptr)
+                                init();
+
+                            PluginApi::InitPlugin(
+                                hMod,
+                                (PFN_OptiPluginInit) KernelBaseProxy::GetProcAddress_()(hMod, OPTI_PLUGIN_INIT_NAME),
+                                entry.path());
+
+                            if (patchResult != nullptr)
+                            {
+                                auto pr = patchResult();
+                                if (pr)
                                 {
-                                    LOG_INFO(L"Loaded late: {}", entry.path().wstring());
-                                    _asiHandles.push_back(hMod);
+                                    LOG_INFO("Game patching is successful");
+                                    State::Instance().isOptiPatcherSucceed = true;
+                                    LOG_INFO("Disabling spoofing");
 
-                                    auto init =
-                                        (PFN_InitializeASI) KernelBaseProxy::GetProcAddress_()(hMod, "InitializeASI");
+                                    if (!Config::Instance()->DxgiSpoofing.has_value())
+                                        Config::Instance()->DxgiSpoofing.set_volatile_value(false);
 
-                                    auto patchResult =
-                                        (PFN_PatchResult) KernelBaseProxy::GetProcAddress_()(hMod, "PatchResult");
-
-                                    if (init != nullptr)
-                                        init();
-
-                                    if (patchResult != nullptr)
+                                    if (!Config::Instance()->VulkanSpoofing.has_value() ||
+                                        !Config::Instance()->VulkanSpoofing.value_for_config())
                                     {
-                                        auto pr = patchResult();
-                                        if (pr)
-                                        {
-                                            LOG_INFO("Game patching is successful");
-                                            State::Instance().isOptiPatcherSucceed = true;
-                                            LOG_INFO("Disabling spoofing");
-
-                                            if (!Config::Instance()->DxgiSpoofing.has_value())
-                                                Config::Instance()->DxgiSpoofing.set_volatile_value(false);
-
-                                            if (!Config::Instance()->VulkanSpoofing.has_value() ||
-                                                !Config::Instance()->VulkanSpoofing.value_for_config())
-                                            {
-                                                Config::Instance()->VulkanSpoofing.set_volatile_value(false);
-                                            }
-
-                                            if (!Config::Instance()->VulkanExtensionSpoofing.has_value())
-                                                Config::Instance()->VulkanExtensionSpoofing.set_volatile_value(false);
-                                        }
+                                        Config::Instance()->VulkanSpoofing.set_volatile_value(false);
                                     }
-                                }
-                                else
-                                {
-                                    DWORD err = GetLastError();
-                                    LOG_ERROR(L"Failed to load: {}, error {:X}", entry.path().wstring(), err);
+
+                                    if (!Config::Instance()->VulkanExtensionSpoofing.has_value())
+                                        Config::Instance()->VulkanExtensionSpoofing.set_volatile_value(false);
                                 }
                             }
                         }
-                        catch (...)
+                        else
                         {
-                            LOG_ERROR("Exception occurred while loading late-load plugins");
+                            DWORD err = GetLastError();
+                            LOG_ERROR(L"Failed to load: {}, error {:X}", entry.path().wstring(), err);
                         }
-                    })
-                    .detach();
-            }
-        }
+                    }
+                }
+                catch (...)
+                {
+                    LOG_ERROR("Exception occurred while loading late-load plugins");
+                }
+            })
+            .detach();
     }
+}
+
+// With Luma, both are loaded after its D3D12 device creation, Special K loads ReShade too
+static bool ShouldLoadSpecialK()
+{
+    return skModule == nullptr && Config::Instance()->LoadSpecialK.value_or_default() &&
+           !Config::Instance()->CreateD3D12DeviceForLuma.value_or_default();
+}
+
+static bool ShouldLoadReShade()
+{
+    return reshadeModule == nullptr && Config::Instance()->LoadReShade.value_or_default() &&
+           !Config::Instance()->CreateD3D12DeviceForLuma.value_or_default();
+}
+
+static bool ShouldLoadForLuma()
+{
+    return Config::Instance()->CreateD3D12DeviceForLuma.value_or_default() &&
+           ((skModule == nullptr && Config::Instance()->LoadSpecialK.value_or_default()) ||
+            (reshadeModule == nullptr && Config::Instance()->LoadReShade.value_or_default()));
+}
+
+static void LoadInjectedDlls()
+{
+    // No RESHADE_DISABLE_GRAPHICS_HOOK, Special K sets it itself when it wants ReShade without hooks
+    if (ShouldLoadSpecialK())
+    {
+        auto skFile = Util::ExePath().parent_path() / L"SpecialK64.dll";
+
+        State::EnableServeOriginal(200);
+        skModule = NtdllProxy::LoadLibraryExW_Ldr(skFile.c_str(), NULL, 0);
+        State::DisableServeOriginal(200);
+
+        LOG_INFO("Loading SpecialK64.dll, result: {0:X}", (UINT64) skModule);
+    }
+
+    // Special K loads ReShade itself
+    if (ShouldLoadReShade() && skModule != nullptr)
+    {
+        LOG_WARN("Special K is loaded, skipping ReShade");
+    }
+    else if (ShouldLoadReShade())
+    {
+        auto rsFile = Util::ReShadePath();
+        SetEnvironmentVariableW(L"RESHADE_DISABLE_LOADING_CHECK", L"1");
+
+        State::EnableServeOriginal(201);
+        reshadeModule = NtdllProxy::LoadLibraryExW_Ldr(rsFile.c_str(), NULL, 0);
+        State::DisableServeOriginal(201);
+
+        LOG_INFO("Loading {}, result: {:X}", rsFile.filename().string(), (size_t) reshadeModule);
+    }
+}
+
+DWORD WINAPI getGpuInfo(LPVOID hModuleVoid);
+
+typedef int(WINAPI* PFN_ExeEntry)(PVOID);
+static PFN_ExeEntry o_ExeEntry = nullptr;
+static std::atomic<bool> _entryLoadsStarted = false;
+static std::atomic<bool> _entryLoadsDone = false;
+
+// Not call_once, an asi creating a factory while loading would call this again
+static void RunEntryLoads()
+{
+    if (_entryLoadsStarted.exchange(true))
+        return;
+
+    // hkExeEntry waits for it, also when a load throws on another thread
+    struct DoneGuard
+    {
+        ~DoneGuard()
+        {
+            _entryLoadsDone = true;
+            _entryLoadsDone.notify_all();
+        }
+    } doneGuard;
+
+    LOG_INFO("Loading injected dlls");
+
+    // So ReShade hooks the factory methods after us, Special K should hook before us
+    if (skModule != nullptr || !Config::Instance()->LoadSpecialK.value_or_default())
+        DxgiHooks::HookFactoryMethods();
+
+    // Detection fails under the loader lock, nvapi loaded by an injected dll's DllMain would pick fakenvapi
+    IdentifyGpu::getAllGpus();
+
+    DxgiHooks::LoadForLuma();
+    LoadInjectedDlls();
+
+    // Started here to not create a factory together with the one above
+    CreateThread(nullptr, 0, getGpuInfo, GetDllNameWModule(&dx12NamesW), 0, nullptr);
+}
+
+static int WINAPI hkExeEntry(PVOID param)
+{
+    // Restores the entry for anything checking the exe code
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    DetourDetach(&(PVOID&) o_ExeEntry, hkExeEntry);
+    DetourTransactionCommit();
+
+    RunEntryLoads();
+
+    // Another thread's factory creation can run the loads, game code shouldn't start before they finish
+    _entryLoadsDone.wait(false);
+
+    return o_ExeEntry(param);
+}
+
+// TLS callbacks run before the entry, protectors (Denuvo, VMProtect) use them to check the exe code
+static bool ExeHasTlsCallbacks()
+{
+    auto base = (BYTE*) exeModule;
+    auto dosHeader = (IMAGE_DOS_HEADER*) base;
+    auto ntHeaders = (IMAGE_NT_HEADERS*) (base + dosHeader->e_lfanew);
+    auto tlsData = ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
+
+    if (tlsData.VirtualAddress == 0)
+        return false;
+
+    auto tlsDir = (IMAGE_TLS_DIRECTORY*) (base + tlsData.VirtualAddress);
+    auto callbacks = (PIMAGE_TLS_CALLBACK*) tlsDir->AddressOfCallBacks;
+
+    return callbacks != nullptr && *callbacks != nullptr;
+}
+
+// Runs after the loader lock is released and before any game code
+static bool HookExeEntry()
+{
+    if (o_ExeEntry != nullptr)
+        return true;
+
+    if (ExeHasTlsCallbacks())
+    {
+        LOG_INFO("Exe has TLS callbacks, not hooking the entry");
+        return false;
+    }
+
+    o_ExeEntry = (PFN_ExeEntry) DetourGetEntryPoint(nullptr);
+
+    if (o_ExeEntry == nullptr)
+        return false;
+
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    DetourAttach(&(PVOID&) o_ExeEntry, hkExeEntry);
+
+    if (DetourTransactionCommit() != NO_ERROR)
+    {
+        LOG_ERROR("Can't hook the exe entry, loading now");
+        o_ExeEntry = nullptr;
+        return false;
+    }
+
+    DxgiHooks::PendingLoads = RunEntryLoads;
+    return true;
 }
 
 static void CheckWorkingMode()
@@ -901,13 +1690,18 @@ static void CheckWorkingMode()
 
     if (d3d12AgilityModule == nullptr && State::Instance().gameQuirks & GameQuirk::LoadD3D12Manually)
     {
-        auto path = Util::ExePath().parent_path() / L"D3D12" / L"D3D12Core.dll";
-        d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
-
-        if (d3d12AgilityModule == nullptr && Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+        // vkd3d-proton has its own d3d12core.dll next to the game or in system32. With Microsoft's in memory it would
+        // get that one by name and only find the one in system32 then.
+        if (!State::Instance().isRunningOnLinux)
         {
-            path = optiDllPath / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+            auto path = Util::ExePath().parent_path() / L"D3D12" / L"D3D12Core.dll";
             d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
+
+            if (d3d12AgilityModule == nullptr && Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+            {
+                path = optiDllPath / L"D3D12_OptiScaler" / L"D3D12Core.dll";
+                d3d12AgilityModule = NtdllProxy::LoadLibraryExW_Ldr(path.c_str(), NULL, 0);
+            }
         }
 
         if (d3d12AgilityModule == nullptr)
@@ -949,7 +1743,7 @@ static void CheckWorkingMode()
 
     // NVAPI
     // Doesn't seem to like GetModuleHandle for some reason, so call our load to make sure
-    if (GetDllNameWModule(&nvapiNamesW) != nullptr)
+    if (!State::Instance().dlssExternalBackend && GetDllNameWModule(&nvapiNamesW) != nullptr)
     {
         // This hooks nvapi as well when possible
         auto nvapi64 = LibraryLoadHooks::LoadNvApi();
@@ -994,6 +1788,14 @@ static void CheckWorkingMode()
         State::Instance().postCodes |= PostCode::SlPluginsAlreadyInMemory;
         LOG_WARN("sl.dlss.dll already in memory");
         StreamlineHooks::hookDlss(slDlss);
+    }
+
+    HMODULE slDlssd = GetDllNameWModule(&slDlssdNamesW);
+    if (slDlssd != nullptr)
+    {
+        State::Instance().postCodes |= PostCode::SlPluginsAlreadyInMemory;
+        LOG_WARN("sl.dlss_d.dll already in memory");
+        StreamlineHooks::hookDlssd(slDlssd);
     }
 
     HMODULE slDlssg = nullptr;
@@ -1108,6 +1910,22 @@ static void CheckWorkingMode()
         FfxApiProxy::InitFfxVk(ffxVkModule);
     }
 
+    HMODULE ffxVkSRModule = nullptr;
+    ffxVkSRModule = GetDllNameWModule(&ffxVkUpscalerNamesW);
+    if (ffxVkSRModule != nullptr)
+    {
+        LOG_DEBUG("amd_fidelityfx_upscaler_vk.dll already in memory");
+        FfxApiProxy::InitFfxVk_SR(ffxVkSRModule);
+    }
+
+    HMODULE ffxVkFGModule = nullptr;
+    ffxVkFGModule = GetDllNameWModule(&ffxVkFGNamesW);
+    if (ffxVkFGModule != nullptr)
+    {
+        LOG_DEBUG("amd_fidelityfx_framegeneration_vk.dll already in memory");
+        FfxApiProxy::InitFfxVk_FG(ffxVkFGModule);
+    }
+
     // Hook kernel32 methods
     if (!Config::Instance()->EarlyHooking.value_or_default())
     {
@@ -1115,43 +1933,34 @@ static void CheckWorkingMode()
         KernelHooks::Hook();
     }
 
-    // For Agility SDK Upgrade
-    if (Config::Instance()->FsrAgilitySDKUpgrade.value_or_default())
+    auto gameAgilityVersion = CheckAgilitySDK(exeModule);
+    if (State::Instance().isWindows10 && !State::Instance().isRunningOnLinux &&
+        !Config::Instance()->FsrAgilitySDKUpgrade.has_value())
     {
-        RunAgilityUpgrade(GetDllNameWModule(&dx12NamesW));
+        auto sdkVersion = CustomD3D12SDKVersion();
+
+        if (sdkVersion == 0)
+        {
+            if (gameAgilityVersion < minCustomD3D12SDKVersion)
+                LOG_WARN("Game's Agility SDK is older than {}, but AgilitySDKUpgrade can't be enabled",
+                         minCustomD3D12SDKVersion);
+        }
+        else if (gameAgilityVersion < sdkVersion)
+        {
+            LOG_INFO("Enabling AgilitySDKUpgrade");
+            Config::Instance()->FsrAgilitySDKUpgrade.set_volatile_value(true);
+        }
     }
 
-    // SpecialK
-    if (skModule == nullptr && Config::Instance()->LoadSpecialK.value_or_default())
-    {
-        auto skFile = Util::ExePath().parent_path() / L"SpecialK64.dll";
-        SetEnvironmentVariableW(L"RESHADE_DISABLE_GRAPHICS_HOOK", L"1");
+    if (!_staticLoad)
+        RunAgilityUpgradeOnce();
 
-        State::EnableServeOriginal(200);
-        skModule = NtdllProxy::LoadLibraryExW_Ldr(skFile.c_str(), NULL, 0);
-        State::DisableServeOriginal(200);
+    if ((ShouldLoadSpecialK() || ShouldLoadReShade()) && (!_staticLoad || !HookExeEntry()))
+        LoadInjectedDlls();
 
-        LOG_INFO("Loading SpecialK64.dll, result: {0:X}", (UINT64) skModule);
-    }
-
-    // ReShade
-    // Do not load Reshade here is Luma is active and we will create D3D12 device for it
-    // We will load Reshade after D3D12 device creation in that case
-    if (reshadeModule == nullptr && Config::Instance()->LoadReShade.value_or_default() &&
-        !Config::Instance()->CreateD3D12DeviceForLuma.value_or_default())
-    {
-        auto rsFile = Util::ExePath().parent_path() / L"ReShade64.dll";
-        SetEnvironmentVariableW(L"RESHADE_DISABLE_LOADING_CHECK", L"1");
-
-        if (skModule != nullptr)
-            SetEnvironmentVariableW(L"RESHADE_DISABLE_GRAPHICS_HOOK", L"1");
-
-        State::EnableServeOriginal(201);
-        reshadeModule = NtdllProxy::LoadLibraryExW_Ldr(rsFile.c_str(), NULL, 0);
-        State::DisableServeOriginal(201);
-
-        LOG_INFO("Loading ReShade64.dll, result: {0:X}", (size_t) reshadeModule);
-    }
+    // Luma's device can't be created under the loader lock, without the entry hook the first factory does it
+    if (_staticLoad && ShouldLoadForLuma())
+        HookExeEntry();
 
     // Version check
     if (Config::Instance()->CheckForUpdate.value_or_default())
@@ -1224,6 +2033,33 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
 
     if (quirks & GameQuirk::CreateSLOnThe2ndDevice)
         stringQuirks.push_back("Create SL on the 2nd device");
+
+    if (quirks & GameQuirk::DeferStreamlineUntilRenderApi)
+        stringQuirks.push_back("Defer Streamline until the rendering API is known (RDR2)");
+
+    if (quirks & GameQuirk::XeFGCameraMotionFill)
+        stringQuirks.push_back("Fill XeFG input motion vectors with camera motion");
+
+    if (quirks & GameQuirk::DLSSGFrameLatencyWaitable)
+        stringQuirks.push_back("Request frame latency waitable swapchain for DLSSG");
+
+    if (quirks & GameQuirk::HideFsr4)
+        stringQuirks.push_back("Hide FSR 4 from the game's FFX version list");
+
+    if (quirks & GameQuirk::ExtendedSearch)
+        stringQuirks.push_back("Extended DLL search");
+
+    if (quirks & GameQuirk::PadToMaxUpscaleSize)
+        stringQuirks.push_back("Keep DLSS/XeSS at the max FFX upscale size");
+
+    if (quirks & GameQuirk::ExactSwapchainImageCount)
+        stringQuirks.push_back("Limit Vulkan swapchains to the image count the game asked for");
+
+    if (quirks & GameQuirk::NvngxSwapchainUpgrade)
+        stringQuirks.push_back("Create the game's swapchain through Streamline");
+
+    if (quirks & GameQuirk::ReleaseDlssMemoryWithFeature)
+        stringQuirks.push_back("Release DLSS memory before Streamline shuts down");
 
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
@@ -1349,6 +2185,21 @@ static void CheckQuirks(bool isNvidia)
     //     LOG_INFO("Factory wrapping enabled due to delayed ReShade + FG");
     // }
 
+    // ILION v1.3.1: ReShade loaded by OptiScaler ([Plugins] LoadReShade) with an FG output that makes its own swapchain
+    // (XeFG, FSR FG). With the DXGI factory hooked, ReShade wraps the swapchain the game gets, the FG's own, and the
+    // first present ended in an access violation (Dawnwalker, RX 7900 XTX, every launch: XeFG in the D3D12 driver, then
+    // E_ABORT from Streamline; OptiFG + FSR FG in D3D12Core, called from ReShade). With the factory wrapped, ReShade
+    // wraps the swapchain the FG creates for itself, under the interpolation, and the game starts (startup trials in
+    // the same game: XeFG with DLSSG / OptiFG input, FSR FG with DLSSG / OptiFG input). Only when the user didn't choose
+    if (!Config::Instance()->DxgiFactoryWrapping.has_value() && Config::Instance()->LoadReShade.value_or_default() &&
+        (State::Instance().activeFgOutput == FGOutput::XeFG || State::Instance().activeFgOutput == FGOutput::FSRFG) &&
+        State::Instance().activeFgInput != FGInput::NoFG)
+    {
+        Config::Instance()->DxgiFactoryWrapping.set_volatile_value(true);
+        State::Instance().detectedQuirks.push_back("Factory wrapping enabled: ReShade (LoadReShade) with XeFG / FSR FG");
+        LOG_INFO("Factory wrapping enabled: ReShade (LoadReShade) with XeFG / FSR FG");
+    }
+
     if (Config::Instance()->LoadSpecialK.value_or_default() && State::Instance().activeFgInput != FGInput::NoFG &&
         State::Instance().activeFgInput != FGInput::NvngxFG)
     {
@@ -1416,18 +2267,42 @@ void CheckMemoryForProxies()
     FfxApiProxy::InitFfxDx12_Denoiser();
     FfxApiProxy::InitFfxDx12_Radiance();
 
+    // Only the game's XeFG already in memory, the one OptiScaler loads next is hooked once the game loads it too
+    auto gameXeFG = KernelBaseProxy::GetModuleHandleW_()(L"libxess_fg.dll");
+
     XeSSProxy::InitXeSS();
     XeSSProxy::InitXeSSDx11();
-    XeFGProxy::InitXeFG();
+    // ILION v1.4.1: OptiScaler\libxess_fg.dll (1.3.1.78) for ILION's XeFG output and its XeMFG variants. With XeMFG XMX
+    // in use, the 1.3.4 of its own folder instead, preloaded here the same way: realdody then finds that module (its
+    // folder is the first place it looks), one libxess_fg in the process. Its XeFG context failed on AMD when realdody
+    // loaded the library itself later
+    if (XmxLibraryPreferred())
+    {
+        if (const auto xmx = Nvngx_XeMfgXmx::FindInstall(); !xmx.dll.empty() && xmx.libxessFg)
+            XeFGProxy::InitXeFG(xmx.dll.parent_path().wstring());
+    }
+    // ILION v1.4.1.2: DLSSG-XeFG uses first the libxess_fg.dll next to its own DLL, loaded by full path. When that copy
+    // exists it is the one preloaded here, so the process holds a single libxess_fg (the cause of XeMFG XMX's
+    // "Failed to create heap"); without it, OptiScaler's own copy as before, which DLSSG-XeFG then finds
+    else if (const auto fakeMichau = Nvngx_FakeMichau::InUse() ? Nvngx_FakeMichau::FindDll() : std::filesystem::path {};
+             !fakeMichau.empty() && std::filesystem::is_regular_file(fakeMichau.parent_path() / L"libxess_fg.dll"))
+    {
+        XeFGProxy::InitXeFG(fakeMichau.parent_path().wstring());
+    }
+    else
+    {
+        XeFGProxy::InitXeFG();
+    }
     XeLLProxy::InitXeLL();
-
-    XellHooks::Hook();
+    XeFGInputs::Hook(gameXeFG);
 
     NVNGXProxy::InitNVNGX();
 }
 
 DWORD WINAPI getGpuInfo(LPVOID hModuleVoid)
 {
+    RunAgilityUpgradeOnce();
+
     // TODO: dxvk deadlocks when the game and identify gpu calls create at the same time
     // Sleep(1000);
 
@@ -1437,7 +2312,7 @@ DWORD WINAPI getGpuInfo(LPVOID hModuleVoid)
     if (primaryGpu.vendorId == VendorId::AMD)
         Amdxc64Hooks::Init();
 
-    else if (Config::Instance()->Fsr4ForceModel.value_or_default() == FSR4Support::INT8)
+    else if (IsFsr4Int8(Config::Instance()->Fsr4GpuSupport.value_or_default()))
     {
         // We need spoofing hooks for FFX but want to avoid spoofing for the rest of the game
         if (!Config::Instance()->DxgiSpoofing.value_or_default())
@@ -1466,8 +2341,13 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
     {
         DisableThreadLibraryCalls(hModule);
 
+        // Only a static load runs before the exe entry
+        _staticLoad = lpReserved != nullptr;
+
         HMODULE handle = nullptr;
         OSVERSIONINFOW winVer { 0 };
+
+        State::Instance().startTime = std::chrono::steady_clock::now();
 
         dllModule = hModule;
         exeModule = GetModuleHandle(nullptr);
@@ -1481,14 +2361,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
         if (std::filesystem::path mainDllPath(Config::Instance()->MainDllPath.value()); mainDllPath.is_relative())
         {
-            Config::Instance()->MainDllPath.set_volatile_value(Util::ExePath().parent_path() / mainDllPath);
+            Config::Instance()->MainDllPath.set_volatile_value(Util::DllPath().parent_path() / mainDllPath);
         }
 
-        // If path is invalid or doesn't exist, use the exe folder as main
+        // If path is invalid or doesn't exist, use Opti's folder as main
         if (!std::filesystem::exists(Config::Instance()->MainDllPath.value()) ||
             !std::filesystem::is_directory(Config::Instance()->MainDllPath.value()))
         {
-            Config::Instance()->MainDllPath.set_volatile_value(Util::ExePath().parent_path());
+            Config::Instance()->MainDllPath.set_volatile_value(Util::DllPath().parent_path());
         }
 
         // Clean up path
@@ -1516,6 +2396,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             return true;
         }
 
+        // Our hooks would point into unloaded code if a loader frees us (Diablo IV's diablo_iv_loader does)
+        HMODULE pinned = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR) hModule,
+                           &pinned);
+
 #ifdef _DEBUG // VER_PRE_RELEASE
         // Enable file logging for pre builds
         Config::Instance()->LogToFile.set_volatile_value(true);
@@ -1527,7 +2412,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
         PrepareLogger();
 
-        spdlog::warn("{0} loaded", BuildInfo::ProductName());
+        spdlog::warn("{0} loaded, ILION v{1}", BuildInfo::ProductName(), BuildInfo::IlionVersion());
         spdlog::warn("---------------------------------");
         spdlog::warn("OptiScaler is freely downloadable from");
         spdlog::warn("GitHub : https://github.com/optiscaler/OptiScaler/releases");
@@ -1537,12 +2422,16 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         spdlog::info("");
         spdlog::info("LogLevel: {}", Config::Instance()->LogLevel.value_or_default());
 
+        CustomProviders::ResolveAll();
+
         spdlog::info("");
         if (Util::GetRealWindowsVersion(winVer))
             spdlog::info("Windows version: {} ({}.{}.{})", Util::GetWindowsName(winVer), winVer.dwMajorVersion,
                          winVer.dwMinorVersion, winVer.dwBuildNumber, winVer.dwPlatformId);
         else
             spdlog::warn("Can't read windows version");
+
+        State::Instance().isWindows10 = winVer.dwMajorVersion == 10 && winVer.dwBuildNumber < 22000;
 
         spdlog::info("");
 
@@ -1563,18 +2452,38 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         State::Instance().activeFgInput = Config::Instance()->FGInput.value_or_default();
         State::Instance().activeFgOutput = Config::Instance()->FGOutput.value_or_default();
         State::Instance().activeFgNvngx = Config::Instance()->FGNvngxReplacement.value_or_default();
+        State::Instance().activeFgNvngxCustom = State::Instance().fgNvngxCustom;
+        State::Instance().activeFsrFgProvider = Config::Instance()->FSRFGProvider.value_or("");
 
         // Ensure valid FG configuration
-        if (State::Instance().activeFgInput != FGInput::NvngxFG && State::Instance().activeFgOutput != FGOutput::DLSSG)
+        if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput != FGInput::NoFG &&
+            State::Instance().activeFgInput != FGInput::NvngxFG)
+        {
+            spdlog::warn("FG Input {} without an FG Output, using none",
+                         magic_enum::enum_name(State::Instance().activeFgInput));
+            State::Instance().activeFgInput = FGInput::NoFG;
+        }
+
+        if (State::Instance().activeFgInput != FGInput::NvngxFG &&
+            State::Instance().activeFgOutput != FGOutput::DLSSG &&
+            State::Instance().activeFgOutput != FGOutput::FlipMeter)
+        {
             State::Instance().activeFgNvngx = FGNvngxReplacement::None;
+        }
 
         if (State::Instance().activeFgInput == FGInput::NvngxFG)
+            State::Instance().activeFgOutput = FGOutput::NoFG;
+
+        // XeFG input to XeFG output runs the game's own XeFG, without OptiScaler's FG pipeline
+        if (XeFGInputs::Passthrough())
             State::Instance().activeFgOutput = FGOutput::NoFG;
 
         // Init Kernel proxies
         NtdllProxy::Init();
         KernelBaseProxy::Init();
         Kernel32Proxy::Init();
+
+        CrashDumps::Init();
 
         // Check for Wine
         spdlog::info("");
@@ -1607,6 +2516,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                      std::string_view(desc) == std::string_view("DXVK_NVAPI")))
                 {
                     spdlog::debug("Using dxvk-nvapi");
+
+                    // Display devices only list GPUs with a display attached, which misses PRIME offload GPUs,
+                    // but the call also makes Wine refresh the GPU list in the registry
                     DISPLAY_DEVICEA dd = {};
                     dd.cb = sizeof(dd);
                     int deviceIndex = 0;
@@ -1619,6 +2531,60 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
                             nvidiaDetected = true;
                         }
                         deviceIndex++;
+                    }
+
+                    // Wine registers every GPU here and removes the ones that are gone
+                    // Windows keeps removed GPUs here too, so it's only used on Wine
+                    HKEY pciKey = nullptr;
+                    if (!nvidiaDetected && State::Instance().isRunningOnLinux &&
+                        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Enum\\PCI", 0, KEY_READ,
+                                      &pciKey) == ERROR_SUCCESS)
+                    {
+                        wchar_t deviceName[256];
+
+                        for (DWORD i = 0; !nvidiaDetected; i++)
+                        {
+                            DWORD deviceNameLength = std::size(deviceName);
+                            if (RegEnumKeyExW(pciKey, i, deviceName, &deviceNameLength, nullptr, nullptr, nullptr,
+                                              nullptr) != ERROR_SUCCESS)
+                            {
+                                break;
+                            }
+
+                            if (!std::wstring_view(deviceName).starts_with(L"VEN_10DE"))
+                                continue;
+
+                            HKEY deviceKey = nullptr;
+                            if (RegOpenKeyExW(pciKey, deviceName, 0, KEY_READ, &deviceKey) != ERROR_SUCCESS)
+                                continue;
+
+                            wchar_t instanceName[256];
+
+                            for (DWORD j = 0; !nvidiaDetected; j++)
+                            {
+                                DWORD instanceNameLength = std::size(instanceName);
+                                if (RegEnumKeyExW(deviceKey, j, instanceName, &instanceNameLength, nullptr, nullptr,
+                                                  nullptr, nullptr) != ERROR_SUCCESS)
+                                {
+                                    break;
+                                }
+
+                                // Skip non display devices like the HDMI audio
+                                wchar_t classGuid[64];
+                                DWORD classGuidSize = sizeof(classGuid);
+                                if (RegGetValueW(deviceKey, instanceName, L"ClassGUID", RRF_RT_REG_SZ, nullptr,
+                                                 classGuid, &classGuidSize) == ERROR_SUCCESS &&
+                                    _wcsicmp(classGuid, L"{4d36e968-e325-11ce-bfc1-08002be10318}") == 0)
+                                {
+                                    spdlog::debug("Nvidia GPU found: {}", wstring_to_string(deviceName));
+                                    nvidiaDetected = true;
+                                }
+                            }
+
+                            RegCloseKey(deviceKey);
+                        }
+
+                        RegCloseKey(pciKey);
                     }
                 }
                 else if (o_NvAPI_QueryInterface(0x21382138))
@@ -1647,7 +2613,38 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             return nvidiaDetected;
         };
 
-        bool possibleNvidia = isNvidiaViaNvapi();
+        // Opt in only to a configured, versioned Windows d4r backend. The
+        // marker performs no HIP/NGX initialization under DLL_PROCESS_ATTACH.
+        // GPU support is still checked by its public NGX requirements API.
+        if (Config::Instance()->DLSSEnabled.value_or_default() &&
+            Config::Instance()->DLSSAllowExternalBackend.value_or_default() &&
+            Config::Instance()->NvngxPath.has_value())
+        {
+            auto backendPath = std::filesystem::path(Config::Instance()->NvngxPath.value()) / L"_nvngx.dll";
+            if (backendPath.is_absolute())
+            {
+                auto module = NtdllProxy::LoadLibraryExW_Ldr(backendPath.c_str(), nullptr,
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                if (module)
+                {
+                    using BackendVersion = unsigned (*)();
+                    auto version = reinterpret_cast<BackendVersion>(
+                        KernelBaseProxy::GetProcAddress_()(module, "d4r_WindowsBackendVersion"));
+                    State::Instance().dlssExternalBackend = version && version() == 1;
+                    NtdllProxy::FreeLibrary_Ldr(module);
+                }
+            }
+            if (State::Instance().dlssExternalBackend)
+                spdlog::info("Validated external Windows d4r DLSS backend; retaining physical GPU identity");
+            else
+                spdlog::error("AllowExternalBackend requires an absolute NvngxPath containing Windows d4r ABI 1");
+        }
+        bool possibleNvidia = !State::Instance().dlssExternalBackend && isNvidiaViaNvapi();
+        IdentifyGpu::setNvidiaHint(possibleNvidia);
+
+        // Quirks can extend the DLL search
+        spdlog::info("");
+        CheckQuirks(possibleNvidia);
 
         spdlog::info("");
         spdlog::info("Check for DLSS files");
@@ -1655,33 +2652,63 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         auto exePath = Util::ExePath().remove_filename();
         auto optiDllPath = std::filesystem::path(Config::Instance()->MainDllPath.value());
 
+        // Same order as the NGX feature path list
+        std::vector<std::filesystem::path> dllFolders;
+
+        if (Config::Instance()->DLSSFeaturePath.has_value())
+            dllFolders.push_back(Config::Instance()->DLSSFeaturePath.value());
+
+        // Only the game folder is searched recursively
+        auto findDll = [&](const wchar_t* name) -> std::optional<std::filesystem::path>
+        {
+            for (const auto& folder : dllFolders)
+            {
+                std::error_code ec;
+
+                if (auto path = folder / name; std::filesystem::is_regular_file(path, ec))
+                {
+                    LOG_INFO(L"{} found at {}", name, folder.wstring());
+                    return path;
+                }
+            }
+
+            return Util::FindFilePath(exePath, name);
+        };
+
         if (Config::Instance()->NVNGX_DLSS_Library.has_value())
         {
             std::filesystem::path dlssPath(Config::Instance()->NVNGX_DLSS_Library.value());
+            std::error_code ec;
 
-            if (std::filesystem::is_directory(dlssPath) && std::filesystem::exists(dlssPath))
+            // Accepts the dll or its folder
+            if (std::filesystem::is_directory(dlssPath, ec))
+                dlssPath /= L"nvngx_dlss.dll";
+
+            if (std::filesystem::is_regular_file(dlssPath, ec))
             {
-                State::Instance().NVNGX_DLSS_Path = dlssPath;
-                LOG_DEBUG("nvngx_dlss.dll found at {}", dlssPath.string());
+                Config::Instance()->NVNGX_DLSS_Library.set_volatile_value(dlssPath.wstring());
+                State::Instance().NVNGX_DLSS_Path = dlssPath.wstring();
+                dllFolders.push_back(dlssPath.parent_path());
+                LOG_INFO("nvngx_dlss.dll override found at {}", wstring_to_string(dlssPath.wstring()));
+            }
+            else
+            {
+                LOG_WARN("nvngx_dlss.dll override not found at {}, ignoring it", wstring_to_string(dlssPath.wstring()));
+                Config::Instance()->NVNGX_DLSS_Library.reset_volatile();
             }
         }
 
-        if (!State::Instance().NVNGX_DLSS_Path.has_value())
-            State::Instance().NVNGX_DLSS_Path = Util::FindFilePath(optiDllPath, "nvngx_dlss.dll");
+        dllFolders.push_back(optiDllPath);
 
         if (!State::Instance().NVNGX_DLSS_Path.has_value())
-            State::Instance().NVNGX_DLSS_Path = Util::FindFilePath(exePath, "nvngx_dlss.dll");
+            State::Instance().NVNGX_DLSS_Path = findDll(L"nvngx_dlss.dll");
 
-        State::Instance().NVNGX_DLSSD_Path = Util::FindFilePath(optiDllPath, "nvngx_dlssd.dll");
-        if (!State::Instance().NVNGX_DLSSD_Path.has_value())
-            State::Instance().NVNGX_DLSSD_Path = Util::FindFilePath(exePath, "nvngx_dlssd.dll");
-
-        State::Instance().NVNGX_DLSSG_Path = Util::FindFilePath(optiDllPath, "nvngx_dlssg.dll");
-        if (!State::Instance().NVNGX_DLSSG_Path.has_value())
-            State::Instance().NVNGX_DLSSG_Path = Util::FindFilePath(exePath, "nvngx_dlssg.dll");
+        State::Instance().NVNGX_DLSSD_Path = findDll(L"nvngx_dlssd.dll");
+        State::Instance().NVNGX_DLSSG_Path = findDll(L"nvngx_dlssg.dll");
 
         // Not 100% accurate for Nvidia cards without DLSS
-        if (Config::Instance()->DLSSEnabled.value_or_default() && possibleNvidia)
+        if (Config::Instance()->DLSSEnabled.value_or_default() &&
+            (possibleNvidia || State::Instance().dlssExternalBackend))
         {
             if (State::Instance().NVNGX_DLSS_Path.has_value())
             {
@@ -1706,9 +2733,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             Config::Instance()->DLSSEnabled.set_volatile_value(false);
         }
 
-        spdlog::info("");
-        CheckQuirks(possibleNvidia);
-
         // Check for working mode and attach hooks
         spdlog::info("");
         CheckWorkingMode();
@@ -1726,45 +2750,35 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         }
 
         // FSR4 Watermark, overrides environment variable only if set in config
+        // The driver only checks whether the variable exists so disabling has to remove it
         if (Config::Instance()->Fsr4EnableWatermark.has_value())
         {
-            if (Config::Instance()->Fsr4EnableWatermark.value())
-            {
-                _wputenv_s(L"MLSR-WATERMARK", L"1");
-                SetEnvironmentVariableW(L"MLSR-WATERMARK", L"1");
+            Util::SetFlagEnvVar(L"MLSR-WATERMARK", Config::Instance()->Fsr4EnableWatermark.value());
 
-                if (!Config::Instance()->FpsOverlayPosition.has_value())
-                    Config::Instance()->FpsOverlayPosition.set_volatile_value(FpsOverlayPos_TopRight);
-            }
-            else
-            {
-                _wputenv_s(L"MLSR-WATERMARK", L"0");
-                SetEnvironmentVariableW(L"MLSR-WATERMARK", L"0");
-            }
+            if (Config::Instance()->Fsr4EnableWatermark.value() && !Config::Instance()->FpsOverlayPosition.has_value())
+                Config::Instance()->FpsOverlayPosition.set_volatile_value(FpsOverlayPos_TopRight);
         }
 
         if (Config::Instance()->FSRFGEnableWatermark.has_value())
         {
-            if (Config::Instance()->FSRFGEnableWatermark.value())
-            {
-                _wputenv_s(L"MLFI-WATERMARK", L"1");
-                SetEnvironmentVariableW(L"MLFI-WATERMARK", L"1");
+            Util::SetFlagEnvVar(L"MLFI-WATERMARK", Config::Instance()->FSRFGEnableWatermark.value());
 
-                if (!Config::Instance()->FpsOverlayPosition.has_value())
-                    Config::Instance()->FpsOverlayPosition.set_volatile_value(FpsOverlayPos_TopRight);
-            }
-            else
-            {
-                _wputenv_s(L"MLFI-WATERMARK", L"0");
-                SetEnvironmentVariableW(L"MLFI-WATERMARK", L"0");
-            }
+            if (Config::Instance()->FSRFGEnableWatermark.value() && !Config::Instance()->FpsOverlayPosition.has_value())
+                Config::Instance()->FpsOverlayPosition.set_volatile_value(FpsOverlayPos_TopRight);
         }
 
-        // Asi plugins
+        // Asi plugins stay in DllMain, some expect to run before other dlls and the exe's TLS callbacks
         if (Config::Instance()->LoadAsiPlugins.value_or_default())
         {
             spdlog::info("");
             LoadAsiPlugins();
+            // ILION 1.5.0: OpenRR's own menu off before any key can open it (its settings are in ILION)
+            IlionOpenRr::EarlyTakeover();
+        }
+        else
+        {
+            LoadOpenRrAlone();
+            IlionOpenRr::EarlyTakeover();
         }
 
         if (!Config::Instance()->DxgiSpoofing.has_value() && !State::Instance().nvngxReplacement.has_value())
@@ -1812,7 +2826,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
             HookFSR3ExeInputs();
         }
-        // HookFfxExeInputs();
 
         if (State::Instance().activeFgInput == FGInput::FSRFG30)
         {
@@ -1838,7 +2851,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         spdlog::info("---------------------------------------------");
         spdlog::info("");
 
-        CreateThread(nullptr, 0, getGpuInfo, GetDllNameWModule(&dx12NamesW), 0, nullptr);
+        if (o_ExeEntry == nullptr)
+            CreateThread(nullptr, 0, getGpuInfo, GetDllNameWModule(&dx12NamesW), 0, nullptr);
 
 #ifndef _DEBUG
         if (Config::Instance()->LogLevel.value_or_default() == 0 && Config::Instance()->LogToFile.value_or_default())
@@ -1871,18 +2885,21 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
     case DLL_PROCESS_DETACH:
         State::Instance().isShuttingDown = true;
 
-        // Unhooking and cleaning stuff causing issues during shutdown.
-        // Disabled for now to check if it cause any issues
-        // UnhookApis();
-        // unhookStreamline();
-        // unhookGdi32();
-        // unhookWintrust();
-        // unhookCrypt32();
-        // unhookAdvapi32();
-        // DetachHooks();
+        // Not null: the process is exiting, not just unloading the DLL
+        if (lpReserved != nullptr)
+            CameraGate_Dx12::OnProcessExit();
+
+        // Its threads log, they end before the logger
+        UeCamera::Shutdown();
+        CameraScan::Shutdown();
+
+        // Hooks are left in place, removing them caused issues during shutdown
 
         if (skModule != nullptr)
             NtdllProxy::FreeLibrary_Ldr(skModule);
+
+        // ILION: the ReShade bridge leaves ReShade before ReShade is unloaded
+        IlionReShade::Shutdown();
 
         if (reshadeModule != nullptr)
             NtdllProxy::FreeLibrary_Ldr(reshadeModule);

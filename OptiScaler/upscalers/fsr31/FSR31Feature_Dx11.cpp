@@ -64,6 +64,10 @@ bool FSR31FeatureDx11::CopyTexture(ID3D11Resource* InResource, D3D11_TEXTURE2D_R
 
     if (desc.BindFlags == bindFlags)
     {
+        // Our copy isn't needed anymore
+        if (!OutTextureRes->usingOriginal && OutTextureRes->Texture != nullptr)
+            OutTextureRes->Texture->Release();
+
         ASSIGN_DESC(OutTextureRes->Desc, desc);
         OutTextureRes->Texture = originalTexture;
         OutTextureRes->usingOriginal = true;
@@ -129,11 +133,6 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
     if (Config::Instance()->FsrDebugView.value_or_default())
         params.flags = Fsr31::FFX_FSR3_UPSCALER_FLAG_DRAW_DEBUG_VIEW;
 
-    if (Config::Instance()->FsrNonLinearPQ.value_or_default())
-        params.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_PQ;
-    else if (Config::Instance()->FsrNonLinearSRGB.value_or_default())
-        params.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
-
     InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_X, &params.jitterOffset.x);
     InParameters->Get(NVSDK_NGX_Parameter_Jitter_Offset_Y, &params.jitterOffset.y);
 
@@ -142,7 +141,7 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
 
     LOG_DEBUG("Jitter Offset: {0}x{1}", params.jitterOffset.x, params.jitterOffset.y);
 
-    unsigned int reset;
+    unsigned int reset = 0;
     InParameters->Get(NVSDK_NGX_Parameter_Reset, &reset);
     params.reset = (reset == 1);
 
@@ -152,9 +151,11 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
 
     params.commandList = Fsr31::ffxGetCommandListDX11(DeviceContext);
 
-    ID3D11Resource* paramColor;
+    ID3D11Resource* paramColor = nullptr;
     if (InParameters->Get(NVSDK_NGX_Parameter_Color, &paramColor) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_Color, (void**) &paramColor);
+
+    paramColor = SubrectInput(DeviceContext, paramColor, SubrectSlot::Color);
 
     if (paramColor)
     {
@@ -179,9 +180,11 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
         return false;
     }
 
-    ID3D11Resource* paramVelocity;
+    ID3D11Resource* paramVelocity = nullptr;
     if (InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, &paramVelocity) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_MotionVectors, (void**) &paramVelocity);
+
+    paramVelocity = SubrectInput(DeviceContext, paramVelocity, SubrectSlot::MV);
 
     if (paramVelocity)
     {
@@ -195,7 +198,7 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
         return false;
     }
 
-    ID3D11Resource* paramOutput;
+    ID3D11Resource* paramOutput = nullptr;
     if (InParameters->Get(NVSDK_NGX_Parameter_Output, &paramOutput) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_Output, (void**) &paramOutput);
 
@@ -210,9 +213,11 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
         return false;
     }
 
-    ID3D11Resource* paramDepth;
+    ID3D11Resource* paramDepth = nullptr;
     if (InParameters->Get(NVSDK_NGX_Parameter_Depth, &paramDepth) != NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_Depth, (void**) &paramDepth);
+
+    paramDepth = SubrectInput(DeviceContext, paramDepth, SubrectSlot::Depth);
 
     if (paramDepth)
     {
@@ -256,6 +261,8 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
     if (InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, &paramReactiveMask) !=
         NVSDK_NGX_Result_Success)
         InParameters->Get(NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, (void**) &paramReactiveMask);
+
+    paramReactiveMask = SubrectInput(DeviceContext, MaskInput(paramReactiveMask), SubrectSlot::Mask);
 
     if (!Config::Instance()->DisableReactiveMask.value_or(paramReactiveMask == nullptr))
     {
@@ -307,37 +314,52 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
 
     LOG_DEBUG("Sharpness: {0}", params.sharpness);
 
-    if (DepthInverted())
+    const bool useFsrInputs = cfg.FsrUseFsrInputValues.value_or_default();
+
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_NearPlane, &params.cameraNear) != NVSDK_NGX_Result_Success)
     {
-        params.cameraFar = cfg.FsrCameraNear.value_or_default();
-        params.cameraNear = cfg.FsrCameraFar.value_or_default();
+        if (DepthInverted())
+            params.cameraFar = cfg.FsrCameraNear.value_or_default();
+        else
+            params.cameraNear = cfg.FsrCameraNear.value_or_default();
     }
-    else
+
+    if (!useFsrInputs || InParameters->Get(OptiKeys::FSR_FarPlane, &params.cameraFar) != NVSDK_NGX_Result_Success)
     {
-        params.cameraFar = cfg.FsrCameraFar.value_or_default();
-        params.cameraNear = cfg.FsrCameraNear.value_or_default();
+        if (DepthInverted())
+            params.cameraNear = cfg.FsrCameraFar.value_or_default();
+        else
+            params.cameraFar = cfg.FsrCameraFar.value_or_default();
     }
 
     state.lastFsrCameraFar = params.cameraFar;
     state.lastFsrCameraNear = params.cameraNear;
 
-    if (cfg.FsrVerticalFov.has_value())
-        params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
-    else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+    if (!useFsrInputs ||
+        InParameters->Get(OptiKeys::FSR_CameraFovVertical, &params.cameraFovAngleVertical) != NVSDK_NGX_Result_Success)
     {
-        const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
-        params.cameraFovAngleVertical =
-            GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        if (cfg.FsrVerticalFov.has_value())
+            params.cameraFovAngleVertical = GetRadiansFromDeg(cfg.FsrVerticalFov.value());
+        else if (cfg.FsrHorizontalFov.value_or_default() > 0.0f)
+        {
+            const float hFovRad = GetRadiansFromDeg(cfg.FsrHorizontalFov.value());
+            params.cameraFovAngleVertical =
+                GetVerticalFovFromHorizontal(hFovRad, (float) TargetWidth(), (float) TargetHeight());
+        }
+        else
+            params.cameraFovAngleVertical = GetRadiansFromDeg(60);
     }
-    else
-        params.cameraFovAngleVertical = GetRadiansFromDeg(60);
 
     LOG_DEBUG("FsrVerticalFov: {0}", params.cameraFovAngleVertical);
 
-    if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
-            NVSDK_NGX_Result_Success ||
-        params.frameTimeDelta < 1.0f)
-        params.frameTimeDelta = (float) GetDeltaTime();
+    if (!useFsrInputs ||
+        InParameters->Get(OptiKeys::FSR_FrameTimeDelta, &params.frameTimeDelta) != NVSDK_NGX_Result_Success)
+    {
+        if (InParameters->Get(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, &params.frameTimeDelta) !=
+                NVSDK_NGX_Result_Success ||
+            params.frameTimeDelta < 1.0f)
+            params.frameTimeDelta = (float) GetDeltaTime();
+    }
 
     LOG_DEBUG("FrameTimeDeltaInMsec: {0}", params.frameTimeDelta);
 
@@ -356,25 +378,25 @@ bool FSR31FeatureDx11::EvaluateInternal(ID3D11DeviceContext* DeviceContext, NVSD
     }
 
     if (InParameters->Get("FSR.upscaleSize.width", &params.upscaleSize.width) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        params.upscaleSize.width > 0)
     {
-        auto originalWidth = static_cast<float>(params.upscaleSize.width);
-        params.upscaleSize.width =
-            static_cast<uint32_t>(originalWidth * Config::Instance()->OutputScalingMultiplier.value_or_default());
+        if (DisplayWidth() > 0 && TargetWidth() != DisplayWidth())
+            params.upscaleSize.width =
+                static_cast<uint32_t>((uint64_t) params.upscaleSize.width * TargetWidth() / DisplayWidth());
     }
-    else if (params.upscaleSize.width == 0)
+    else
     {
         params.upscaleSize.width = TargetWidth();
     }
 
     if (InParameters->Get("FSR.upscaleSize.height", &params.upscaleSize.height) == NVSDK_NGX_Result_Success &&
-        Config::Instance()->OutputScalingEnabled.value_or_default())
+        params.upscaleSize.height > 0)
     {
-        auto originalHeight = static_cast<float>(params.upscaleSize.height);
-        params.upscaleSize.height =
-            static_cast<uint32_t>(originalHeight * Config::Instance()->OutputScalingMultiplier.value_or_default());
+        if (DisplayHeight() > 0 && TargetHeight() != DisplayHeight())
+            params.upscaleSize.height =
+                static_cast<uint32_t>((uint64_t) params.upscaleSize.height * TargetHeight() / DisplayHeight());
     }
-    else if (params.upscaleSize.height == 0)
+    else
     {
         params.upscaleSize.height = TargetHeight();
     }
@@ -404,6 +426,7 @@ FSR31FeatureDx11::~FSR31FeatureDx11()
             spdlog::error("FSR31FeatureDx11::~FSR31FeatureDx11 ffxFsr3ContextDestroy error: {0:x}", errorCode);
 
         free(_upscalerContextDesc.backendInterfaceUpscaling.scratchBuffer);
+        ReleaseResources();
     }
 
     SetInit(false);
@@ -461,6 +484,9 @@ bool FSR31FeatureDx11::InitFSR3(const NVSDK_NGX_Parameter* InParameters)
         if (DepthInverted())
             _upscalerContextDesc.flags |= Fsr31::FFX_FSR3_ENABLE_DEPTH_INVERTED;
 
+        if (DepthInfinite())
+            _upscalerContextDesc.flags |= Fsr31::FFX_FSR3_ENABLE_DEPTH_INFINITE;
+
         if (AutoExposure())
             _upscalerContextDesc.flags |= Fsr31::FFX_FSR3_ENABLE_AUTO_EXPOSURE;
 
@@ -472,13 +498,6 @@ bool FSR31FeatureDx11::InitFSR3(const NVSDK_NGX_Parameter* InParameters)
 
         if (!LowResMV())
             _upscalerContextDesc.flags |= Fsr31::FFX_FSR3_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS;
-
-        if (Config::Instance()->FsrNonLinearPQ.value_or_default() ||
-            Config::Instance()->FsrNonLinearSRGB.value_or_default())
-        {
-            _upscalerContextDesc.flags |= FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
-            LOG_INFO("contextDesc.initFlags (NonLinearColorSpace) {0:b}", _upscalerContextDesc.flags);
-        }
 
         if (Config::Instance()->OutputScalingEnabled.value_or_default() &&
             (LowResMV() || RenderWidth() == DisplayWidth()))
@@ -505,23 +524,22 @@ bool FSR31FeatureDx11::InitFSR3(const NVSDK_NGX_Parameter* InParameters)
             _targetHeight = DisplayHeight();
         }
 
-        // extended limits changes how resolution
-        if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+        // Handle supersampling/downscaling when render resolution exceeds display resolution
+        if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
         {
             _upscalerContextDesc.maxRenderSize.width = RenderWidth();
             _upscalerContextDesc.maxRenderSize.height = RenderHeight();
-
-            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
 
             // if output scaling active let it to handle downsampling
             if (Config::Instance()->OutputScalingEnabled.value_or_default() &&
                 (LowResMV() || RenderWidth() == DisplayWidth()))
             {
-                _upscalerContextDesc.maxUpscaleSize.width = _upscalerContextDesc.maxRenderSize.width;
-                _upscalerContextDesc.maxUpscaleSize.height = _upscalerContextDesc.maxRenderSize.height;
                 // update target res
-                _targetWidth = _upscalerContextDesc.maxRenderSize.width;
-                _targetHeight = _upscalerContextDesc.maxRenderSize.height;
+                _targetWidth = std::max(TargetWidth(), _upscalerContextDesc.maxRenderSize.width);
+                _targetHeight = std::max(TargetHeight(), _upscalerContextDesc.maxRenderSize.height);
+
+                _upscalerContextDesc.maxUpscaleSize.width = _targetWidth;
+                _upscalerContextDesc.maxUpscaleSize.height = _targetHeight;
             }
             else
             {
@@ -538,38 +556,17 @@ bool FSR31FeatureDx11::InitFSR3(const NVSDK_NGX_Parameter* InParameters)
             _upscalerContextDesc.maxUpscaleSize.height = TargetHeight();
         }
 
-        // Set stability values as default if not set by user
-        {
-            auto config = Config::Instance();
-            auto const scaleRatioX = (float) TargetWidth() / (float) RenderWidth();
-            auto const scaleRatioY = (float) TargetHeight() / (float) RenderHeight();
-            auto const scaleRatio = std::max(scaleRatioX, scaleRatioY);
-
-            if (scaleRatio > 0.0f && !std::isinf(scaleRatio))
-            {
-                if (config->FsrVelocity.value_for_config() == std::nullopt)
-                    config->FsrVelocity.set_volatile_value(0.5f);
-
-                if (config->FsrReactiveScale.value_for_config() == std::nullopt)
-                    config->FsrReactiveScale.set_volatile_value(0.25f);
-
-                if (config->FsrShadingScale.value_for_config() == std::nullopt)
-                    config->FsrShadingScale.set_volatile_value(0.5f / scaleRatio);
-
-                if (config->FsrAccAddPerFrame.value_for_config() == std::nullopt)
-                    config->FsrAccAddPerFrame.set_volatile_value(scaleRatio / 10.0f);
-
-                if (config->FsrMinDisOccAcc.value_for_config() == std::nullopt)
-                    config->FsrMinDisOccAcc.set_volatile_value(scaleRatio / 20.0f);
-            }
-        }
-
         LOG_DEBUG("_createContext!");
         auto ret = ffxFsr3ContextCreate(&_upscalerContext, &_upscalerContextDesc);
 
         if (ret != Fsr31::FFX_OK)
         {
             LOG_ERROR("_createContext error: {0}", ResultToString(ret));
+
+            // The destructor frees it only for inited features
+            free(_upscalerContextDesc.backendInterfaceUpscaling.scratchBuffer);
+            _upscalerContextDesc.backendInterfaceUpscaling.scratchBuffer = nullptr;
+
             return false;
         }
 

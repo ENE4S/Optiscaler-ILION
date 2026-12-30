@@ -1,11 +1,13 @@
 #pragma once
 
 #include <framegen/IFGFeature_Dx12.h>
+#include "XeFG_DynamicMFG.h"
 
 #include <proxies/XeLL_Proxy.h>
 #include <proxies/XeFG_Proxy.h>
 
 #include "shaders/depth_invert/DI_Dx12.h"
+#include "XeFG_DynamicMFG.h"
 
 #include <xell.h>
 #include <xell_d3d12.h>
@@ -25,6 +27,7 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     std::optional<bool> _haveHudless = std::nullopt;
     bool _uiComposition = false;
 
+
     std::unique_ptr<DI_Dx12> _depthInvert;
 
     static void xefgLogCallback(const char* message, xefg_swapchain_logging_level_t level, void* userData);
@@ -33,6 +36,13 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     bool DestroySwapchainContext();
     xefg_swapchain_d3d12_resource_data_t GetResourceData(FG_ResourceType type, int index = -1);
 
+    XeFG_DynamicMFG _dynamic;
+    int _transitionTraceFrames = 0;
+    // Dynamic MFG: a count XeFG rejected is not asked for again until this back-off ends (5 s doubling to 60 s)
+    int _rejectedCount = -1;
+    double _rejectedUntilMs = 0.0;
+    double _rejectBackoffMs = 0.0;
+    void SetGenerationOff(bool off);
     bool Dispatch();
 
   protected:

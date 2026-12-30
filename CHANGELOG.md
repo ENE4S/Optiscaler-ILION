@@ -5,6 +5,53 @@ Changes ILION makes to OptiScaler. The changelog of OptiScaler itself is
 
 Base: OptiScaler at commit `f6f75ddf0118ac45f447e2babbe18dbda3451edd` (9 October 2026).
 
+Full notes of each version, in Spanish: [Releases](https://github.com/ENE4S/Optiscaler-ILION/releases).
+
+## 1.5.8 — 29 December 2026
+
+- Fixed: with the FPS overlay off and above 125 FPS on screen, the menu could open frozen.
+- The first time the menu opens it no longer reads every installed upscaler again.
+
+## 1.5.7 — 27 December 2026
+
+- New menu: five styles (Industrial, Clean Olive, Modern green, Modern blue, White and orange), clearer pages, Doctor in
+  the last three, and a renewed overlay.
+- OptiScaler nightly of 26 December 2026.
+- Fixed: high frame generation multipliers with the menu open, the End key with every generator, and switching away from
+  LatencyFleX 2 on Vulkan.
+
+## 1.5.6 — 24 December 2026
+
+- NoExcuse-FG by versodv as a frame generator (installed with Setup).
+- FSR 3/4 FG and DLSSG-XeFG on Vulkan; benchmark tab comparing generators; FPS and multiplier counted from real frames.
+- Fixes in NVIDIA FG Lite, ANR FG, hot switching and Ray Reconstruction.
+
+## 1.5.5 — 22 December 2026
+
+- Neural Rendering (Mochizuki 0.1.1-alpha-hotfix) with frame reuse; external upscalers always run their own engine.
+- Fixes of OptiScaler nightly. 1.5.4 was an internal version, included here.
+
+## 1.5.3 — 16 December 2026
+
+- Frame generator switched without restarting the game; Flip Meter output for AMD; LatencyFleX 2; OptiSharpen.
+
+## 1.5.2 — 2 December 2026
+
+- Neural Rendering on Radeon RX 7000 and RX 9000 with DLSSNR-AMD by Mochizuki; the previous providers are removed.
+
+## 1.5.1 — 26 November 2026
+
+- XeFG available again in Vulkan games; XeMFG variants ready from the first start; newer OptiScaler base.
+
+## 1.5.0 and 1.5.0.1 — 26 November 2026
+
+- Ray Reconstruction on Radeon through OpenRR-ASI (optional); unified low latency; OptiScaler nightly of 21 November 2026.
+
+## 1.4.1.2 beta — 17 November 2026
+
+- SPUTNIK view; menu in Spanish, Portuguese, Russian and English; several frame generators; profiles and community
+  profiles; GPU tuning for AMD.
+
 ## V1.1 — October 2026
 
 ### Upscaling

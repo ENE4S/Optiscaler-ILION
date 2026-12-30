@@ -8,6 +8,8 @@
 #include "LibraryLoad_Hooks.h"
 #include "Hook_Utils.h"
 
+#include <fsr4/FSR4DriverProviderDx12.h>
+
 #include <cwctype>
 
 #pragma intrinsic(_ReturnAddress)
@@ -22,6 +24,15 @@ class NtdllHooks
     inline static NtdllProxy::PFN_LdrLoadDll o_LdrLoadDll = nullptr;
     inline static NtdllProxy::PFN_LdrUnloadDll o_LdrUnloadDll = nullptr;
 
+    static bool IsMlFgModule(HMODULE module)
+    {
+        if (module == nullptr)
+            return false;
+
+        return module == KernelBaseProxy::GetModuleHandleW_()(L"amd_fidelityfx_framegeneration_dx12.dll") ||
+               module == FSR4DriverProviderDx12::LoadedModule();
+    }
+
     static NTSTATUS NTAPI hkRtlGetVersion(PRTL_OSVERSIONINFOW lpVersionInformation)
     {
         if (lpVersionInformation == nullptr)
@@ -29,10 +40,12 @@ class NtdllHooks
 
         auto result = o_RtlGetVersion(lpVersionInformation);
 
+        // ML FG (SDK and driver) checks for Windows 11 (build 21996+) and hides itself on Windows 10 and Wine.
+        // FFX SDK 2.4+ also asks the driver provider through isSupported, so the driver needs it too
         if (lpVersionInformation->dwMajorVersion <= 10 && lpVersionInformation->dwBuildNumber < 21996 &&
-            State::Instance().activeFgOutput == FGOutput::FSRFG && State::Instance().isRunningOnLinux &&
-            Util::GetCallerModule(_ReturnAddress()) ==
-                KernelBaseProxy::GetModuleHandleW_()(L"amd_fidelityfx_framegeneration_dx12.dll"))
+            (State::Instance().activeFgOutput == FGOutput::FSRFG ||
+             State::Instance().activeFgNvngx == FGNvngxReplacement::FFX) &&
+            IsMlFgModule(Util::GetCallerModule(_ReturnAddress())))
         {
             lpVersionInformation->dwMajorVersion = 10;
             lpVersionInformation->dwBuildNumber = 21996;
@@ -69,14 +82,15 @@ class NtdllHooks
             if (skip.empty() || LibraryLoadHooks::EndsWithInsensitive(name, std::wstring_view(skip)) ||
                 LibraryLoadHooks::EndsWithInsensitive(name, std::wstring(skip + L".dll")))
             {
-                LOG_TRACE("Skip checks for: {}", wstring_to_string(name.data()));
+                LOG_TRACE("Skip checks for: {}", wstring_to_string(std::wstring(name)));
                 return o_LdrLoadDll(PathToFile, Flags, ModuleFileName, ModuleHandle);
             }
         }
 
         // if (originalModule != Util::GetCallerModule(_ReturnAddress()))
         {
-            auto moduleHandle = LibraryLoadHooks::LoadLibraryCheckW(name.data(), name.data());
+            const std::wstring nameStr(name);
+            auto moduleHandle = LibraryLoadHooks::LoadLibraryCheckW(nameStr, nameStr.c_str());
 
             // skip loading of dll
             if (moduleHandle == (HMODULE) 1337)
@@ -86,13 +100,19 @@ class NtdllHooks
 
             if (moduleHandle != nullptr)
             {
-                LOG_TRACE("{}, caller: {}", wstring_to_string(name.data()), Util::WhoIsTheCaller(_ReturnAddress()));
+                LOG_TRACE("{}, caller: {}", wstring_to_string(nameStr), Util::WhoIsTheCaller(_ReturnAddress()));
                 *ModuleHandle = (HANDLE) moduleHandle;
+                LibraryLoadHooks::AfterLoadLibrary(moduleHandle);
                 return (NTSTATUS) 0x00000000L;
             }
         }
 
-        return o_LdrLoadDll(PathToFile, Flags, ModuleFileName, ModuleHandle);
+        auto result = o_LdrLoadDll(PathToFile, Flags, ModuleFileName, ModuleHandle);
+
+        if (NT_SUCCESS(result))
+            LibraryLoadHooks::AfterLoadLibrary((HMODULE) *ModuleHandle);
+
+        return result;
     }
 
     static NTSTATUS NTAPI hkNtLoadDll(PUNICODE_STRING PathToFile, PULONG Flags, PUNICODE_STRING ModuleFileName,
@@ -129,7 +149,7 @@ class NtdllHooks
             if (skip.empty() || LibraryLoadHooks::EndsWithInsensitive(name, std::wstring_view(skip)) ||
                 LibraryLoadHooks::EndsWithInsensitive(name, std::wstring(skip + L".dll")))
             {
-                LOG_TRACE("Skip checks for: {}", wstring_to_string(name.data()));
+                LOG_TRACE("Skip checks for: {}", wstring_to_string(std::wstring(name)));
                 return o_NtLoadDll(PathToFile, Flags, ModuleFileName, ModuleHandle);
             }
         }
@@ -137,7 +157,9 @@ class NtdllHooks
         // Do not interfere with original modules calls
         if (originalModule != Util::GetCallerModule(_ReturnAddress()))
         {
-            auto moduleHandle = LibraryLoadHooks::LoadLibraryCheckW(name.data(), path.data());
+            const std::wstring nameStr(name);
+            const std::wstring pathStr(path);
+            auto moduleHandle = LibraryLoadHooks::LoadLibraryCheckW(nameStr, pathStr.c_str());
 
             // skip loading of dll
             if (moduleHandle == (HMODULE) 1337)
@@ -147,7 +169,7 @@ class NtdllHooks
 
             if (moduleHandle != nullptr)
             {
-                LOG_TRACE("{}, caller: {}", wstring_to_string(name.data()), Util::WhoIsTheCaller(_ReturnAddress()));
+                LOG_TRACE("{}, caller: {}", wstring_to_string(nameStr), Util::WhoIsTheCaller(_ReturnAddress()));
                 *ModuleHandle = (HANDLE) moduleHandle;
                 return (NTSTATUS) 0x00000000L;
             }

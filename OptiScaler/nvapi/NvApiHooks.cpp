@@ -10,6 +10,7 @@
 #include <detours/detours.h>
 #include <misc/IdentifyGpu.h>
 #include <low_latency/input/input_reflex.h>
+#include <low_latency/low_latency_tech/ll_latencyflex2.h>
 
 // #define LOG_ALL_DRS_GET_CALLS
 
@@ -96,43 +97,6 @@ NvAPI_Status __stdcall NvApiHooks::hkNvAPI_DRS_GetSetting(NvDRSSessionHandle hSe
 
         // TODO: maybe check those values and inform if they are being overridden externally
 
-        // const auto dmfgFpsTarget = Config::Instance()->FGDLSSGFramerateTargetDMFG.value_or_default();
-        // if (settingId == NGX_DLSSG_MODE_ID && dmfgFpsTarget != 0)
-        //{
-        //     pSetting->settingId = settingId;
-        //     // constexpr auto name = L"NGX_DLSSG_MODE_ID";
-        //     // memcpy_s(pSetting->settingName, sizeof(pSetting->settingName), name, sizeof(*name) * wcslen(name));
-        //     pSetting->settingType = NVDRS_DWORD_TYPE;
-        //     pSetting->isCurrentPredefined = 0;
-        //     pSetting->u32CurrentValue = NGX_DLSSG_MODE_DEFAULT;
-
-        //    LOG_DEBUG("Set NGX_DLSSG_MODE_ID to {}", pSetting->u32CurrentValue);
-        //}
-
-        // if (settingId == NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE_ID && dmfgFpsTarget != 0)
-        //{
-        //     pSetting->settingId = settingId;
-        //     // constexpr auto name = L"NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE_ID";
-        //     // memcpy_s(pSetting->settingName, sizeof(pSetting->settingName), name, sizeof(*name) * wcslen(name));
-        //     pSetting->settingType = NVDRS_DWORD_TYPE;
-        //     pSetting->isCurrentPredefined = 0;
-        //     pSetting->u32CurrentValue = dmfgFpsTarget;
-
-        //    LOG_DEBUG("Set NGX_DLSSG_DYNAMIC_TARGET_FRAME_RATE_ID to {}", pSetting->u32CurrentValue);
-        //}
-
-        // if (settingId == NGX_DLSSG_DYNAMIC_MULTI_FRAME_COUNT_MAX_ID && dmfgFpsTarget != 0)
-        //{
-        //     pSetting->settingId = settingId;
-        //     // constexpr auto name = L"NGX_DLSSG_DYNAMIC_MULTI_FRAME_COUNT_MAX_ID";
-        //     // memcpy_s(pSetting->settingName, sizeof(pSetting->settingName), name, sizeof(*name) * wcslen(name));
-        //     pSetting->settingType = NVDRS_DWORD_TYPE;
-        //     pSetting->isCurrentPredefined = 0;
-        //     pSetting->u32CurrentValue = NGX_DLSSG_DYNAMIC_MULTI_FRAME_COUNT_MAX_DEFAULT;
-
-        //    LOG_DEBUG("Set NGX_DLSSG_DYNAMIC_MULTI_FRAME_COUNT_MAX_ID to {}", pSetting->u32CurrentValue);
-        //}
-
         // Making sure DLSSG is not set to force off
         if (settingId == NGX_DLSSG_MODE_ID)
         {
@@ -198,8 +162,25 @@ NvAPI_Status __stdcall NvApiHooks::hkNvAPI_DRS_GetSetting(NvDRSSessionHandle hSe
     return result;
 }
 
+// LatencyFleX 2 leaves out the frame generation's queues
+NvAPI_Status __cdecl NvApiHooks::hkNvAPI_D3D12_NotifyOutOfBandCommandQueue(ID3D12CommandQueue* pCommandQueue,
+                                                                           NV_OUT_OF_BAND_CQ_TYPE cqType)
+{
+    if (cqType != OUT_OF_BAND_IGNORE)
+        LatencyFlex2::notify_out_of_band(pCommandQueue);
+
+    return o_NvAPI_D3D12_NotifyOutOfBandCommandQueue(pCommandQueue, cqType);
+}
+
 void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
 {
+    // Frame generation reports its multiplier through Reflex Sync, OptiScaler's own FG output reports its own
+    if (InterfaceId == GET_ID(NvAPI_D3D_SetReflexSync))
+    {
+        if (auto hooked = ReflexHooks::getHookedReflexSync(o_NvAPI_QueryInterface))
+            return hooked;
+    }
+
     if (!o_NvAPI_QueryInterface)
         if (Config::Instance()->UseFakenvapi.value_or_default())
             o_NvAPI_QueryInterface = (PFN_NvApi_QueryInterface) fakenvapi::queryInterface;
@@ -219,13 +200,15 @@ void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
     if (InterfaceId == GET_ID(NvAPI_D3D_SetSleepMode) || InterfaceId == GET_ID(NvAPI_D3D_Sleep) ||
         InterfaceId == GET_ID(NvAPI_D3D_GetLatency) || InterfaceId == GET_ID(NvAPI_D3D_SetLatencyMarker) ||
         InterfaceId == GET_ID(NvAPI_D3D12_SetAsyncFrameMarker) || InterfaceId == GET_ID(NvAPI_Vulkan_GetLatency) ||
-        InterfaceId == GET_ID(NvAPI_Vulkan_SetLatencyMarker) || InterfaceId == GET_ID(NvAPI_Vulkan_SetSleepMode)
-#ifdef LOW_LATENCY_INPUTS
-        || InterfaceId == GET_ID(NvAPI_D3D_GetSleepStatus)
-#endif
-    )
+        InterfaceId == GET_ID(NvAPI_Vulkan_SetLatencyMarker) || InterfaceId == GET_ID(NvAPI_Vulkan_SetSleepMode) ||
+        InterfaceId == GET_ID(NvAPI_D3D_GetSleepStatus) || InterfaceId == GET_ID(NvAPI_Vulkan_InitLowLatencyDevice) ||
+        InterfaceId == GET_ID(NvAPI_Vulkan_DestroyLowLatencyDevice) ||
+        InterfaceId == GET_ID(NvAPI_Vulkan_GetSleepStatus) || InterfaceId == GET_ID(NvAPI_Vulkan_Sleep) ||
+        InterfaceId == GET_ID(NvAPI_Vulkan_NotifyOutOfBandVkQueue))
     {
-#ifdef LOW_LATENCY_INPUTS
+        // The Reflex output and OptiScaler's own Reflex calls use the Reflex hooks
+        ReflexHooks::hookReflex(o_NvAPI_QueryInterface);
+
         if (InterfaceId == GET_ID(NvAPI_D3D_SetSleepMode))
             return InputReflex::D3D_SetSleepMode;
         if (InterfaceId == GET_ID(NvAPI_D3D_GetSleepStatus))
@@ -238,11 +221,22 @@ void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
             return InputReflex::D3D_SetLatencyMarker;
         else if (InterfaceId == GET_ID(NvAPI_D3D12_SetAsyncFrameMarker))
             return InputReflex::D3D12_SetAsyncFrameMarker;
-#endif
-
-        // LOG_DEBUG("counter: {}, hookReflex()", qiCounter);
-        ReflexHooks::hookReflex(o_NvAPI_QueryInterface);
-        return ReflexHooks::getHookedReflex(InterfaceId);
+        else if (InterfaceId == GET_ID(NvAPI_Vulkan_InitLowLatencyDevice))
+            return InputReflex::Vulkan_InitLowLatencyDevice;
+        else if (InterfaceId == GET_ID(NvAPI_Vulkan_DestroyLowLatencyDevice))
+            return InputReflex::Vulkan_DestroyLowLatencyDevice;
+        else if (InterfaceId == GET_ID(NvAPI_Vulkan_GetSleepStatus))
+            return InputReflex::Vulkan_GetSleepStatus;
+        else if (InterfaceId == GET_ID(NvAPI_Vulkan_SetSleepMode))
+            return InputReflex::Vulkan_SetSleepMode;
+        else if (InterfaceId == GET_ID(NvAPI_Vulkan_Sleep))
+            return InputReflex::Vulkan_Sleep;
+        else if (InterfaceId == GET_ID(NvAPI_Vulkan_GetLatency))
+            return InputReflex::Vulkan_GetLatency;
+        else if (InterfaceId == GET_ID(NvAPI_Vulkan_SetLatencyMarker))
+            return InputReflex::Vulkan_SetLatencyMarker;
+        else if (InterfaceId == GET_ID(NvAPI_Vulkan_NotifyOutOfBandVkQueue))
+            return InputReflex::Vulkan_NotifyOutOfBandVkQueue;
     }
 
     ReflexHooks::hookReflex(o_NvAPI_QueryInterface);
@@ -260,6 +254,12 @@ void* __stdcall NvApiHooks::hkNvAPI_QueryInterface(unsigned int InterfaceId)
         {
             o_NvAPI_DRS_GetSetting = reinterpret_cast<decltype(&NvAPI_DRS_GetSetting)>(functionPointer);
             return &hkNvAPI_DRS_GetSetting;
+        }
+        if (InterfaceId == GET_ID(NvAPI_D3D12_NotifyOutOfBandCommandQueue))
+        {
+            o_NvAPI_D3D12_NotifyOutOfBandCommandQueue =
+                reinterpret_cast<decltype(&NvAPI_D3D12_NotifyOutOfBandCommandQueue)>(functionPointer);
+            return &hkNvAPI_D3D12_NotifyOutOfBandCommandQueue;
         }
     }
 
@@ -291,12 +291,6 @@ void NvApiHooks::Hook(HMODULE nvapiModule)
     {
         LOG_INFO("NvAPI_QueryInterface found, hooking!");
 
-        constexpr bool leanMode = true;
-        if (fakenvapi::isUsingAsMainNvapi())
-            fakenvapi::init(!leanMode);
-        else if (State::Instance().activeFgOutput == FGOutput::XeFG)
-            fakenvapi::init(leanMode);
-
         DetourTransactionBegin();
         DetourUpdateThread(GetCurrentThread());
         DetourAttach(&(PVOID&) o_NvAPI_QueryInterface, hkNvAPI_QueryInterface);
@@ -306,24 +300,5 @@ void NvApiHooks::Hook(HMODULE nvapiModule)
             LOG_ERROR("Failed to hook NvAPI_QueryInterface: {:X}", detourResult);
             o_NvAPI_QueryInterface = nullptr;
         }
-    }
-}
-
-void NvApiHooks::Unhook()
-{
-    DetourTransactionBegin();
-    DetourUpdateThread(GetCurrentThread());
-
-    if (o_NvAPI_QueryInterface != nullptr)
-        DetourDetach(&(PVOID&) o_NvAPI_QueryInterface, hkNvAPI_QueryInterface);
-
-    auto detourResult = DetourTransactionCommit();
-    if (detourResult != NO_ERROR)
-    {
-        LOG_ERROR("Failed to unhook NvAPI_QueryInterface: {:X}", detourResult);
-    }
-    else
-    {
-        o_NvAPI_QueryInterface = nullptr;
     }
 }

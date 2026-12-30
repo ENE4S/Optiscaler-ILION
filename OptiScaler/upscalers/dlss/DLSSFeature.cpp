@@ -8,15 +8,13 @@ void DLSSFeature::ProcessEvaluateParams(NVSDK_NGX_Parameter* InParameters)
 {
     LOG_FUNC();
 
-    // override sharpness
+    // override sharpness, _sharpness is zeroed by the base when RCAS runs this frame
     if (Config::Instance()->OverrideSharpness.value_or_default() && !Config::Instance()->RcasEnabled.value_or_default())
     {
-        auto sharpness = Config::Instance()->Sharpness.value_or_default();
-        sharpness = std::min(sharpness, 1.0f);
-        InParameters->Set(NVSDK_NGX_Parameter_Sharpness, sharpness);
+        InParameters->Set(NVSDK_NGX_Parameter_Sharpness, _sharpness);
     }
     // rcas enabled
-    else
+    else if (Config::Instance()->RcasEnabled.value_or_default())
     {
         InParameters->Set(NVSDK_NGX_Parameter_Sharpness, 0.0f);
     }
@@ -57,6 +55,14 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
 
     InParameters->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, featureFlags);
 
+    // Streamline's allocator callbacks die with its sl.common, DLSS calls them on unload, it can outlive sl.common
+    for (auto name : { NVSDK_NGX_Parameter_ResourceAllocCallback, NVSDK_NGX_Parameter_BufferAllocCallback,
+                       NVSDK_NGX_Parameter_Tex2DAllocCallback, NVSDK_NGX_Parameter_ResourceReleaseCallback })
+        InParameters->Set(name, (void*) nullptr);
+
+    // Otherwise NGX keeps the memory of released features, it piles up with every recreation (preset apply)
+    InParameters->Set(NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
+
     // Resolution -----------------------------
     if (Config::Instance()->OutputScalingEnabled.value_or_default() && (LowResMV() || RenderWidth() == DisplayWidth()))
     {
@@ -84,19 +90,12 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
         _targetHeight = DisplayHeight();
     }
 
-    if (Config::Instance()->ExtendedLimits.value_or_default() && RenderWidth() > DisplayWidth())
+    if (RenderWidth() > DisplayWidth() || RenderHeight() > DisplayHeight())
     {
-        LOG_DEBUG("Extended limits is active and render size is bigger than display size");
+        LOG_DEBUG("Render size is bigger than display size");
 
-        _targetWidth = RenderWidth();
-        _targetHeight = RenderHeight();
-
-        // enable output scaling to restore image
-        if (LowResMV())
-        {
-            Config::Instance()->OutputScalingMultiplier.set_volatile_value(1.0f);
-            Config::Instance()->OutputScalingEnabled.set_volatile_value(true);
-        }
+        _targetWidth = std::max(TargetWidth(), RenderWidth());
+        _targetHeight = std::max(TargetHeight(), RenderHeight());
     }
 
     InParameters->Set(NVSDK_NGX_Parameter_Width, RenderWidth());
@@ -263,9 +262,18 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
     LOG_FUNC_RESULT(0);
 }
 
-void DLSSFeature::ReadVersion()
+void DLSSFeature::ReadVersion(const std::wstring& customDll)
 {
     LOG_FUNC();
+
+    if (!customDll.empty())
+    {
+        if (auto version = Util::GetFileVersionString(customDll); !version.empty())
+            _version.parse_version(version.c_str());
+
+        LOG_INFO("Custom DLSS v{0}.{1}.{2} loaded.", _version.major, _version.minor, _version.patch);
+        return;
+    }
 
     std::vector<std::string> possibleDlls;
 
@@ -314,8 +322,7 @@ void DLSSFeature::Shutdown()
 {
     LOG_FUNC();
 
-    if (NVNGXProxy::NVNGXModule() != nullptr)
-        UnhookApis();
+    // NGX requirement hooks are shared by all features and stay for the session
 
     LOG_FUNC_RESULT(0);
 }

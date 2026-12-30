@@ -8,12 +8,8 @@ using Microsoft::WRL::ComPtr;
 #define A_CPU
 // FSR compute shader is from : https://github.com/fholger/vrperfkit/
 
-#include "precompile/BCDS_bicubic_Shader.h"
 #include "precompile/BCDS_catmull_Shader.h"
-#include "precompile/BCDS_lanczos2_Shader.h"
 #include "precompile/BCDS_lanczos3_Shader.h"
-#include "precompile/BCDS_kaiser2_Shader.h"
-#include "precompile/BCDS_kaiser3_Shader.h"
 #include "precompile/BCDS_magc_Shader.h"
 
 #include "precompile/BCUS_Shader.h"
@@ -31,13 +27,13 @@ static UpscaleShaderConstants fsr1Constants {};
 bool OS_Dx12::CreateBufferResource(ID3D12Device* InDevice, ID3D12Resource* InSource, uint32_t InWidth,
                                    uint32_t InHeight, D3D12_RESOURCE_STATES InState)
 {
-    auto resourceFlags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS |
-                         D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+    auto resourceFlags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
+    auto oldBuffer = _buffer;
     auto result =
         Shader_Dx12::CreateBufferResource(InDevice, InSource, InState, &_buffer, resourceFlags, InWidth, InHeight);
 
-    if (result)
+    if (result && _buffer != oldBuffer)
     {
         _buffer->SetName(L"OS_Buffer");
         _bufferState = InState;
@@ -72,6 +68,11 @@ bool OS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InR
                State::Instance().currentFeature->TargetWidth(), State::Instance().currentFeature->TargetHeight(),
                State::Instance().currentFeature->DisplayWidth(), State::Instance().currentFeature->DisplayHeight());
 
+    // EASU only upscales, downscaling stays on the shader's bilinear path
+    fsr1Constants.squaredRadius =
+        State::Instance().currentFeature->TargetWidth() < State::Instance().currentFeature->DisplayWidth() ? UINT32_MAX
+                                                                                                           : 0;
+
     constants.srcWidth = State::Instance().currentFeature->TargetWidth();
     constants.srcHeight = State::Instance().currentFeature->TargetHeight();
     constants.destWidth = State::Instance().currentFeature->DisplayWidth();
@@ -79,14 +80,13 @@ bool OS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InR
 
     // fsr upscaling
     bool createdConstantsBuffer = false;
-    if (Config::Instance()->OutputScalingDownscaler.value_or_default() == Scaler::FSR1)
+    if (_useFsr1)
     {
-        createdConstantsBuffer =
-            CreateConstantsBuffer(_device, _constantBuffer, fsr1Constants, currentHeap.GetCbvCPU(0));
+        createdConstantsBuffer = CreateConstantsBuffer(_device, currentHeap, fsr1Constants, currentHeap.GetCbvCPU(0));
     }
     else
     {
-        createdConstantsBuffer = CreateConstantsBuffer(_device, _constantBuffer, constants, currentHeap.GetCbvCPU(0));
+        createdConstantsBuffer = CreateConstantsBuffer(_device, currentHeap, constants, currentHeap.GetCbvCPU(0));
     }
 
     if (!createdConstantsBuffer)
@@ -115,8 +115,8 @@ bool OS_Dx12::Dispatch(ID3D12GraphicsCommandList* InCmdList, ID3D12Resource* InR
     return true;
 }
 
-OS_Dx12::OS_Dx12(std::string InName, ID3D12Device* InDevice, bool InUpsample)
-    : Shader_Dx12(InName, InDevice), _upsample(InUpsample)
+OS_Dx12::OS_Dx12(std::string InName, ID3D12Device* InDevice, float InRatio)
+    : Shader_Dx12(InName, InDevice), _upsample(InRatio < 1.0f)
 {
     if (InDevice == nullptr)
     {
@@ -136,12 +136,8 @@ OS_Dx12::OS_Dx12(std::string InName, ID3D12Device* InDevice, bool InUpsample)
         return;
     }
 
-    D3D12_RESOURCE_DESC desc = CD3DX12_RESOURCE_DESC::Buffer(sizeof(Constants));
-    auto heapProps = CD3DX12_HEAP_PROPERTIES(D3D12_HEAP_TYPE_UPLOAD);
-    InDevice->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                      nullptr, IID_PPV_ARGS(&_constantBuffer));
-
-    auto downscalerConfig = Config::Instance()->OutputScalingDownscaler.value_or_default();
+    const auto scaler = GetScalerForRatio(InRatio);
+    _useFsr1 = scaler == Scaler::FSR1;
 
     const void* csoData = nullptr;
     size_t csoSize = 0;
@@ -149,7 +145,7 @@ OS_Dx12::OS_Dx12(std::string InName, ID3D12Device* InDevice, bool InUpsample)
 
     std::string name = "OS: ";
 
-    if (downscalerConfig == Scaler::FSR1)
+    if (_useFsr1)
     {
         csoData = fsr_easu_cso;
         csoSize = sizeof(fsr_easu_cso);
@@ -168,37 +164,13 @@ OS_Dx12::OS_Dx12(std::string InName, ID3D12Device* InDevice, bool InUpsample)
         InNumThreadsY = 8;
         InNumThreadsX = 8;
 
-        switch (downscalerConfig)
+        switch (scaler)
         {
-        case Scaler::CatmullRom:
-            csoData = bcds_catmull_cso;
-            csoSize = sizeof(bcds_catmull_cso);
-            sourceCode = downsampleCodeCatmull.c_str();
-            name += "CatmullRom";
-            break;
-        case Scaler::Lanczos2:
-            csoData = bcds_lanczos2_cso;
-            csoSize = sizeof(bcds_lanczos2_cso);
-            sourceCode = downsampleCodeLanczos2.c_str();
-            name += "Lanczos2";
-            break;
         case Scaler::Lanczos3:
             csoData = bcds_lanczos3_cso;
             csoSize = sizeof(bcds_lanczos3_cso);
             sourceCode = downsampleCodeLanczos3.c_str();
             name += "Lanczos3";
-            break;
-        case Scaler::Kaiser2:
-            csoData = bcds_kaiser2_cso;
-            csoSize = sizeof(bcds_kaiser2_cso);
-            sourceCode = downsampleCodeKaiser2.c_str();
-            name += "Kaiser2";
-            break;
-        case Scaler::Kaiser3:
-            csoData = bcds_kaiser3_cso;
-            csoSize = sizeof(bcds_kaiser3_cso);
-            sourceCode = downsampleCodeKaiser3.c_str();
-            name += "Kaiser3";
             break;
         case Scaler::Magic:
             csoData = bcds_magc_cso;
@@ -208,9 +180,9 @@ OS_Dx12::OS_Dx12(std::string InName, ID3D12Device* InDevice, bool InUpsample)
             break;
         case Scaler::Bicubic:
         default:
-            csoData = bcds_bicubic_cso;
-            csoSize = sizeof(bcds_bicubic_cso);
-            sourceCode = downsampleCodeBC.c_str();
+            csoData = bcds_catmull_cso;
+            csoSize = sizeof(bcds_catmull_cso);
+            sourceCode = downsampleCodeCatmull.c_str();
             name += "Bicubic";
             break;
         }
@@ -229,7 +201,7 @@ OS_Dx12::OS_Dx12(std::string InName, ID3D12Device* InDevice, bool InUpsample)
 
 OS_Dx12::~OS_Dx12()
 {
-    if (!_init || State::Instance().isShuttingDown)
+    if (State::Instance().isShuttingDown)
         return;
 
     for (int i = 0; i < OS_NUM_OF_HEAPS; i++)
@@ -237,5 +209,5 @@ OS_Dx12::~OS_Dx12()
         _frameHeaps[i].ReleaseHeaps();
     }
 
-    SAFE_RELEASE(_buffer);
+    DeferredRelease::Release(_buffer);
 }

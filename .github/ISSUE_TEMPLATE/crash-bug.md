@@ -15,7 +15,7 @@ assignees: ''
 *Example:* The Witcher 3 (Steam, DX12)
 
 #### ILION version and other mods used
-*Example:* ILION V1.1, commit shown in the menu + DLSS Enabler 3.x - the ILION commit is the most important
+*Example:* ILION 1.5.8, installed with ILION Setup + ReShade - the ILION version is shown in the menu
 
 #### Does it also happen with an unmodified OptiScaler build?
  - [ ] Yes

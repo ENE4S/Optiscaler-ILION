@@ -384,7 +384,10 @@ static std::vector<FfxApiProxy::SrVariant>& SharedSrVariants()
 {
     static std::vector<FfxApiProxy::SrVariant> variants = []
     {
-        auto list = FfxApiProxy::SrVariants();
+        // The scan of the start is enough: reading every dll again here held up the present that opens the menu
+        std::error_code ec;
+        std::filesystem::create_directories(IlionUpscalers::Root(), ec);
+        auto list = IlionUpscalers::Entries();
         DedupeSrVariants(list);
         return list;
     }();
@@ -25460,7 +25463,11 @@ bool MenuCommon::RenderMenu()
         CountDrawn(ctx.now, Util::MillisecondsNow() - ctx.now, true, _isVisible);
         return true;
     }
-    nextBuild = ctx.now - nextBuild < drawnInterval ? nextBuild + drawnInterval : ctx.now + drawnInterval;
+    // Built before its turn (with everything closed nothing is kept, so every present comes here) it counts from now: adding
+    // to it each time took it ahead of the clock above 125 presents a second, and the menu opened on a still image, with the
+    // game's input blocked and its own keys unread, until the clock caught up
+    const double late = ctx.now - nextBuild;
+    nextBuild = (late >= 0.0 && late < drawnInterval ? nextBuild : ctx.now) + drawnInterval;
     _drawnValid = false;
 
     UpdateMenuInputMode(ctx);

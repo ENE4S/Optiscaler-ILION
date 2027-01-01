@@ -1,7 +1,74 @@
 {
  "formato": 2,
- "fecha": "2026-12-27",
+ "fecha": "2027-01-01",
  "mods": [
+  {
+   "id": "orbita",
+   "nombre": "ÓRBITA",
+   "titulo": "ÓRBITA (Multi Frame Generation de ILION)",
+   "autor": "ENE",
+   "categoria": "externo",
+   "estado": "estable",
+   "receta": null,
+   "version": "ilion-componentes-4",
+   "sha256": "bd20889682f7b3e039496c3f6df6b560454424bdb04a0f010be0184b71dba0e7",
+   "paquete": "ILION-ORBITA-1.zip",
+   "descripcion": "El generador de fotogramas propio de ILION. En NVNGX, ×2 y ×3; en Streamline, ×2, ×3 y dinámico. Cualquier GPU, DirectX 12.",
+   "para": [
+    "*"
+   ],
+   "api": "DX12",
+   "dependencias": "ILION 1.5.9 o posterior.",
+   "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador.",
+   "fuente": "github.com/ENE4S/Optiscaler-ILION (ilion-componentes-4)",
+   "recomendado": [
+    "rdna4",
+    "rdna3",
+    "rdna2",
+    "amd_apu",
+    "amd_old",
+    "rtx50",
+    "rtx40",
+    "rtx30",
+    "rtx20",
+    "nv_gtx",
+    "arc_b",
+    "arc_a",
+    "intel_xe2",
+    "intel_other"
+   ],
+   "setupMinimo": "0.4.0",
+   "definicion": {
+    "repositorio": "ENE4S/Optiscaler-ILION",
+    "archivos": [
+     {
+      "de": "OptiScaler/custom/ORBITA/dlssg/nvngx_dlssg.dll",
+      "a": "OptiScaler/custom/ORBITA/dlssg/nvngx_dlssg.dll"
+     },
+     {
+      "de": "OptiScaler/custom/ORBITA/ilion_provider.ini",
+      "a": "OptiScaler/custom/ORBITA/ilion_provider.ini"
+     },
+     {
+      "de": "OptiScaler/custom/ORBITA/LICENCIA-ORBITA.txt",
+      "a": "OptiScaler/custom/ORBITA/LICENCIA-ORBITA.txt"
+     }
+    ],
+    "requeridos": [
+     "OptiScaler/custom/ORBITA/dlssg/nvngx_dlssg.dll",
+     "OptiScaler/custom/ORBITA/ilion_provider.ini",
+     "OptiScaler/custom/ORBITA/LICENCIA-ORBITA.txt"
+    ],
+    "marcador": "OptiScaler/custom/ORBITA/dlssg/nvngx_dlssg.dll",
+    "destino": "OptiScaler\\custom\\ORBITA",
+    "soloDx12": true,
+    "necesitaIlion": true,
+    "ilionMinimo": "1.5.9",
+    "ranura": "Generador de Frame Generation",
+    "nota": "En ILION 1.5.9 o posterior: Frame Generation › Generador = ÓRBITA.",
+    "nombreCorto": "ÓRBITA"
+   }
+  },
   {
    "id": "xmx",
    "nombre": "XeMFG XMX",
@@ -31,9 +98,9 @@
    "categoria": "externo",
    "estado": "estable",
    "receta": "DLSSG-XeFG (FakeMichau)",
-   "version": "build-6",
-   "sha256": "8edb7357ec92e22bd4cc4415e943504893ad22b405450a60bb060a6e4496ed5a",
-   "paquete": "dlssg-to-xefg-6.zip",
+   "version": "build-37",
+   "sha256": "58e57ba6f5ed555abafce7f237eb562f3a48371ad4c786391931e78240bdbc04",
+   "paquete": "dlssg-to-xefg-37.zip",
    "descripcion": "El original de DLSS FG → Intel XeFG, hasta ×6. DirectX 12, y Vulkan con ILION 1.5.6 o posterior.",
    "para": [
     "*"
@@ -41,7 +108,8 @@
    "api": "DX12 · Vulkan",
    "dependencias": "libxess_fg 1.3.1 o 1.3.4 (la 1.3.1 ya va en la base).",
    "conflictos": "Ninguno: puedes tener varios y ILION usa solo el que elijas en Frame Generation › Generador.",
-   "fuente": "github.com/FakeMichau/dlssg-to-xefg"
+   "fuente": "github.com/FakeMichau/dlssg-to-xefg",
+   "setupMinimo": "0.5.0"
   },
   {
    "id": "noexcuse-fg",
@@ -229,7 +297,51 @@
    "dependencias": "ILION 1.5.5 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.",
    "conflictos": "Ninguno: es el único Neural Rendering de ILION.",
    "fuente": "gitlab.com/mochizuki0323/DLSSNR-AMD (0.1.1-alpha-hotfix, MIT) vía github.com/ENE4S/Optiscaler-ILION (ilion-componentes-3)",
-   "setupMinimo": "0.4.7"
+   "setupMinimo": "0.4.7",
+   "titulo": "Neural Rendering (Mochizuki 0.1.1)"
+  },
+  {
+   "id": "nr-mochizuki-012",
+   "nombre": "Neural Rendering (Mochizuki 0.1.2)",
+   "autor": "mochizuki0323 · ILION",
+   "categoria": "externo",
+   "estado": "experimental",
+   "receta": "Neural Rendering (Mochizuki)",
+   "version": "ilion-componentes-4",
+   "sha256": "895006651141156715af686f805c9a6016f09b1024b1876d817a49cf2d93df72",
+   "paquete": "ILION-NR-Mochizuki-0.1.2-alpha-hotfix.zip",
+   "descripcion": "Neural Rendering de ILION en Radeon RX 7000 y RX 9000 (DLSSNR-AMD de Mochizuki). IMPORTANTE: necesita el archivo oficial de NVIDIA nvngx_dlssnr.dll, versión 310.9.16, que debes tener previamente (viene con los juegos que traen DLSS Neural Rendering). Setup no lo descarga ni lo incluye: lo busca en tus juegos o te lo pide. Viene apagado y a escala ×0.75: se activa en ILION › Mejoras › Neural Rendering o con F6.",
+   "para": [
+    "rdna3"
+   ],
+   "api": "DX12",
+   "dependencias": "ILION 1.5.5 o posterior y la nvngx_dlssnr.dll 310.9.16 de NVIDIA (no se descarga: Setup la busca en tus juegos o te la pide). Sus redes se construyen una vez en tu PC.",
+   "conflictos": "Ninguno: es el único Neural Rendering de ILION.",
+   "fuente": "gitlab.com/mochizuki0323/DLSSNR-AMD (0.1.2-alpha-hotfix, MIT) vía github.com/ENE4S/Optiscaler-ILION (ilion-componentes-4)",
+   "setupMinimo": "0.5.0",
+   "sustituye": "nr-mochizuki"
+  },
+  {
+   "id": "d4r",
+   "nombre": "d4r (DLSS en AMD)",
+   "titulo": "DLSS 4 y 4.5 para AMD (D4R)",
+   "autor": "countervolts",
+   "categoria": "externo",
+   "estado": "experimental",
+   "receta": "D4R (DLSS para AMD)",
+   "version": "v0.2.1",
+   "sha256": "4c3076fc1ec4cc3913708ecb4777c052201f04bf0864f04393115c7539681c56",
+   "paquete": "d4r-0.2.1-windows-asi.zip",
+   "descripcion": "Opcional. DLSS en Radeon RX 7000 y RX 9000: DLSS 4 (Calidad y Equilibrado) y DLSS 4.5 (Rendimiento y Ultra rendimiento). Se elige en ILION › Escalado › Versión. Solo DirectX 12. No lo uses en juegos con antitrampas.",
+   "para": [
+    "rdna4",
+    "rdna3"
+   ],
+   "api": "DX12",
+   "dependencias": "ILION 1.5.9 o posterior y archivos de DLSS de NVIDIA: se descargan de NVIDIA (casi 1,1 GB, una sola vez) si aceptas sus licencias.",
+   "conflictos": "Ninguno.",
+   "fuente": "github.com/countervolts/d4r",
+   "setupMinimo": "0.5.0"
   },
   {
    "id": "sm86",
@@ -238,9 +350,9 @@
    "categoria": "externo",
    "estado": "sin verificar",
    "receta": "DLSS for SM86",
-   "version": "0.4.2",
-   "sha256": "492bbd0c8429af27cf74dabcd51f733c56993d0e2ccf176c503c19ef090b2133",
-   "paquete": "dlssg-release-0.4.2-x64.zip",
+   "version": "0.4.3-bugfix",
+   "sha256": "e36771be0c5e49b63cd54532d6adcc99b285c1f8ab30cdcc8c2265f7e357aa44",
+   "paquete": "dlssg-release-0.4.3-bugfix-x64.zip",
    "descripcion": "DLSS Frame Generation de NVIDIA hasta ×6 en RTX 20 y 30. Se carga con su propio proxy.",
    "para": [
     "rtx20",
@@ -250,20 +362,6 @@
    "dependencias": "Driver NVIDIA R580 o superior.",
    "conflictos": "MFG Unlock (mavismmg).",
    "fuente": "github.com/sdli1995/dlssg_for_sm86"
-  },
-  {
-   "id": "d4r",
-   "nombre": "d4r (DLSS en AMD)",
-   "autor": "countervolts",
-   "categoria": "variante",
-   "estado": "estable",
-   "descripcion": "DLSS 4 Modelo K en AMD RDNA 3 / RDNA 4. Lleva DLL propietarias de NVIDIA: única instalación local (Opciones avanzadas o «Verificar y reparar»), desde tu propia copia de la carpeta Modelo_K.",
-   "para": [
-    "rdna3",
-    "rdna4"
-   ],
-   "api": "DX12",
-   "fuente": "tu copia local (ILION\\Escaladores\\DLSS4\\Modelo_K)"
   },
   {
    "id": "nukem",
@@ -338,7 +436,7 @@
    "autor": "comunidad",
    "categoria": "integrado",
    "estado": "paquete local",
-   "descripcion": "Variantes XeMFG Clásica y WMMA (y OptiPatcher oficial v0.42): se instalan con ILION; se eligen en Frame Generation › Variante de XeMFG.",
+   "descripcion": "Variantes XeMFG Clásica y WMMA (y OptiPatcher oficial v0.45): se instalan con ILION; se eligen en Frame Generation › Variante de XeMFG.",
    "para": [
     "*"
    ],
@@ -406,7 +504,7 @@
   {
    "id": "openrr",
    "nombre": "OpenRR-ASI (Ray Reconstruction)",
-   "titulo": "OpenRR · OtterRR (Ray Reconstruction)",
+   "titulo": "OpenRR (Ray Reconstruction)",
    "autor": "TheAutomatic",
    "categoria": "externo",
    "estado": "experimental",
@@ -570,11 +668,6 @@
    "DLSS FG → FSR 3, ×2. Устанавливается с ILION (OptiScaler\\dlssg_to_fsr3_amd_is_better.dll). DirectX 12 и Vulkan.",
    "DLSS FG → FSR 3, ×2. Installed with ILION (OptiScaler\\dlssg_to_fsr3_amd_is_better.dll). DirectX 12 and Vulkan."
   ],
-  "Variantes XeMFG Clásica y WMMA (y OptiPatcher oficial v0.42): se instalan con ILION; se eligen en Frame Generation › Variante de XeMFG.": [
-   "Variantes XeMFG Clássica e WMMA (e o OptiPatcher oficial v0.42): são instaladas com o ILION; são escolhidas em Frame Generation › Variante do XeMFG.",
-   "Варианты XeMFG Классический и WMMA (и официальный OptiPatcher v0.42): устанавливаются с ILION; выбираются в «Генерация кадров › Вариант XeMFG».",
-   "XeMFG Classic and WMMA variants (and official OptiPatcher v0.42): installed with ILION; chosen in Frame Generation › XeMFG variant."
-  ],
   "Generación de fotogramas FSR 4 ML en Radeon RX 6000, RX 7000 y RX 9000, de ×2 a ×6. Solo DirectX 12. Creado por versodv: se descarga sin modificar de su GitHub oficial, con su permiso. Licencia de uso personal y no comercial, incluida en la instalación.": [
    "Geração de quadros FSR 4 ML em Radeon RX 6000, RX 7000 e RX 9000, de ×2 a ×6. Só DirectX 12. Criado por versodv: é baixado sem modificações do seu GitHub oficial, com a permissão dele. Licença de uso pessoal e não comercial, incluída na instalação.",
    "Генерация кадров FSR 4 ML на Radeon RX 6000, RX 7000 и RX 9000, от ×2 до ×6. Только DirectX 12. Автор — versodv: загружается без изменений с его официального GitHub, с его разрешения. Лицензия для личного некоммерческого использования входит в установку.",
@@ -584,6 +677,46 @@
    "ILION 1.5.6 ou posterior. Em RX 6000 e RX 7000, o Setup prepara uma vez os shaders no seu PC com o compilador da Microsoft (cerca de um minuto).",
    "ILION 1.5.6 или новее. На RX 6000 и RX 7000 Setup один раз готовит шейдеры на вашем ПК компилятором Microsoft (около минуты).",
    "ILION 1.5.6 or later. On RX 6000 and RX 7000, Setup prepares its shaders once on your PC with Microsoft's compiler (about a minute)."
+  ],
+  "Variantes XeMFG Clásica y WMMA (y OptiPatcher oficial v0.45): se instalan con ILION; se eligen en Frame Generation › Variante de XeMFG.": [
+   "Variantes XeMFG Clássica e WMMA (e o OptiPatcher oficial v0.45): são instaladas com o ILION; são escolhidas em Frame Generation › Variante do XeMFG.",
+   "Варианты XeMFG Классический и WMMA (и официальный OptiPatcher v0.45): устанавливаются с ILION; выбираются в «Генерация кадров › Вариант XeMFG».",
+   "XeMFG Classic and WMMA variants (and official OptiPatcher v0.45): installed with ILION; chosen in Frame Generation › XeMFG variant."
+  ],
+  "El generador de fotogramas propio de ILION. En NVNGX, ×2 y ×3; en Streamline, ×2, ×3 y dinámico. Cualquier GPU, DirectX 12.": [
+   "O gerador de quadros próprio do ILION. Em NVNGX, ×2 e ×3; em Streamline, ×2, ×3 e dinâmico. Qualquer GPU, DirectX 12.",
+   "Собственный генератор кадров ILION. Через NVNGX — ×2 и ×3; через Streamline — ×2, ×3 и динамический. Любая GPU, DirectX 12.",
+   "ILION's own frame generator. With NVNGX, ×2 and ×3; with Streamline, ×2, ×3 and dynamic. Any GPU, DirectX 12."
+  ],
+  "ILION 1.5.9 o posterior.": [
+   "ILION 1.5.9 ou posterior.",
+   "ILION 1.5.9 или новее.",
+   "ILION 1.5.9 or later."
+  ],
+  "En ILION 1.5.9 o posterior: Frame Generation › Generador = ÓRBITA.": [
+   "No ILION 1.5.9 ou posterior: Frame Generation › Gerador = ÓRBITA.",
+   "В ILION 1.5.9 или новее: «Генерация кадров › Генератор» = ÓRBITA.",
+   "In ILION 1.5.9 or later: Frame Generation › Generator = ÓRBITA."
+  ],
+  "ÓRBITA (Multi Frame Generation de ILION)": [
+   "ÓRBITA (Multi Frame Generation do ILION)",
+   "ÓRBITA (Multi Frame Generation от ILION)",
+   "ÓRBITA (ILION Multi Frame Generation)"
+  ],
+  "Opcional. DLSS en Radeon RX 7000 y RX 9000: DLSS 4 (Calidad y Equilibrado) y DLSS 4.5 (Rendimiento y Ultra rendimiento). Se elige en ILION › Escalado › Versión. Solo DirectX 12. No lo uses en juegos con antitrampas.": [
+   "Opcional. DLSS em Radeon RX 7000 e RX 9000: DLSS 4 (Qualidade e Equilibrado) e DLSS 4.5 (Desempenho e Ultra desempenho). Escolhe-se em ILION › Escalonamento › Versão. Só DirectX 12. Não o use em jogos com antitrapaça.",
+   "По желанию. DLSS на Radeon RX 7000 и RX 9000: DLSS 4 (Качество и Баланс) и DLSS 4.5 (Производительность и Ультрапроизводительность). Выбирается в ILION › Масштабирование › Версия. Только DirectX 12. Не используйте в играх с античитом.",
+   "Optional. DLSS on Radeon RX 7000 and RX 9000: DLSS 4 (Quality and Balanced) and DLSS 4.5 (Performance and Ultra performance). Chosen in ILION › Upscaling › Version. DirectX 12 only. Don't use it in games with anti-cheat."
+  ],
+  "ILION 1.5.9 o posterior y archivos de DLSS de NVIDIA: se descargan de NVIDIA (casi 1,1 GB, una sola vez) si aceptas sus licencias.": [
+   "ILION 1.5.9 ou posterior e arquivos de DLSS da NVIDIA: são baixados da NVIDIA (quase 1,1 GB, uma única vez) se você aceitar as licenças.",
+   "ILION 1.5.9 или новее и файлы DLSS от NVIDIA: загружаются с серверов NVIDIA (почти 1,1 ГБ, один раз), если вы примете её лицензии.",
+   "ILION 1.5.9 or later and NVIDIA's DLSS files: downloaded from NVIDIA (almost 1.1 GB, once) if you accept its licenses."
+  ],
+  "DLSS 4 y 4.5 para AMD (D4R)": [
+   "DLSS 4 e 4.5 para AMD (D4R)",
+   "DLSS 4 и 4.5 для AMD (D4R)",
+   "DLSS 4 and 4.5 for AMD (D4R)"
   ]
  }
 }

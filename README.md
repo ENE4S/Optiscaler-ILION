@@ -1,8 +1,8 @@
 # OptiScaler ILION
 
-> **Versión actual / Current version: ILION 1.5.8** — [descarga / download](https://github.com/ENE4S/Optiscaler-ILION/releases/latest)
+> **Versión actual / Current version: ILION 1.5.9** — [descarga / download](https://github.com/ENE4S/Optiscaler-ILION/releases/latest)
 > **Instalación recomendada / Recommended install: [ILION SETUP](https://github.com/ENE4S/ILION-Setup)** — instala ILION, su base de OptiScaler, las variantes y los mods compatibles con tu GPU, verificados y restaurables / installs ILION, its OptiScaler base, variants and GPU-compatible mods, verified and restorable.
-> Código de la 1.5.8 / 1.5.8 source: rama / branch [`ilion-1.5.8`](https://github.com/ENE4S/Optiscaler-ILION/tree/ilion-1.5.8).
+> Código de la 1.5.9 / 1.5.9 source: rama / branch [`ilion-1.5.9`](https://github.com/ENE4S/Optiscaler-ILION/tree/ilion-1.5.9).
 
 **[Español](#español) · [English](#english)** · [Discord](https://discord.gg/rACPjTntFP) · [canaldeene.com](https://canaldeene.com) · [YouTube](https://www.youtube.com/@canaldeene)
 
@@ -34,13 +34,15 @@ compatibles con DLSS, FSR o XeSS, y ver en todo momento qué está funcionando d
 
 **¿Ya lo tienes?** Cierra el juego y abre Setup › **«Actualizar ILION»** › elige el juego › **«Comprobar y actualizar»**.
 
-**Instalación manual:** el ZIP de cada versión trae solo el motor y su configuración. La base que necesita está
+**Instalación manual:** el ZIP de cada versión trae solo el motor, su configuración y ÓRBITA. La base que necesita está
 detallada en el `LEEME.txt` del propio ZIP.
 
 ### Qué ofrece
 
 - **Escalado:** FSR 4 y sus variantes, XeSS y otros escaladores, con cambio de versión desde el menú.
-- **Generación de fotogramas:** varios generadores a elegir y comparador entre ellos.
+- **DLSS 4 y 4.5 en Radeon** RX 7000 y RX 9000, con el mod opcional D4R.
+- **Generación de fotogramas:** ÓRBITA, el Multi Frame Generation propio de ILION (×2, ×3 y dinámico), otros generadores a
+  elegir y comparador entre ellos.
 - **Latencia:** baja latencia, límite de FPS y regulador.
 - **Neural Rendering y Ray Reconstruction en Radeon** (opcionales, con sus propios requisitos).
 - **Medición:** FPS reales y en pantalla, 1 % bajo, latencia y benchmark. Lo que no se puede medir dice «sin medir».
@@ -80,13 +82,15 @@ DLSS, FSR or XeSS, and always see what is really running.
 **Already have it?** Close the game and open Setup › **"Actualizar ILION"** (update) › pick the game › **"Comprobar y
 actualizar"** (check and update). Setup can be switched to English.
 
-**Manual install:** the ZIP of each version holds only the engine and its configuration. The base it needs is listed in
+**Manual install:** the ZIP of each version holds only the engine, its configuration and ÓRBITA. The base it needs is listed in
 the `LEEME.txt` inside the ZIP.
 
 ### What it offers
 
 - **Upscaling:** FSR 4 and its variants, XeSS and other upscalers, switching versions from the menu.
-- **Frame generation:** several generators to choose from, and a comparison between them.
+- **DLSS 4 and 4.5 on Radeon** RX 7000 and RX 9000, with the optional D4R mod.
+- **Frame generation:** ÓRBITA, ILION's own multi frame generation (×2, ×3 and dynamic), other generators to choose from,
+  and a comparison between them.
 - **Latency:** low latency, FPS limit and regulator.
 - **Neural Rendering and Ray Reconstruction on Radeon** (optional, with their own requirements).
 - **Measuring:** real and on-screen FPS, 1 % low, latency and benchmark. What cannot be measured says so.

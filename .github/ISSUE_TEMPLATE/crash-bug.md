@@ -15,7 +15,7 @@ assignees: ''
 *Example:* The Witcher 3 (Steam, DX12)
 
 #### ILION version and other mods used
-*Example:* ILION 1.5.8, installed with ILION Setup + ReShade - the ILION version is shown in the menu
+*Example:* ILION 1.5.9, installed with ILION Setup + ReShade - the ILION version is shown in the menu
 
 #### Does it also happen with an unmodified OptiScaler build?
  - [ ] Yes

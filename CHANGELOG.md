@@ -7,6 +7,15 @@ Base: OptiScaler at commit `f6f75ddf0118ac45f447e2babbe18dbda3451edd` (9 October
 
 Full notes of each version, in Spanish: [Releases](https://github.com/ENE4S/Optiscaler-ILION/releases).
 
+## 1.5.9 — 1 January 2027
+
+- ÓRBITA, ILION's own multi frame generation, on any GPU with DirectX 12: ×2 and ×3 in the place of the game's DLSS FG
+  (NVNGX), and ×2, ×3 and dynamic with Streamline. It is a separate file with its own licence.
+- DLSS 4 and DLSS 4.5 on Radeon RX 7000 and RX 9000 with the optional D4R mod; it is not shown on NVIDIA cards.
+- OptiScaler nightly of 1 January 2027; Mochizuki 0.1.2 on RX 7000, DLSSG-XeFG build 37.
+- Fixed: the chosen generator works from the start of the game; XeMFG XMX together with OpenRR could close it.
+- The overlay keeps its width. The old dynamic MFG of XeFG and DLSSG is removed.
+
 ## 1.5.8 — 29 December 2026
 
 - Fixed: with the FPS overlay off and above 125 FPS on screen, the menu could open frozen.

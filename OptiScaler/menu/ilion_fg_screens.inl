@@ -46,7 +46,7 @@ static void DrawFgScreen(const ImVec2& pos, const ImVec2& size, const FgCrtData&
     {
         const float at = y + (step - fs) * 0.5f;
         screen.Text(screen.font, fs, x, at, width * 0.32f, screen.amber, name);
-        screen.Text(screen.font, fs, x + width * 0.34f, at, width * 0.66f, value == "-" ? screen.dim : screen.bright, value, 1);
+        screen.Text(screen.font, fs, x + width * 0.34f, at, width * 0.66f, value == "-" ? screen.dim : value == Orbita::kTitle ? screen.amber : screen.bright, value, 1);
         y += step;
     }
     screen.Rule(x, rule, width);

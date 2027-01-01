@@ -3,6 +3,7 @@
 #include <framegen/IFGFeature_Dx12.h>
 
 #include <NVNGX_Parameter.h>
+#include <misc/Orbita.h>
 #include <shaders/format_transfer/FT_Dx12.h>
 
 class FlipMeterSwapChain;
@@ -118,11 +119,16 @@ class FlipMeterFG_Dx12 : public virtual IFGFeature_Dx12
     // FrameInterpolation.InterpolationTime
     static float TargetFps();
 
+    // ORBITA (FGOutput::Orbita) is this output with its clock. Rates in presented frames per second, 0 when they don't apply
+    static bool OwnGenerator();
+    static float DisplayCapFps();
+    static float DynamicFps();
+
     // Null until its swapchain is made
     const FlipMeterSwapChain* SwapChain() const { return _proxy; }
 
     // IFGFeature
-    const char* Name() override final { return "Flip Meter"; };
+    const char* Name() override final { return OwnGenerator() ? Orbita::kTitle : "Flip Meter"; };
     feature_version Version() override final;
     HWND Hwnd() override final { return _hwnd; };
 

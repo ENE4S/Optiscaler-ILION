@@ -1,6 +1,6 @@
 // ILION 1.5.2: Mochizuki Neural Rendering as an NR provider. See MochiProvider.h.
 // The status page layout below mirrors nr::control::Shared (windows/src/core/nr_control_shared.hpp, v0.1.0-hotfix
-// kVersion 19 and v0.1.1-alpha-hotfix kVersion 20) of mochizuki0323's DLSSNR-AMD, MIT licence, Copyright (c) 2026 mochizuki0323.
+// kVersion 19; v0.1.1-alpha-hotfix and v0.1.2-alpha-hotfix kVersion 20, the same page) of mochizuki0323's DLSSNR-AMD, MIT licence, Copyright (c) 2026 mochizuki0323.
 #include "pch.h"
 #include "MochiProvider.h"
 #include <Config.h>
@@ -1051,7 +1051,8 @@ Status PollRaw()
     }
     out.valid = true;
     out.statusMode = "ok";
-    out.nrOn = s.nr_on != 0;
+    // The page keeps its last word after ILION turns Neural Rendering off: then only a layer that still runs counts
+    out.nrOn = s.nr_on != 0 && Config::Instance()->DlssNrEnabled.value_or_default();
     out.building = s.building != 0;
     out.route = s.route;
     out.placement = s.placement;

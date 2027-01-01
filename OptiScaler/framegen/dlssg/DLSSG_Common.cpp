@@ -3,6 +3,7 @@
 #include "DLSSG_Common.h"
 
 #include <hooks/Reflex_Hooks.h>
+#include <framegen/CameraProjection.h>
 #include <framegen/IFGFeature_Dx12.h>
 #include <framegen/nvngx/Nvngx_FG.h>
 #include <framegen/overlap/FGOverlapStreamlineHost_Dx12.h>
@@ -33,7 +34,7 @@ void DLSSG_Common::Activate()
         ScopedOptiScalerReflex optiScalerCall {};
 
         if (StreamlineProxy::ReflexSetOptions() != nullptr)
-            StreamlineProxy::ReflexSetOptions()(reflexConst);
+            StreamlineProxy::Call(StreamlineProxy::ReflexSetOptions(), reflexConst);
 
         _queueParallelism = QueueParallelism();
 
@@ -57,7 +58,8 @@ void DLSSG_Common::Deactivate()
         options.queueParallelismMode = _queueParallelism;
 
         if (StreamlineProxy::DLSSGSetOptions() != nullptr)
-            StreamlineProxy::DLSSGSetOptions()(_viewport, options); // Potential crash point on exit
+            // Potential crash point on exit
+            StreamlineProxy::Call(StreamlineProxy::DLSSGSetOptions(), _viewport, options);
 
         sl::ReflexOptions reflexConst = {};
         reflexConst.mode = sl::ReflexMode::eOff;
@@ -65,7 +67,7 @@ void DLSSG_Common::Deactivate()
         ScopedOptiScalerReflex optiScalerCall {};
 
         if (StreamlineProxy::ReflexSetOptions() != nullptr)
-            StreamlineProxy::ReflexSetOptions()(reflexConst);
+            StreamlineProxy::Call(StreamlineProxy::ReflexSetOptions(), reflexConst);
 
         _isActive = false;
     }
@@ -82,14 +84,13 @@ void DLSSG_Common::QueryState()
 {
     sl::DLSSGState dlssgState {};
     sl::DLSSGOptions dlssgOptions {};
-    if (StreamlineProxy::DLSSGGetState()(_viewport, dlssgState, &dlssgOptions) == sl::Result::eOk)
+    if (StreamlineProxy::Call(StreamlineProxy::DLSSGGetState(), _viewport, dlssgState, &dlssgOptions) ==
+        sl::Result::eOk)
     {
         _streamlineMaxInterpolationCount = dlssgState.numFramesToGenerateMax;
 
         // Streamline's own, the menu limits it to the nvngx providers like the count sent is
         State::Instance().dlssgMfgMax = _streamlineMaxInterpolationCount;
-
-        _streamlineSupportsDMFG = dlssgState.bIsDynamicMFGSupported == sl::Boolean::eTrue;
 
         LimitToProvider();
         LOG_INFO("Max supported interpolations: {} (Streamline's: {})", _maxInterpolationCount,
@@ -106,9 +107,6 @@ void DLSSG_Common::LimitToProvider()
     // Read first, a change while limiting gets another pass
     _providerState = ((uint64_t) Nvngx_FG::Generation() << 1) | (Nvngx_FG::SwitchPending() ? 1 : 0);
     _maxInterpolationCount = Nvngx_FG::limitToProvider(_streamlineMaxInterpolationCount);
-
-    // Streamline's dynamic mode picks counts up to its own maximum, a lower provider limit doesn't hold with it
-    _supportsDMFG = _streamlineSupportsDMFG && _maxInterpolationCount >= _streamlineMaxInterpolationCount;
 }
 
 void DLSSG_Common::FollowProvider()
@@ -155,14 +153,14 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
     options.numFramesToGenerate = targetCount;
     options.queueParallelismMode = _queueParallelism;
 
-    // Under a provider limit below Streamline's max the limited count goes with eOn
-    if (config->FGDLSSGForceDMFG.value_or_default() && (_supportsDMFG || !_streamlineSupportsDMFG))
+    // Can change on any frame, the nvngx replacements have no detection
+    if (config->FGDLSSGFullscreenMenuDetection.value_or_default() &&
+        State::Instance().activeFgNvngx == FGNvngxReplacement::None)
     {
-        options.mode = sl::DLSSGMode::eDynamic;
-        options.dynamicTargetFrameRate = config->FGDLSSGFramerateTargetDMFG.value_or_default();
+        options.flags |= sl::DLSSGFlags::eEnableFullscreenMenuDetection;
     }
 
-    auto dlssgSetOptionsResult = StreamlineProxy::DLSSGSetOptions()(_viewport, options);
+    auto dlssgSetOptionsResult = StreamlineProxy::Call(StreamlineProxy::DLSSGSetOptions(), _viewport, options);
 
     // Only a warning, Streamline applies the options and returns it on every call while over the VRAM budget
     const bool overVRAMBudget = dlssgSetOptionsResult == sl::Result::eWarnOutOfVRAM;
@@ -197,7 +195,7 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
     reflexConst.useMarkersToOptimize = gameMarkersReachStreamline && ReflexHooks::gameIsSendingMarkers();
 
     ScopedOptiScalerReflex optiScalerCall {};
-    auto reflexSetOptionsResult = StreamlineProxy::ReflexSetOptions()(reflexConst);
+    auto reflexSetOptionsResult = StreamlineProxy::Call(StreamlineProxy::ReflexSetOptions(), reflexConst);
 
     if (reflexSetOptionsResult != sl::Result::eOk)
         LOG_ERROR("Couldn't set Reflex options, error: {}", magic_enum::enum_name(reflexSetOptionsResult));
@@ -205,9 +203,23 @@ bool DLSSG_Common::SetOptions(bool gameMarkersReachStreamline)
     return optionsApplied;
 }
 
+void DLSSG_Common::SetGameConstants(const sl::Constants& constants)
+{
+    auto& slot = _gameConstants[GetIndex()];
+    slot.frame = _frameCount;
+    slot.constants = constants;
+
+    // Only valid during the game's call
+    slot.constants->next = nullptr;
+}
+
 bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, uint32_t mvHeight)
 {
     sl::Constants constData = {};
+
+    const auto& gameSlot = _gameConstants[fIndex];
+    const sl::Constants* gameConstants =
+        gameSlot.constants.has_value() && gameSlot.frame == frameId ? &*gameSlot.constants : nullptr;
 
     // Streamline wants near < far, the upscaler input has them swapped for inverted depth like FFX wants
     float cameraNear = std::min(_cameraNear[fIndex], _cameraFar[fIndex]);
@@ -240,15 +252,23 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
         constData.cameraUp = { 0.0f, 0.0f, 1.0f };
         constData.cameraRight = { 0.0f, 1.0f, 0.0f };
         constData.cameraFwd = { 1.0f, 0.0f, 0.0f };
-        constData.cameraPinholeOffset = { 0.0f, 0.0f };
+    }
 
-        auto prev = XMMatrixIdentity();
+    constData.cameraPinholeOffset = { 0.0f, 0.0f };
 
+    // Never left at Streamline's defaults, those are FLT_MAX
+    {
         XMFLOAT4X4 temp;
-        XMStoreFloat4x4(&temp, prev);
+        XMStoreFloat4x4(&temp, XMMatrixIdentity());
         memcpy(&constData.clipToLensClip, &temp, sizeof(sl::float4x4));
         memcpy(&constData.clipToPrevClip, &temp, sizeof(sl::float4x4));
         memcpy(&constData.prevClipToClip, &temp, sizeof(sl::float4x4));
+    }
+
+    if (gameConstants != nullptr)
+    {
+        constData.clipToPrevClip = gameConstants->clipToPrevClip;
+        constData.prevClipToClip = gameConstants->prevClipToClip;
     }
 
     {
@@ -257,8 +277,8 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
 
         float vFov = _cameraVFov[fIndex];
 
-        // XMMatrixPerspectiveFovRH will fail if input values are incorrect
-        if (cameraNear > 0.f && std::isfinite(cameraFar) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
+        // Can't be built from invalid values
+        if (cameraNear > 0.f && std::isfinite(cameraNear) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
             !XMScalarNearEqual(_cameraAspectRatio[fIndex], 0.0f, 0.00001f))
         {
             if (XMScalarNearEqual(cameraNear, cameraFar, 0.00001f))
@@ -270,7 +290,7 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
             auto projectionFar = IsInvertedDepth() ? cameraNear : cameraFar;
 
             cameraViewToClip =
-                XMMatrixPerspectiveFovRH(vFov, _cameraAspectRatio[fIndex], projectionNear, projectionFar);
+                CameraProjection::Perspective(vFov, _cameraAspectRatio[fIndex], projectionNear, projectionFar, true);
             clipToCameraView = XMMatrixInverse(nullptr, cameraViewToClip);
         }
         else
@@ -309,7 +329,23 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
     constData.motionVectorsDilated = IsLowResMV() ? sl::Boolean::eFalse : sl::Boolean::eTrue;
     constData.motionVectorsJittered = IsJitteredMVs() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
-    auto tokenResult = StreamlineProxy::GetNewFrameToken()(_frameToken, &frameId);
+    // Real DLSSG gets what it would get from the game directly. The nvngx replacements keep the rebuilt projection,
+    // they read near and far out of it and not all of them can do that with every game's.
+    if (gameConstants != nullptr && State::Instance().activeFgNvngx == FGNvngxReplacement::None)
+    {
+        const auto cameraPos = constData.cameraPos;
+        const auto reset = constData.reset;
+
+        constData = *gameConstants;
+
+        // The position that follows prevClipToClip, the reprojection finds the camera by it
+        constData.cameraPos = cameraPos;
+        constData.reset = reset;
+    }
+
+    LOG_TRACE("frameId: {}, game's constants: {}", frameId, gameConstants != nullptr);
+
+    auto tokenResult = StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), _frameToken, &frameId);
     if (tokenResult != sl::Result::eOk)
     {
         LOG_ERROR("GetNewFrameToken error: {} ({})", magic_enum::enum_name(tokenResult), (UINT) tokenResult);
@@ -317,7 +353,7 @@ bool DLSSG_Common::SetConstants(int fIndex, uint32_t frameId, uint32_t mvWidth, 
         return false;
     }
 
-    auto result = StreamlineProxy::SetConstants()(constData, *_frameToken, _viewport);
+    auto result = StreamlineProxy::Call(StreamlineProxy::SetConstants(), constData, *_frameToken, _viewport);
     if (result != sl::Result::eOk)
     {
         LOG_ERROR("SetConstants error: {} ({})", magic_enum::enum_name(result), (UINT) result);

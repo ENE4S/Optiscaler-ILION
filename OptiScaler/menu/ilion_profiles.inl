@@ -14,8 +14,7 @@
 // porcentajes: ahí la proporción necesita reiniciar el juego. La resolución que el juego envía en cada fotograma
 // (IFeature::RenderWidth, subrect de la evaluación) es la comprobación real.
 //
-// El MFG dinámico (R3, Dinámico ILION, eDynamic) queda fuera: Perfiles no lo activa, no lo cambia y no lo guarda en el
-// perfil. Sí se guarda en los puntos de restauración, para devolver la configuración original completa.
+// El MFG dinámico del propio juego (eDynamic de Streamline) queda fuera: Perfiles no lo activa ni lo cambia.
 //
 // Archivos (junto al juego), ILION\Perfiles\:
 //   <exe>.original.ini          configuración anterior a la primera optimización de Perfiles. Se crea una vez y nunca
@@ -490,6 +489,8 @@ static bool RatioNeedsRestart(const GameRule& rule, std::string* why = nullptr)
 // ---- Escaladores del catálogo ----------------------------------------------------------------------------------------
 static std::string KeyOf(const UpscalerVariant& v)
 {
+    if (!v.custom.empty())
+        return "custom:" + v.custom + (v.preset > NVSDK_NGX_DLSS_Hint_Render_Preset_K ? "#" + std::to_string(v.preset) : std::string()); // K keeps the key D4R had
     if (v.entry != nullptr)
         return "entry:" + wstring_to_string(v.entry->key);
     if (v.backend != Upscaler::Reset)
@@ -932,7 +933,7 @@ static std::vector<Option> Alternatives(const UpscalerCatalog& catalog, const Ar
                 return &v;
         return nullptr;
     };
-    const auto backend = [&](Upscaler u) { return first([u](const UpscalerVariant& v) { return v.backend == u; }); };
+    const auto backend = [&](Upscaler u) { return first([u](const UpscalerVariant& v) { return v.backend == u && v.custom.empty(); }); };
 
     // ILION v1.4.0: orden de evaluación por arquitectura. Solo amplía y ordena las candidatas; Decide() no cambia: elige el
     // nivel más alto (a igual nivel, la primera añadida o la que ya corre). Toda ruta compatible que el inventario da por
@@ -1198,71 +1199,28 @@ static void SaveManaged(CSimpleIniA& ini, const char* section, IFeature* feature
     ini.SetValue(section, "dlssg_salida_multiplicador_fijo", OptStr(config->FGDLSSGInterpolationCount).c_str());
 }
 
-// Lo que el perfil no gestiona pero la restauración devuelve tal como estaba: MFG dinámico, su objetivo, límite y
-// redondeo, y el límite de FPS
+// Lo que el perfil no gestiona pero la restauración devuelve tal como estaba: el límite de FPS
 static void SaveExternal(CSimpleIniA& ini, const char* section)
 {
     auto config = Config::Instance();
-    ini.SetValue(section, "xefg_dinamico", OptStr(config->FGXeFGDynamicMFG).c_str());
-    ini.SetValue(section, "xefg_objetivo", OptStr(config->FGXeFGFramerateTargetDMFG).c_str());
-    ini.SetValue(section, "xefg_objetivo_limite", OptStr(config->FGXeFGTargetAsCapDMFG).c_str());
-    ini.SetValue(section, "xefg_redondeo", OptStr(config->FGXeFGRoundingDMFG).c_str());
-    ini.SetValue(section, "dlssg_dinamico_ilion", OptStr(config->FGDLSSGIlionDynamic).c_str());
-    ini.SetValue(section, "dlssg_dinamico_auto", OptStr(config->FGDLSSGOverrideForceDMFG).c_str());
-    ini.SetValue(section, "dlssg_dinamico_salida", OptStr(config->FGDLSSGForceDMFG).c_str());
-    ini.SetValue(section, "dlssg_objetivo", OptStr(config->FGDLSSGFramerateTargetDMFG).c_str());
     ini.SetValue(section, "limite_fps", OptStr(config->FramerateLimit).c_str());
 }
 
 static void LoadExternal(const CSimpleIniA& ini, const char* section)
 {
     auto config = Config::Instance();
-    if (ini.GetValue(section, "xefg_dinamico", nullptr) == nullptr)
+    if (ini.GetValue(section, "limite_fps", nullptr) == nullptr)
         return;
-    SetFrom(config->FGXeFGDynamicMFG, ini.GetValue(section, "xefg_dinamico", nullptr), ParseBool);
-    SetFrom(config->FGXeFGFramerateTargetDMFG, ini.GetValue(section, "xefg_objetivo", nullptr), ParseFloat);
-    SetFrom(config->FGXeFGTargetAsCapDMFG, ini.GetValue(section, "xefg_objetivo_limite", nullptr), ParseBool);
-    SetFrom(config->FGXeFGRoundingDMFG, ini.GetValue(section, "xefg_redondeo", nullptr), ParseInt);
-    SetFrom(config->FGDLSSGIlionDynamic, ini.GetValue(section, "dlssg_dinamico_ilion", nullptr), ParseBool);
-    SetFrom(config->FGDLSSGOverrideForceDMFG, ini.GetValue(section, "dlssg_dinamico_auto", nullptr), ParseBool);
-    SetFrom(config->FGDLSSGForceDMFG, ini.GetValue(section, "dlssg_dinamico_salida", nullptr), ParseBool);
-    SetFrom(config->FGDLSSGFramerateTargetDMFG, ini.GetValue(section, "dlssg_objetivo", nullptr), ParseFloat);
     SetFrom(config->FramerateLimit, ini.GetValue(section, "limite_fps", nullptr), ParseFloat);
 }
 
-// Un MFG dinámico que gobierna la ruta de FG efectiva: el que corre según el proveedor real (DynamicEnabled ya lo
-// decide por la salida activa) o el preparado para el próximo inicio en la salida configurada. Un ajuste guardado de
-// otra salida no gobierna nada y no cuenta: [XeFG] DynamicMFG=true con la salida DLSSG de OptiFG es un valor residual,
-// no un XeFG dinámico (Community10, KCD2). El dinámico ILION del DLSSG del juego lo cubre DynamicEnabled (DlssgGame)
+// El juego usa el modo dinámico de su propio DLSSG (eDynamic): el multiplicador lo elige él, no el perfil
 static bool ExternalDynamic(std::string* what = nullptr)
 {
-    auto config = Config::Instance();
-    const auto& st = State::Instance();
-    const auto status = IlionDynamicMfg::Get();
-    const std::string output(magic_enum::enum_name(st.activeFgOutput));
-    std::string found;
-    if (IlionDynamicMfg::DynamicEnabled())
-        found = (status.provider == IlionDynamicMfg::Provider::XeFG        ? std::string("MFG dinámico R3 de XeFG")
-                 : status.provider == IlionDynamicMfg::Provider::DlssgGame ? std::string("Dinámico del DLSSG del juego")
-                                                                           : std::string("MFG dinámico de DLSSG")) +
-                " (activo: salida " + output + ")";
-    else if (status.backendDynamic)
-        found = "Dinámico automático del backend DLSSG (lo informa el backend en esta sesión)";
-    else if (config->FGXeFGDynamicMFG.value_or_default() && st.activeFgOutput != FGOutput::XeFG && config->FGOutput.value_or_default() == FGOutput::XeFG)
-        found = "MFG dinámico R3 de XeFG preparado para el próximo inicio (salida configurada XeFG, DynamicMFG activado)";
-    if (what != nullptr && !found.empty())
-        *what = found;
-    return !found.empty();
-}
-
-// Ajustes dinámicos guardados que no gobiernan la ruta efectiva (solo informativo, nunca bloquea)
-static std::string InertDynamicSetting()
-{
-    auto config = Config::Instance();
-    const auto& st = State::Instance();
-    if (config->FGXeFGDynamicMFG.value_or_default() && st.activeFgOutput != FGOutput::XeFG && config->FGOutput.value_or_default() != FGOutput::XeFG)
-        return "[XeFG] DynamicMFG=true guardado, sin efecto: la salida de FG activa es " + std::string(magic_enum::enum_name(st.activeFgOutput));
-    return std::string();
+    const bool found = IlionDynamicMfg::Get().backendDynamic;
+    if (what != nullptr && found)
+        *what = "El MFG dinámico del juego (lo informa su DLSSG en esta sesión)";
+    return found;
 }
 
 // Escribe lo guardado en la configuración en memoria. withFg: también el FG fijo (no con un Dynamic externo activo).
@@ -1425,6 +1383,8 @@ static FgBackend FgBackendNow()
         return { "XeFG", true, b.route };
     if (state.activeFgOutput == FGOutput::FSRFG)
         return { "FSR FG", true, b.route };
+    if (state.activeFgOutput == FGOutput::Orbita)
+        return { Orbita::kTitle, true, b.route };
     const ULONGLONG last = state.dlssgFgLastEvaluateTick;
     const bool evaluating = last > 0 && GetTickCount64() - last < 1500;
     b.route += evaluating ? StrFmt(" · última evaluación DLSSG hace %llu ms", GetTickCount64() - last) : std::string(" · sin evaluaciones DLSSG recientes");
@@ -1638,7 +1598,7 @@ static Measure MeasureNow()
     if (Generating(status))
     {
         m.withFg = true;
-        m.limited = status.limitFps > 0.0f || IlionDynamicMfg::DynamicEnabled() || status.backendDynamic;
+        m.limited = status.limitFps > 0.0f || status.backendDynamic;
         // La media de los últimos segundos (2 s como mínimo), nunca una muestra suelta: con XeFG una muestra puede ser
         // un solo fotograma
         m.frames = (int) fgBase.size();
@@ -2255,7 +2215,7 @@ template <typename Ctx> static void Tick(Ctx& ctx)
         {
             plan.fgStage = Stage::Blocked;
             plan.count = count; // el fijo que se habría pedido (sin esto se mostraba «1X»)
-            plan.fgWhy = dynamicWhat + " está activo (configuración externa). Perfiles no lo modifica: desactívalo en FRAME GEN para usar " +
+            plan.fgWhy = dynamicWhat + " está activo (configuración externa). Perfiles no lo modifica: desactívalo en el juego para usar " +
                          StrFmt("%dX fijo", count + 1);
         }
         else
@@ -2336,6 +2296,8 @@ template <typename Ctx> static void Tick(Ctx& ctx)
                     plan.fgAvoidedBy = "la salida DLSSG";
                 break;
             case IlionDynamicMfg::Provider::FsrFg:
+                if (state.activeFgOutput == FGOutput::Orbita)
+                    break; // el perfil no toca ÓRBITA
                 plan.fg = FgRoute::FsrFg;
                 count = 1;
                 break;
@@ -2886,7 +2848,7 @@ template <typename Ctx> static void ApplyFile(Ctx& ctx, const std::filesystem::p
     if (!withFg)
         Add(Mark::Wait, std::string(what) + ": Frame Generation no cargado", "Hay un MFG dinámico activo (configuración externa); el perfil no lo cambia");
     if (external)
-        Add(Mark::Ok, std::string(what) + ": MFG dinámico, objetivo y límite de FPS devueltos a como estaban", std::string());
+        Add(Mark::Ok, std::string(what) + ": límite de FPS devuelto a como estaba", std::string());
 
     if (IlionControlsRatio())
         Add(Mark::Wait, StrFmt("%s: ILION controla la resolución interna («Forzar todos» %.2f)", what, config->UpscaleRatioOverrideValue.value_or_default()),
@@ -3091,12 +3053,12 @@ template <typename Ctx> static void LogOptimization(Ctx& ctx)
     const auto catalog = GatherUpscalers(feature);
     const UpscalerVariant* current = Current(catalog);
     const auto status = IlionDynamicMfg::Get();
-    std::string dyn, inert = InertDynamicSetting();
+    std::string dyn;
     const bool dynamic = ExternalDynamic(&dyn);
     const float ratio = upscaling && feature->RenderWidth() > 0 ? (float) feature->TargetWidth() / (float) feature->RenderWidth() : 0.0f;
     const int detected = PresetOf(ratio);
     LOG_INFO("ILION Perfiles diag: game={} api={} input={} mode={} | scaler running={} requested={} ({}) model={} | preset requested={} ({}) detected={} "
-             "render={} output={} ratio={:.2f} | fg input={} output={} provider={} generating={} mult requested={} ({}) observed={} | dynamic={} inert={} "
+             "render={} output={} ratio={:.2f} | fg input={} output={} provider={} generating={} mult requested={} ({}) observed={} | dynamic={} "
              "| backend={} | fgWhy={}",
              ExeKey(), magic_enum::enum_name(state.api), upscaling ? ApiUpscalerInputName(state.currentInputApiName) : std::string("none"), ModeName(mode),
              current != nullptr ? current->name : std::string("none"), plan.scaler.name, StageName(plan.scalerStage),
@@ -3105,7 +3067,7 @@ template <typename Ctx> static void LogOptimization(Ctx& ctx)
              upscaling ? ResText(feature->RenderWidth(), feature->RenderHeight()) : std::string("n/a"),
              upscaling ? ResText(feature->TargetWidth(), feature->TargetHeight()) : std::string("n/a"), ratio, magic_enum::enum_name(state.activeFgInput),
              magic_enum::enum_name(state.activeFgOutput), status.name, Generating(status), plan.fg == FgRoute::None ? 0 : plan.count + 1, StageName(plan.fgStage),
-             status.multiplier, dynamic ? dyn : std::string("no"), inert.empty() ? std::string("none") : inert,
+             status.multiplier, dynamic ? dyn : std::string("no"),
              FgBackendNow().verified ? FgBackendNow().name : std::string("unverified"), plan.fgWhy);
 }
 
@@ -3227,8 +3189,8 @@ template <typename Ctx> static void OutcomeBanner(Ctx& ctx, const Saved& saved, 
 
     // Frame Generation fijo
     if (fromPlan && plan.fgStage == Stage::Blocked)
-        todo.push_back(StrFmt("Frame Generation %dX fijo no aplicado: hay un MFG dinámico externo. Perfiles no lo cambia; desactívalo en "
-                              "FRAME GEN si quieres el fijo y vuelve a optimizar",
+        todo.push_back(StrFmt("Frame Generation %dX fijo no aplicado: el juego usa su MFG dinámico. Perfiles no lo cambia; desactívalo en "
+                              "el juego si quieres el fijo y vuelve a optimizar",
                               plan.count + 1));
     int wantCount = 0;
     if (fromPlan && (plan.fgStage == Stage::Applied || plan.fgStage == Stage::Verified || plan.fgStage == Stage::Restart))
@@ -3327,6 +3289,8 @@ template <typename Ctx> static void OutcomeBanner(Ctx& ctx, const Saved& saved, 
 // Quién proporciona el escalador que corre (solo para mostrarlo: no cambia ninguna decisión)
 static std::string ProviderOf(const UpscalerVariant& v)
 {
+    if (!v.custom.empty())
+        return "Plugin " + v.custom;
     if (v.vkDriver)
         return "Controlador AMD (Vulkan)";
     if (v.entry != nullptr)
@@ -3574,7 +3538,7 @@ template <typename Ctx> static void ActiveMonitor(Ctx& ctx, float logHeight, boo
         if (fgStale && (plan.fgStage == Stage::Blocked || plan.fgStage == Stage::Recommended))
             Row(Mark::Info, "La recomendación de FG anterior ya no aplica", "El FG cambió después de optimizar: vuelve a optimizar para evaluarlo");
         else if (plan.fgStage == Stage::Blocked)
-            Row(Mark::Wait, "Recomendado: FG fijo, pendiente de tu decisión", "Desactiva el Dynamic en FRAME GEN y vuelve a optimizar");
+            Row(Mark::Wait, "Recomendado: FG fijo, pendiente de tu decisión", "Desactiva el MFG dinámico del juego y vuelve a optimizar");
         else if (plan.fgStage == Stage::Recommended)
             Row(plan.fg == FgRoute::XeFgNew || plan.fg == FgRoute::Alt ? Mark::Wait : Mark::Bad,
                 plan.fg == FgRoute::XeFgNew ? std::string("Recomendado (no activado): XeFG")
@@ -4190,8 +4154,6 @@ static void FgDiagnosis()
             "Está cargado porque la entrada o la salida de FG es DLSSG y no se eligió otro reemplazo; no lo eligió el optimizador");
     if (const FgBackend backend = FgBackendNow(); Generating(IlionDynamicMfg::Get()))
         Row(Mark::Info, backend.verified ? "Generador: " + backend.name : std::string("Generador: proveedor no verificado"), "Ruta de FG: " + backend.route);
-    if (const std::string inert = InertDynamicSetting(); !inert.empty())
-        Row(Mark::Info, "Ajuste guardado sin efecto", inert + ". No es un MFG dinámico activo y no bloquea nada");
     if (std::string dyn; ExternalDynamic(&dyn))
         Row(Mark::Wait, "MFG dinámico que gobierna la ruta actual", dyn);
     if (!finished || plan.fgDiag.empty())

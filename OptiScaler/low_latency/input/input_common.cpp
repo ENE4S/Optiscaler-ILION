@@ -173,6 +173,11 @@ LowLatencyMode InputCommon::default_output(API api)
         return LowLatencyMode::LatencyFlex1;
     }
 
+    // ORBITA: LatencyFleX 2 is what the generator was tested and approved with, it needs the game's Reflex
+    // markers. Without them only the FPS limit, LatencyFleX 2 and AntiLag 2 both hold the game back there
+    if (api == API::DX12 && State::Instance().activeFgOutput == FGOutput::Orbita && !driver_reflex_available(api))
+        return activeInput == LowLatencyInput::Reflex ? LowLatencyMode::LatencyFlex2 : LowLatencyMode::FpsLimiter;
+
     // On DXVK and vkd3d-proton without the driver's Reflex
     if (output_unavailable(LowLatencyMode::LatencyFlex2, api) == nullptr && translated_to_vulkan(api) &&
         !driver_reflex_available(api))
@@ -201,6 +206,10 @@ const char* InputCommon::output_unavailable(LowLatencyMode output, API api)
 
     if (output == LowLatencyMode::AntiLag2 && IdentifyGpu::getPrimaryGpu().vendorId != VendorId::AMD)
         return "Needs an AMD GPU";
+
+    // ORBITA: with the generator off AntiLag 2 held the game to a third of its frame rate (94 -> 28 FPS)
+    if (output == LowLatencyMode::AntiLag2 && State::Instance().activeFgOutput == FGOutput::Orbita)
+        return "Not with ORBITA, it slows the game down";
 
     if (output == LowLatencyMode::LatencyFlex2)
     {
@@ -673,9 +682,7 @@ InputResult InputCommon::sleep(const InputContext& inputContext, IUnknown* pDevi
 
     if (auto current_tech = currently_active_tech.load())
     {
-        const auto start = std::chrono::steady_clock::now();
         current_tech->sleep(frame_id);
-        last_sleep_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
     else
     {
@@ -1326,7 +1333,7 @@ bool InputCommon::dlssg_types_presents()
     auto fgOutput = State::Instance().activeFgOutput;
 
     return activeOutput == LowLatencyMode::AntiLag2 && fgOutput != FGOutput::FSRFG && fgOutput != FGOutput::XeFG &&
-           fgOutput != FGOutput::FlipMeter && State::Instance().DlssgDetectedInterpolationCount() > 0;
+           !PresentsNvngxFrames(fgOutput) && State::Instance().DlssgDetectedInterpolationCount() > 0;
 }
 
 // As FSR-FG's swapchain: the frame type right before each present of a game frame with generated frames
@@ -1479,7 +1486,7 @@ void InputCommon::update()
     bool active = false;
     ++present_count;
 
-    // The FPS limit, or XeFG's Dynamic MFG target while it runs as a cap
+    // The FPS limit
     auto fpsLimit = FrameLimit::targetFps();
 
     // The game's XeFG with its own XeLL, only OptiScaler's FPS limit goes to it. XeLL knows the generated frames.
@@ -1632,7 +1639,7 @@ InputResult InputCommon::mark_present_start(IUnknown* pDevice)
     // Outputs that give AntiLag 2 the frame types, it then also needs the end of the game's frame
     auto fgOutput = State::Instance().activeFgOutput;
     bool fsrfgTypesFrames =
-        (fgOutput == FGOutput::FSRFG || fgOutput == FGOutput::FlipMeter) && fg != nullptr && fg->IsGenerating();
+        (fgOutput == FGOutput::FSRFG || PresentsNvngxFrames(fgOutput)) && fg != nullptr && fg->IsGenerating();
 
     // UE only sends simulation markers
     bool marksEnds =

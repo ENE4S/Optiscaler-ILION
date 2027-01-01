@@ -707,11 +707,12 @@ static const MEMORYSTATUSEX& SystemMemory()
 // The implementations of an upscaling family inside an open combo. words: with the state of each one after its name
 static void UpscalerVariantItems(const UpscalerCatalog& catalog, int family, bool words, ImFont* tipFont = nullptr)
 {
+    RaySignInList();
     for (const auto& v : catalog.variants)
     {
         if (v.family != family)
             continue;
-        std::string label = v.name;
+        std::string label = v.name + D4rModelUse(v.preset);
         if (const char* word = StatusWord(v.status); words && *word != 0)
             label += StrFmt("  [%s]", Tr(word));
         label += "###" + (v.entry != nullptr ? wstring_to_string(v.entry->key) : v.isDefault ? std::string("default") : v.name);
@@ -1256,13 +1257,15 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
     const auto drawMultiplier = [&](float width, const char* label)
     {
         if (fg != nullptr && (state.activeFgOutput == FGOutput::XeFG || state.activeFgOutput == FGOutput::DLSSG ||
-                              state.activeFgOutput == FGOutput::FSRFG))
+                              state.activeFgOutput == FGOutput::FSRFG || FlipMeterFG_Dx12::OwnGenerator()))
         {
             ImGui::SetNextItemWidth(width);
             if (state.activeFgOutput == FGOutput::XeFG)
                 RenderFGModeCombo(ctx, label, fg->GetMaxInterpolationCount(), &config->FGXeFGInterpolationCount);
             else if (state.activeFgOutput == FGOutput::DLSSG)
                 RenderFGModeCombo(ctx, label, fg->GetMaxInterpolationCount(), &config->FGDLSSGInterpolationCount);
+            else if (state.activeFgOutput == FGOutput::Orbita)
+                RenderFGModeCombo(ctx, label, Orbita::kMaxFrames, &config->OrbitaFrames);
             else
                 RenderFGModeCombo(ctx, label, 1, nullptr);
         }
@@ -1273,10 +1276,6 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
             const int limit = IlionDynamicMfg::MaxCountLimit();
             const bool overridden = config->FGDLSSGOverrideInterpolationCount.has_value() &&
                                     config->FGDLSSGOverrideInterpolationCount.value() > 0;
-            // ILION 1.5.0: with ILION's dynamic MFG the list sets the maximum and the controller picks the count under
-            // it, so the closed combo shows that maximum (the count applied is in the states below); it showed the
-            // applied count before, and choosing 4X while it kept showing 2X looked like the choice didn't work
-            const bool ilionDynamic = IlionDynamicMfg::ExternalDynamicMode() == IlionDynamicMfg::ExternalMode::Ilion;
             // The one chosen always, and the one counted beside it when it is another: showing only what was generated looked
             // like the choice changed by itself
             const bool kept = !overridden && config->FGDLSSGOverrideInterpolationCount.has_value() && gameDlssgBefore.has_value(); // off: the one that comes back
@@ -1288,8 +1287,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
             const std::string counted = fgStatus.backendError ? std::string() : IlionDynamicMfg::Times(fgStatus);
             // A tenth up or down is the count of a moment: the panel beside says it, the list doesn't blink with it
             const bool near_ = !counted.empty() && overridden && std::fabs(std::atof(counted.c_str()) - std::atof(chosenTimes.c_str())) < 0.25;
-            const std::string preview = ilionDynamic ? StrFmt(Lx("Max %dX", "Máx. %dX", "Máx. %dX", "Макс. %dX"), IlionDynamicMfg::MaxCount() + 1)
-                                        : chosenTimes + (counted.empty() || kept || (near_ && !IlionDynamicMfg::BackendDynamic()) || counted + "X" == chosenTimes ? std::string()
+            const std::string preview = chosenTimes + (counted.empty() || kept || (near_ && !IlionDynamicMfg::BackendDynamic()) || counted + "X" == chosenTimes ? std::string()
                                                          : overridden && !IlionDynamicMfg::BackendDynamic() ? StrFmt(Lx("  ·  %sX arrive", "  ·  llegan %sX", "  ·  chegam %sX", "  ·  доходит %sX"), counted.c_str())
                                                                       : StrFmt("  ·  %sX", counted.c_str()));
             ImGui::SetNextItemWidth(width);
@@ -1318,18 +1316,6 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
                 ImGui::EndCombo();
             }
             ImGui::EndDisabled();
-            if (ilionDynamic && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                WrappedTooltip("%s", (fgStatus.multiplier > 0
-                                          ? StrFmt(Lx("ILION's dynamic MFG: this is the most it may use; it applies %dX now to hold the target.",
-                                                      "MFG dinámico de ILION: esto es lo máximo que puede usar; ahora aplica %dX para mantener el objetivo.",
-                                                      "MFG dinâmico do ILION: isto é o máximo que pode usar; agora aplica %dX para manter o alvo.",
-                                                      "Динамический MFG ILION: это максимум; сейчас применяется %dX, чтобы держать цель."),
-                                                   fgStatus.multiplier)
-                                          : std::string(Lx("ILION's dynamic MFG: this is the most it may use.",
-                                                           "MFG dinámico de ILION: esto es lo máximo que puede usar.",
-                                                           "MFG dinâmico do ILION: isto é o máximo que pode usar.",
-                                                           "Динамический MFG ILION: это максимум.")))
-                                         .c_str());
         }
         else
         {
@@ -1359,7 +1345,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
             if (canTurn)
                 IlionTheme::Tiles::page.corner = keyText;
             if (externalFg || (fg != nullptr && (state.activeFgOutput == FGOutput::XeFG || state.activeFgOutput == FGOutput::DLSSG ||
-                                                 state.activeFgOutput == FGOutput::FSRFG)))
+                                                 state.activeFgOutput == FGOutput::FSRFG || FlipMeterFG_Dx12::OwnGenerator())))
                 drawMultiplier(0.0f, "##FgTileMultiplier");
             else
                 TileUnavailable();
@@ -1424,7 +1410,9 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
                                   : nullptr;
     const std::string chosen = StrFmt("%s / %s", std::string(magic_enum::enum_name(config->FGInput.value_or_default())).c_str(),
                                       chosenNvngx != nullptr ? chosenNvngx
-                                                             : std::string(magic_enum::enum_name(config->FGOutput.value_or_default())).c_str());
+                                                             : config->FGOutput.value_or_default() == FGOutput::Orbita
+                                                                 ? Orbita::kTitle
+                                                                 : std::string(magic_enum::enum_name(config->FGOutput.value_or_default())).c_str());
     // With the game's DLSSG generating there is no output of ILION ("NoFG"): the generator is named instead
     // Home and Compact: the generator's name only, "external" would push the value to a second line (its pilot and
     // "Generating" already tell it)
@@ -1433,7 +1421,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
         : externalFg ? StrFmt("%s / %s (%s)", std::string(magic_enum::enum_name(state.activeFgInput)).c_str(), fgStatus.name,
                             Lx("external", "externa", "externa", "внешняя"))
                    : StrFmt("%s / %s", std::string(magic_enum::enum_name(state.activeFgInput)).c_str(),
-                            std::string(magic_enum::enum_name(state.activeFgOutput)).c_str());
+                            FlipMeterFG_Dx12::OwnGenerator() ? Orbita::kTitle : std::string(magic_enum::enum_name(state.activeFgOutput)).c_str());
     // The game's DLSSG through a replacement: ILION has no output of its own, the input is what must match
     const bool same = externalFg ? config->FGInput.value_or_default() == state.activeFgInput
                                  : config->FGOutput.value_or_default() == state.activeFgOutput && config->FGInput.value_or_default() == state.activeFgInput;
@@ -1489,7 +1477,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
                                  "Выбор ещё не загружен: применится, когда OptiScaler заново создаст FG (в некоторых играх — после перезапуска).");
 
     // ILION: Home's FPS of the game's DLSSG through a replacement, the figures IlionDynamicMfg already measures (the ones
-    // of the Dynamic MFG card and the overlay). Without a measurement of both there are no numbers, never an estimate
+    // of its state card and the overlay). Without a measurement of both there are no numbers, never an estimate
     std::string fpsNow;
     if (fgQuickPart == 2 && externalFg)
         fpsNow = fgStatus.notPresented
@@ -1557,7 +1545,7 @@ void MenuCommon::RenderFgQuickControls(RenderMenuContext& ctx)
         const char* switchLabel = Lx("On###QuickFg", "Activada###QuickFg", "Ativada###QuickFg", "Вкл.###QuickFg");
         const float width = (std::max)(U(70), ImGui::GetContentRegionAvail().x - CheckboxWidth(switchLabel) - U(24));
         if (externalFg || (fg != nullptr && (state.activeFgOutput == FGOutput::XeFG || state.activeFgOutput == FGOutput::DLSSG ||
-                                             state.activeFgOutput == FGOutput::FSRFG)))
+                                             state.activeFgOutput == FGOutput::FSRFG || FlipMeterFG_Dx12::OwnGenerator())))
             drawMultiplier(width, "##SputnikMult");
         else
         {
@@ -1703,8 +1691,8 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     // clang-format off
     // The cards of the Expert pages of the new designs (the other styles draw these two pages in their own boxes): the
     // figures are only in the information panel, the FG screens and the detailed latency meters in "Meters"
-    static const ShellLayout lFrameGen { { "fg_selection", "@fg_quick", "fg_dynamic" },
-                                          { "@fg_state", "fg_xefg", "fg_fsrfg", "fg_dlssg", "fg_nvngx", "fg_optifg", "fg_reprojection", "fg_fsrfg_inputs" } };
+    static const ShellLayout lFrameGen { { "fg_selection", "@fg_quick" },
+                                          { "@fg_state", "fg_xefg", "fg_fsrfg", "fg_orbita", "fg_dlssg", "fg_nvngx", "fg_optifg", "fg_reprojection", "fg_fsrfg_inputs" } };
     static const ShellLayout lLatency { { "framerate", "vsync", "low_latency" }, { "ilion_latency", "ilion_regulator", "@latency_monitor" }, false, true };
     static const ShellLayout lImage { { "gfx_color", "gfx_advanced" }, { "sharpness", "mipmap", "anisotropy" } };
     static const ShellLayout lReShade { { "reshade", "@reshade_manage" }, {} };
@@ -2126,7 +2114,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
     };
 
     // ILION v1.4.1.1 SPUTNIK: one screen with the main controls of the same engine (the upscaler catalogue, the FG
-    // selectors and quick controls, the latency reducer), no tabs, no Dynamic MFG. Nothing here changes a setting by
+    // selectors and quick controls, the latency reducer), no tabs. Nothing here changes a setting by
     // itself; Apply saves through SaveIni, Reset asks first and resets only these settings
     if (sputnik)
     {
@@ -2347,6 +2335,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             ImGui::BeginDisabled(locked);
             if (IlionTheme::BeginCombo("##HomeFamily", familyNames[upFamily]))
             {
+                RaySignInList();
                 for (const int family : order)
                     if (catalog.present[family] && ImGui::Selectable(familyNames[family], family == upFamily))
                         upFamily = family;
@@ -2405,6 +2394,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 ShellLedAt(ImGui::GetWindowDrawList(), ImVec2(p.x + h * 0.5f, p.y + h * 0.5f), h * 0.22f, LedOfRank(rank));
                 line({ { rank == 3   ? Lx("Loaded and active", "Cargado y activo", "Carregado e ativo", "Загружен и активен")
                          : rank == 2 ? Lx("Loaded", "Cargado", "Carregado", "Загружен")
+                         : rank == 1 && RayUpscales() ? RayUpscalesText()
                          : rank == 1 ? Lx("Chosen, not running yet", "Elegido, aún sin ejecutarse", "Escolhido, ainda não em execução",
                                           "Выбран, ещё не работает")
                                      : Lx("Not in use", "Sin usar", "Sem uso", "Не используется"),
@@ -2417,7 +2407,10 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                          pal::Text2 } });
                 if (!upActive || feature->RenderWidth() == 0)
                 {
-                    line({ { Lx("No upscaler is running now", "Ningún escalador en marcha ahora", "Nenhum upscaler em execução agora",
+                    if (RayUpscales())
+                        line({ { RaySignText(), pal::Yellow } });
+                    else
+                        line({ { Lx("No upscaler is running now", "Ningún escalador en marcha ahora", "Nenhum upscaler em execução agora",
                                 "Апскейлер сейчас не работает"),
                              pal::Text2 } });
                     return;
@@ -2485,7 +2478,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         const float common = (std::min)((std::max)({ need(0), need(1), need(2) }), 256.f);
         const auto blockHeight = [&](int i) { return (std::max)(common, need(i)); };
         float by = 166;
-        block(0, "##SputnikUp", Lx("UPSCALING", "ESCALADO", "ESCALA", "МАСШТАБ"), by, by + blockHeight(0), upActive, sputnikUpscaling);
+        block(0, "##SputnikUp", Lx("UPSCALING", "ESCALADO", "ESCALA", "МАСШТАБ"), by, by + blockHeight(0), upActive || RayUpscales(), sputnikUpscaling);
         by += blockHeight(0) + 12;
         block(1, "##SputnikFg", "FRAME\nGENERATION", by, by + blockHeight(1), fgActive, sputnikFrameGen);
         by += blockHeight(1) + 12;
@@ -3121,6 +3114,7 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
         const std::string heading = std::string(familyNames[upFamily]) + " - " + look.subtitle;
         const char* stateText = rank == 3   ? Lx("Loaded and active", "Cargado y activo", "Carregado e ativo", "Загружен и активен")
                                 : rank == 2 ? Lx("Loaded", "Cargado", "Carregado", "Загружен")
+                                : rank == 1 && RayUpscales() ? RayUpscalesText()
                                 : rank == 1 ? Lx("Chosen, not running yet", "Elegido, aún sin ejecutarse", "Escolhido, ainda não em execução",
                                                  "Выбран, ещё не работает")
                                 : usable    ? Lx("Available", "Disponible", "Disponível", "Доступен")
@@ -3222,35 +3216,46 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             dl->PushClipRect(P(m0.x + 2, m0.y + 2), P(m1.x - 2, m1.y - 2), true);
             Text(fUi, 15.f, ImVec2(m0.x + 18, m0.y + 14), pal::Text2,
                  Lx("UPSCALING MONITOR", "MONITOR DE ESCALADO", "MONITOR DE ESCALA", "МОНИТОР МАСШТАБИРОВАНИЯ"));
-            LedAt(dl, ImVec2(m1.x - 40, m0.y + 30), 6.f, upscalerOn ? Led::Green : upscalerIdle ? Led::Yellow : Led::Off);
+            // OpenRR upscales without an upscaler of OptiScaler: its own figures
+            const bool byOpenRr = !upscalerOn && RayUpscales();
+            const auto openRrNow = byOpenRr ? IlionOpenRr::Get().telemetry : IlionOpenRr::Telemetry {};
+            LedAt(dl, ImVec2(m1.x - 40, m0.y + 30), 6.f, upscalerOn || byOpenRr ? Led::Green : upscalerIdle ? Led::Yellow : Led::Off);
 
             // The technology in the radioactive yellow of ILION
-            const std::string tech = upscalerOn || upscalerIdle ? UpscalerLabel(feature) : std::string(Tr("None"));
+            const std::string tech = byOpenRr ? std::string("Ray Reconstruction \xC2\xB7 OpenRR")
+                                     : upscalerOn || upscalerIdle ? UpscalerLabel(feature) : std::string(Tr("None"));
             // "FSR 4.1.2" in yellow, what follows it ("· Driver (via SDK)") in white
             {
                 const size_t cut = tech.find(" \xC2\xB7");
                 const size_t paren = tech.find(" (");
                 const size_t split = cut != std::string::npos ? cut : paren;
-                const bool known = upscalerOn || upscalerIdle;
+                const bool known = upscalerOn || upscalerIdle || byOpenRr;
                 const std::string first = split != std::string::npos ? tech.substr(0, split) : tech;
-                Text(fUi, 28.f, ImVec2(m0.x + 18, m0.y + 38), known ? pal::Yellow : pal::Text2, first.c_str());
+                // A long name (D4R's Ray Reconstruction) is drawn smaller, never cut
+                const float size = 28.f * (std::min)(1.f, (m1.x - m0.x - 36) / (std::max)(1.f, Measure(fUi, 28.f, tech.c_str()).x));
+                const float y = m0.y + 38 + (28.f - size) * 0.6f;
+                Text(fUi, size, ImVec2(m0.x + 18, y), known ? pal::Yellow : pal::Text2, first.c_str());
                 if (split != std::string::npos)
-                    Text(fUi, 28.f, ImVec2(m0.x + 18 + Measure(fUi, 28.f, first.c_str()).x, m0.y + 38), pal::Text, tech.substr(split).c_str());
+                    Text(fUi, size, ImVec2(m0.x + 18 + Measure(fUi, size, first.c_str()).x, y), pal::Text, tech.substr(split).c_str());
             }
 
             std::string impl = "-";
             if (upscalerOn && RunsSwitchedFfx(feature->GetUpscalerType()))
                 impl = Tr(FfxApiProxy::SrDiagGetSnapshot().activeName.c_str());
+            else if (upscalerOn && D4rFeature(feature))
+                impl = "D4R";
+            else if (byOpenRr)
+                impl = openRrNow.build.empty() ? std::string("OpenRR") : "OpenRR " + openRrNow.build;
             else if (best != nullptr && rank == 3)
                 impl = best->name;
             Text(fUi, 16.f, ImVec2(m0.x + 18, m0.y + 76), pal::Text2,
                  (std::string(Lx("Implementation", "Implementación", "Implementação", "Реализация")) + ":  " + impl).c_str());
 
-            const char* runState = upscalerOn     ? Lx("Running", "En ejecución", "Em execução", "Работает")
+            const char* runState = upscalerOn || byOpenRr ? Lx("Running", "En ejecución", "Em execução", "Работает")
                                    : upscalerIdle ? Tr("Idle")
                                                   : Lx("Not running", "Sin ejecutar", "Sem executar", "Не работает");
             At(m0.x + 18, m0.y + 102);
-            Pill(runState, upscalerOn ? Led::Green : upscalerIdle ? Led::Yellow : Led::Off);
+            Pill(runState, upscalerOn || byOpenRr ? Led::Green : upscalerIdle ? Led::Yellow : Led::Off);
 
             // The file that runs: its version and its path, as the loader reports them
             std::wstring dllPath;
@@ -3280,17 +3285,19 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             }
 
             // Resolution: what the game renders in white, what reaches the screen in yellow
-            if (upscalerOn && feature->RenderWidth() > 0)
+            const unsigned renderW = upscalerOn ? feature->RenderWidth() : openRrNow.renderW;
+            if (renderW > 0)
             {
-                const std::string in = StrFmt("%ux%u", feature->RenderWidth(), feature->RenderHeight());
-                const std::string out = StrFmt("%ux%u", feature->TargetWidth(), feature->TargetHeight());
+                const unsigned targetW = upscalerOn ? feature->TargetWidth() : openRrNow.outputW;
+                const std::string in = StrFmt("%ux%u", renderW, upscalerOn ? feature->RenderHeight() : openRrNow.renderH);
+                const std::string out = StrFmt("%ux%u", targetW, upscalerOn ? feature->TargetHeight() : openRrNow.outputH);
                 float x = m0.x + 18;
                 Text(fUi, 22.f, ImVec2(x, m0.y + 146 + ys), pal::Text, in.c_str());
                 x += Measure(fUi, 22.f, in.c_str()).x;
                 Text(fUi, 22.f, ImVec2(x, m0.y + 146 + ys), pal::Text2, "  ->  ");
                 x += Measure(fUi, 22.f, "  ->  ").x;
                 Text(fUi, 22.f, ImVec2(x, m0.y + 146 + ys), pal::Yellow, out.c_str());
-                const float factor = (float) feature->TargetWidth() / feature->RenderWidth();
+                const float factor = (float) targetW / renderW;
                 Text(fUi, 15.f, ImVec2(m0.x + 18, m0.y + 176 + ys), pal::Text2,
                      StrFmt("%s %.2fx  ·  %s %.0f%%", Lx("Factor", "Factor", "Fator", "Коэффициент"), factor,
                             Lx("rendered pixels", "píxeles renderizados", "pixels renderizados", "отрисовано пикселей"), 100.0f / (factor * factor))
@@ -3313,7 +3320,14 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
             }
 
             float y = m0.y + 204 + ys;
-            if (upscalerOn && valid > 0 && state.UpscalerTimed())
+            if (byOpenRr && openRrNow.haveStats)
+            {
+                Text(fUi, 15.f, ImVec2(m0.x + 18, y), pal::Text2, Lx("Upscaler time", "Tiempo del escalador", "Tempo do upscaler", "Время апскейлера"));
+                const std::string last = StrFmt("%.2f ms", openRrNow.rawLast);
+                Text(fUi, 18.f, ImVec2(m1.x - 18 - Measure(fUi, 18.f, last.c_str()).x, y - 2), pal::Green, last.c_str());
+                y += 28;
+            }
+            else if (upscalerOn && valid > 0 && state.UpscalerTimed())
             {
                 Text(fUi, 15.f, ImVec2(m0.x + 18, y), pal::Text2, Lx("Upscaler time", "Tiempo del escalador", "Tempo do upscaler", "Время апскейлера"));
                 const std::string avg = StrFmt("%.2f ms", sum / valid);
@@ -3392,6 +3406,10 @@ void MenuCommon::RenderIlionShell(RenderMenuContext& ctx)
                 if (cut && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(t0, t1))
                     ImGui::SetTooltip("%s", path.c_str());
             }
+
+            // Who wants another upscaler looks here
+            if (RayUpscales())
+                dl->AddText(fUi, U(17.f), P(ImVec2(m0.x + 18, m1.y - 78)), Col(pal::Yellow), RaySignText(), nullptr, U(m1.x - m0.x - 36));
 
             // What the game feeds the upscaler, and its API
             Text(fUi, 15.f, ImVec2(m0.x + 18, m1.y - 28), pal::Dim,

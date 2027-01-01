@@ -74,6 +74,23 @@ constexpr uint32_t QUEUE_SWITCH_PRESENTS = 8;
 
 using PFN_ExecuteCommandLists = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
 PFN_ExecuteCommandLists o_ExecuteCommandLists = nullptr;
+
+// ILION: the timestamps' fence is signaled from inside a submission. A plugin that hooks both calls and keeps its lock
+// while it submits (D4R with the DLSS 4.5 models) would wait for itself: this one goes straight to D3D12
+using PFN_QueueSignal = HRESULT(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, ID3D12Fence*, UINT64);
+PFN_QueueSignal o_QueueSignal = nullptr;
+HRESULT STDMETHODCALLTYPE hkQueueSignal(ID3D12CommandQueue* queue, ID3D12Fence* fence, UINT64 value)
+{
+    return o_QueueSignal(queue, fence, value);
+}
+
+HRESULT STDMETHODCALLTYPE hkListReset(ID3D12GraphicsCommandList* list, ID3D12CommandAllocator* allocator,
+                                      ID3D12PipelineState* pso)
+{
+    return lfx2::direct_list_reset(list, allocator, pso);
+}
+
+HRESULT STDMETHODCALLTYPE hkListClose(ID3D12GraphicsCommandList* list) { return lfx2::direct_list_close(list); }
 std::mutex hook_mutex;
 
 // A Vulkan device function, detoured once for the process at the address the device gave
@@ -218,9 +235,32 @@ bool Lfx2Device::init_d3d12(ID3D12Device* device)
         }
 
         o_ExecuteCommandLists = (PFN_ExecuteCommandLists) (*(void***) queue)[10];
+        o_QueueSignal = (PFN_QueueSignal) (*(void***) queue)[14];
         queue->Release();
 
         detour(o_ExecuteCommandLists, (void*) &hkExecuteCommandLists, "ExecuteCommandLists");
+        detour(o_QueueSignal, (void*) &hkQueueSignal, "ID3D12CommandQueue::Signal");
+
+        // The same kind of list as the timestamps'
+        ID3D12Device4* device4 = nullptr;
+        ID3D12GraphicsCommandList* list = nullptr;
+
+        if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device4))))
+        {
+            if (SUCCEEDED(device4->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_FLAG_NONE,
+                                                      IID_PPV_ARGS(&list))))
+            {
+                auto vtable = *(void***) list;
+                lfx2::direct_list_close = (decltype(lfx2::direct_list_close)) vtable[9];
+                lfx2::direct_list_reset = (decltype(lfx2::direct_list_reset)) vtable[10];
+                list->Release();
+
+                detour(lfx2::direct_list_close, (void*) &hkListClose, "ID3D12GraphicsCommandList::Close");
+                detour(lfx2::direct_list_reset, (void*) &hkListReset, "ID3D12GraphicsCommandList::Reset");
+            }
+
+            device4->Release();
+        }
     }
 
     LOG_INFO("LatencyFleX 2: timing D3D12 submissions");
@@ -772,7 +812,7 @@ void Lfx2Device::dx12_execute(ID3D12CommandQueue* queue, UINT count, ID3D12Comma
 
     if (aux.signal_fence)
     {
-        queue->Signal(aux.signal_fence, aux.signal_fence_value);
+        o_QueueSignal(queue, aux.signal_fence, aux.signal_fence_value);
         aux.signal_fence->Release();
     }
 }

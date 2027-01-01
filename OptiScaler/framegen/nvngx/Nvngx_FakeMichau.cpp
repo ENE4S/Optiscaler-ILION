@@ -9,6 +9,8 @@ namespace
 {
 constexpr char ProviderName[] = "DLSSG-XeFG";
 constexpr wchar_t ProviderPath[] = LR"(custom\DLSSG-XeFG\dlssg\dlssg_to_xefg_intel_is_better.dll)";
+// The folder of the official ZIP since build 37 (custom\dlssg-to-xefg)
+constexpr wchar_t OfficialPath[] = LR"(custom\dlssg-to-xefg\dlssg\dlssg_to_xefg_intel_is_better.dll)";
 }
 
 std::filesystem::path Nvngx_FakeMichau::FindDll()
@@ -24,10 +26,13 @@ std::filesystem::path Nvngx_FakeMichau::FindDll()
         if (root.empty())
             continue;
 
-        std::error_code error;
-        const auto candidate = (root / ProviderPath).lexically_normal();
-        if (fs::is_regular_file(candidate, error))
-            return candidate;
+        for (const auto* path : { ProviderPath, OfficialPath })
+        {
+            std::error_code error;
+            const auto candidate = (root / path).lexically_normal();
+            if (fs::is_regular_file(candidate, error))
+                return candidate;
+        }
     }
 
     return {};

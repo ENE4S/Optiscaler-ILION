@@ -4,7 +4,6 @@
 #include "misc/Quirks.h"
 #include "misc/SkipSpoof.h"
 #include "framegen/IFGFeature_Dx12.h"
-#include <framegen/xefg/XeFG_PresentTelemetry.h>
 #include "framegen/IFGFeature_Vk.h"
 #include <inputs/FG/Streamline_Inputs.h>
 #include <inputs/FG/Streamline_Inputs_Sl1_Dx12.h>
@@ -65,6 +64,7 @@ enum class FGOutput : uint32_t
     XeFG,
     Reprojection,
     FlipMeter, // AMD flip meter + NvngxFX
+    Orbita,    // ILION's own generator with its own clock (misc/Orbita.h), DX12 only
 };
 
 template <> struct EnumConfig<FGOutput>
@@ -78,8 +78,15 @@ template <> struct EnumConfig<FGOutput>
         { FGOutput::XeFG, "XeFG" },
         { FGOutput::Reprojection, "Reprojection" },
         { FGOutput::FlipMeter, "FlipMeter" },
+        { FGOutput::Orbita, "Orbita" },
     };
 };
+
+// The outputs FlipMeterFG_Dx12 makes: the driver paces the first, ORBITA's clock the second
+constexpr bool PresentsNvngxFrames(FGOutput output)
+{
+    return output == FGOutput::FlipMeter || output == FGOutput::Orbita;
+}
 
 enum class FGNvngxReplacement : uint32_t
 {
@@ -244,6 +251,14 @@ class State
     // The custom FG Nvngx provider the session started with, a live switch doesn't change it: with Nvngx_FG managed
     // the one in use is Nvngx_FG::ActiveCustomName()
     std::string activeFgNvngxCustom;
+
+    // The replacement is also what the game's DLSSG gets. ORBITA's output only wants it as input: with any other input
+    // the game would run a second generator on top
+    bool GameGetsNvngxFg() const
+    {
+        return activeFgNvngx != FGNvngxReplacement::None &&
+               (activeFgOutput != FGOutput::Orbita || activeFgInput == FGInput::DLSSG);
+    }
     // Config::FSRFGProvider FSR FG was started with, applied after a restart
     std::string activeFsrFgProvider;
 
@@ -283,20 +298,97 @@ class State
     std::optional<std::wstring> NVNGX_DLSSG_Path;
 
     // optis dlls
-    HMODULE optiSlInterposer = nullptr;
-    HMODULE optiSlCommon = nullptr;
-    HMODULE optiSlDLSSG = nullptr;
-    HMODULE optiSlReflex = nullptr;
-    HMODULE optiSlPCL = nullptr;
-    HMODULE optiSlLowLatencyVk = nullptr; // NvLowLatencyVk.dll, its Reflex calls on Vulkan go through it
-    HMODULE optiDLSSG = nullptr;
+    std::atomic<HMODULE> optiSlInterposer { nullptr };
+    std::atomic<HMODULE> optiSlCommon { nullptr };
+    std::atomic<HMODULE> optiSlDLSSG { nullptr };
+    std::atomic<HMODULE> optiSlReflex { nullptr };
+    std::atomic<HMODULE> optiSlPCL { nullptr };
+    std::atomic<HMODULE> optiSlLowLatencyVk { nullptr }; // NvLowLatencyVk.dll, its Reflex calls on Vulkan go through it
+    std::atomic<HMODULE> optiDLSSG { nullptr };
 
-    // One of the modules of OptiScaler's own Streamline (DLSSG output)
+    // Membership, not caller ownership: an image can be used by both Streamline instances.
     bool IsOptiStreamlineModule(HMODULE module) const
     {
-        return module != nullptr && optiSlInterposer != nullptr &&
-               (module == optiSlInterposer || module == optiSlCommon || module == optiSlDLSSG ||
-                module == optiSlReflex || module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG);
+        if (module == nullptr || optiSlInterposer == nullptr)
+            return false;
+
+        if (module == optiSlInterposer || module == optiSlCommon || module == optiSlDLSSG || module == optiSlReflex ||
+            module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG)
+        {
+            return true;
+        }
+
+        return IsTrackedOptiSlModule(module);
+    }
+
+    // Streamline modules loaded while OptiScaler's own Streamline was initializing, OTA plugins included.
+    // Recorded at load time, so they are known as OptiScaler's before BindActiveFeatures sets the handles above.
+    std::set<HMODULE> optiSlLoadedModules;
+    std::set<HMODULE> gameSlLoadedModules;
+    mutable std::mutex optiSlLoadedModulesMutex;
+
+    void TrackOptiSlModule(HMODULE module)
+    {
+        if (module == nullptr)
+            return;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        optiSlLoadedModules.insert(module);
+    }
+
+    // A game role is independent of whether the detour was successfully installed.
+    void TrackGameSlModule(HMODULE module)
+    {
+        if (module == nullptr)
+            return;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        gameSlLoadedModules.insert(module);
+    }
+
+    bool IsTrackedGameSlModule(HMODULE module) const
+    {
+        if (module == nullptr)
+            return false;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        return gameSlLoadedModules.contains(module);
+    }
+
+    bool IsExclusiveOptiStreamlineModule(HMODULE module) const
+    {
+        if (module == nullptr || optiSlInterposer == nullptr)
+            return false;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        if (gameSlLoadedModules.contains(module))
+            return false;
+
+        return module == optiSlInterposer || module == optiSlCommon || module == optiSlDLSSG ||
+               module == optiSlReflex || module == optiSlPCL || module == optiSlLowLatencyVk || module == optiDLSSG ||
+               optiSlLoadedModules.contains(module);
+    }
+
+    void ForgetSlModule(HMODULE module)
+    {
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        optiSlLoadedModules.erase(module);
+        gameSlLoadedModules.erase(module);
+    }
+
+    void ClearOptiSlModules()
+    {
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        optiSlLoadedModules.clear();
+    }
+
+    bool IsTrackedOptiSlModule(HMODULE module) const
+    {
+        if (module == nullptr)
+            return false;
+
+        std::scoped_lock lock(optiSlLoadedModulesMutex);
+        return optiSlLoadedModules.contains(module);
     }
 
     // NGX OTA
@@ -360,10 +452,6 @@ class State
     // The D3D game runs on dxvk/vkd3d-proton, its frames are presented through a Vulkan swapchain
     bool dxgiOnVulkan = false;
 
-    // XeFG Dynamic MFG with "Use target as cap": its target while it runs (0 = no cap), the FPS limit when lower
-    float xefgDynamicCapFps = 0.0f;
-
-    bool dlssgGameDMFGSupported = false;
     sl::DLSSGMode dlssgLastSetMode = sl::DLSSGMode::eOff;
     // ILION: real frames the game's DLSSG evaluated and the tick of the last call. Streamline evaluates once per
     // generated frame (DLSSG.MultiFrameIndex 1..MultiFrameCount): only the first call of each real frame is counted
@@ -407,6 +495,9 @@ class State
     bool dlssPresetsOverriddenExternally = false;
     bool dlssPresetsOverridenByOpti = false;
     uint32_t dlssRenderPresetExternal = 0;
+    // ILION: the model preset asked when the running DLSS was created (0: none asked, the DLL or D4R decides)
+    std::atomic<uint32_t> dlssPresetAsked { 0 };
+
     uint32_t dlssRenderPresetDLAA = 0;
     uint32_t dlssRenderPresetUltraQuality = 0;
     uint32_t dlssRenderPresetQuality = 0;
@@ -489,10 +580,7 @@ class State
     std::deque<double> frameTimes;
     std::vector<DetailedGpuTime> detailedGpuTimes;
     double lastFGFrameTime = 0.0;
-    XeFG_PresentTelemetry xefgPresentTelemetry;
     double presentFrameTime = 0.0;
-    // Time the game's last present to the FG swapchain took, with the FPS limiter's sleep (V-Sync, a full queue)
-    double lastFGPresentMs = 0.0;
     // For upscaleTimes and detailedGpuTimes, with FG they are updated on a different thread than the menu's
     std::mutex frameTimeMutex;
 

@@ -8,6 +8,7 @@
 #include "misc/CustomProviderManifest.h"
 #include "menu/ilion_lang.h"
 #include "menu/ilion_theme.h"
+#include "misc/CustomVulkan.h"
 
 #include <imgui/imgui_internal.h>
 
@@ -23,7 +24,8 @@ struct OptiPlugin
     };
 
     std::string name;
-    std::string section; // Plugin.<name> in OptiScaler.ini
+    std::string section;                       // Plugin.<name> in OptiScaler.ini
+    std::optional<CustomProviders::Kind> kind; // Of a custom provider's dll, none for an ASI plugin
     InitState initState = InitState::Running;
 };
 
@@ -56,6 +58,7 @@ struct TabDrawState
     // ILION: the plugin, when it is an external provider with a manifest: the controls ILION already manages are left out
     // of its tab, the others take the look and the language of the menu
     const std::string* external = nullptr;
+    bool hidden = false; // the last control was left out: its tooltip isn't the one of the control before it
 };
 
 thread_local TabDrawState* _draw = nullptr;
@@ -63,13 +66,59 @@ thread_local TabDrawState* _draw = nullptr;
 // ILION: a control its manifest hides: not drawn, never changed
 bool Hidden(const char* text)
 {
-    return _draw != nullptr && _draw->external != nullptr && CustomProviderManifest::Hides(*_draw->external, text);
+    if (_draw == nullptr)
+        return false;
+    _draw->hidden = _draw->external != nullptr && CustomProviderManifest::Hides(*_draw->external, text);
+    return _draw->hidden;
+}
+
+// D4R's own words, said for who doesn't know the terms: en, es, pt, ru by how the original starts
+const char* D4rWords(const char* text)
+{
+    struct Words
+    {
+        const char* start;
+        bool whole;
+        const char *en, *es, *pt, *ru;
+    };
+    static constexpr Words words[] = {
+        { "DLSS Speed", true, "DLSS speed", "Velocidad de DLSS", "Velocidade do DLSS", "Скорость DLSS" },
+        { "Write D4R's log", true, "Save D4R's log", "Guardar registro de D4R", "Salvar registro do D4R", "Вести журнал D4R" },
+        { "Logging & Status", true, "Log", "Registro", "Registro", "Журнал" },
+        { "Exact", true, "Exact", "Exacta", "Exata", "Точная" },
+        { "Fast", true, "Fast", "Rápida", "Rápida", "Быстрая" },
+        { "Speed mode for Super Resolution", false,
+          "Exact: the same picture as NVIDIA's.\nFast: less GPU time, with minimal differences.\n\nRestart the game after changing it.",
+          "Exacta: la misma imagen que NVIDIA.\nRápida: gasta menos GPU, con diferencias mínimas.\n\nReinicia el juego al cambiarla.",
+          "Exata: a mesma imagem da NVIDIA.\nRápida: gasta menos GPU, com diferenças mínimas.\n\nReinicie o jogo ao mudar.",
+          "Точная: картинка как у NVIDIA.\nБыстрая: меньше нагрузки на GPU, минимальные отличия.\n\nПосле смены перезапустите игру." },
+        { "d4r_nvngx.log in the d4r folder", false,
+          "Writes what D4R does in d4r_nvngx.log. Leave it on if you want to report a problem.",
+          "Apunta lo que hace D4R en d4r_nvngx.log. Déjalo encendido por si tienes que avisar de un fallo.",
+          "Anota o que o D4R faz em d4r_nvngx.log. Deixe ligado caso precise relatar um problema.",
+          "Записывает работу D4R в d4r_nvngx.log. Оставьте включённым, чтобы сообщить о проблеме." },
+    };
+
+    if (text == nullptr || _draw == nullptr || _draw->external == nullptr || !CustomProviderManifest::IsD4r(*_draw->external))
+        return text;
+
+    const std::string_view full(text), title = full.substr(0, full.find("##"));
+    for (const auto& w : words)
+    {
+        if (w.whole ? title != w.start : !full.starts_with(w.start))
+            continue;
+        const auto lang = Ilion::CurrentLang();
+        return lang == Ilion::Lang::ES ? w.es : lang == Ilion::Lang::PT ? w.pt : lang == Ilion::Lang::RU ? w.ru : w.en;
+    }
+    return text;
 }
 
 // The label in the language of the menu with the ImGui id of the original
 std::string ExternalLabel(const char* label)
 {
     const std::string text(label);
+    if (const char* own = D4rWords(label); own != label)
+        return std::string(own) + "###" + text;
     return std::string(Ilion::Tr(text.substr(0, text.find("##")).c_str())) + "###" + text;
 }
 
@@ -262,14 +311,14 @@ void Api_Disabled(bool disabled)
 
 void Api_ItemTooltip(const char* text)
 {
-    if (_draw != nullptr)
-        ShowItemTooltip(text);
+    if (_draw != nullptr && !_draw->hidden)
+        ShowItemTooltip(D4rWords(text));
 }
 
 void Api_Text(const char* text)
 {
     if (_draw != nullptr && text != nullptr && !Hidden(text))
-        WrappedText(text, nullptr);
+        WrappedText(D4rWords(text), nullptr);
 }
 
 void Api_TextDisabled(const char* text)
@@ -334,7 +383,7 @@ bool Api_Combo(const char* label, int32_t* current, const char* const* items, in
         return false;
 
     const bool validIndex = *current >= 0 && *current < itemCount && items[*current] != nullptr;
-    const char* preview = validIndex ? items[*current] : "";
+    const char* preview = validIndex ? D4rWords(items[*current]) : "";
     bool changed = false;
 
     if (_draw->external != nullptr ? IlionTheme::BeginCombo(ExternalLabel(label).c_str(), preview) : ImGui::BeginCombo(label, preview))
@@ -346,7 +395,7 @@ bool Api_Combo(const char* label, int32_t* current, const char* const* items, in
             ImGui::BeginDisabled(itemDisabled != nullptr && itemDisabled[i]);
 
             const bool selected = *current == i;
-            if (ImGui::Selectable(items[i] != nullptr ? items[i] : "", selected) && !selected)
+            if (ImGui::Selectable(items[i] != nullptr ? D4rWords(items[i]) : "", selected) && !selected)
             {
                 *current = i;
                 changed = true;
@@ -502,7 +551,18 @@ bool Api_RegisterProvider(OptiPlugin* plugin, const char* name, OptiProviderKind
         return false;
 
     LOG_INFO("[{}] Registering provider {}", plugin->name, name);
-    return CustomProviders::Register(name, (CustomProviders::Kind) kind, getProc, userData);
+
+    // Only ASI plugins have Vulkan requirements for all they register
+    return CustomProviders::Register(name, (CustomProviders::Kind) kind, getProc, userData,
+                                     plugin->kind.has_value() ? "" : plugin->name);
+}
+
+bool Api_IsVulkanSetEnabled(OptiPlugin* plugin, void* device, const char* set)
+{
+    if (plugin == nullptr || device == nullptr || set == nullptr)
+        return false;
+
+    return CustomVulkan::IsSetEnabled((VkDevice) device, { plugin->name, plugin->kind }, set);
 }
 
 const OptiPluginApi _api = {
@@ -549,10 +609,12 @@ const OptiPluginApi _api = {
     .ReInitUpscalers = Api_ReInitUpscalers,
 
     .RegisterProvider = Api_RegisterProvider,
+
+    .IsVulkanSetEnabled = Api_IsVulkanSetEnabled,
 };
 } // namespace
 
-void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::filesystem::path& path)
+std::string PluginApi::AsiName(const std::filesystem::path& path)
 {
     // Name shouldn't change when the plugin is switched to late loading
     std::string name = wstring_to_string(path.stem().wstring());
@@ -567,10 +629,21 @@ void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::f
             name.resize(name.size() - lateSuffix.size());
     }
 
-    InitPlugin(module, init, name);
+    return name;
 }
 
-void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::string& name)
+void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::filesystem::path& path)
+{
+    Init(module, init, AsiName(path), std::nullopt);
+}
+
+void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::string& name, OptiProviderKind kind)
+{
+    Init(module, init, name, kind);
+}
+
+void PluginApi::Init(HMODULE module, PFN_OptiPluginInit init, const std::string& name,
+                     std::optional<OptiProviderKind> kind)
 {
     if (module == nullptr || init == nullptr)
         return;
@@ -589,6 +662,10 @@ void PluginApi::InitPlugin(HMODULE module, PFN_OptiPluginInit init, const std::s
         auto& created = _plugins.emplace_back(std::make_unique<OptiPlugin>());
         created->name = name;
         created->section = "Plugin." + name;
+
+        if (kind.has_value())
+            created->kind = (CustomProviders::Kind) *kind;
+
         plugin = created.get();
     }
 
@@ -656,7 +733,7 @@ void PluginApi::DrawTab(size_t index, float menuScale, ImVec4 (*colorMap)(const 
     // Lock isn't held while the plugin runs, it can register more tabs from here
     TabDrawState state;
     state.colorMap = colorMap;
-    if (CustomProviderManifest::Get(tab->plugin->name).present)
+    if (CustomProviderManifest::Get(tab->plugin->name).present || CustomProviderManifest::IsD4r(tab->plugin->name))
         state.external = &tab->plugin->name;
 
     ImGuiErrorRecoveryState recovery;

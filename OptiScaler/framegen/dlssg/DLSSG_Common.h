@@ -14,8 +14,6 @@ class DLSSG_Common : public virtual IFGFeature
     // Streamline's own max, over _maxInterpolationCount when an nvngx provider generates fewer frames
     int _streamlineMaxInterpolationCount = 1;
 
-    // Streamline's own DMFG support, _supportsDMFG is it without a provider limit under Streamline's max
-    bool _streamlineSupportsDMFG = false;
 
     // Nvngx_FG::Generation() and SwitchPending() _maxInterpolationCount was limited at
     uint64_t _providerState = UINT64_MAX;
@@ -29,6 +27,14 @@ class DLSSG_Common : public virtual IFGFeature
     // The last DLSSG options call returned eWarnOutOfVRAM, logged once until it's back under
     bool _overVRAMBudget = false;
 
+    // What a Streamline game sent for the frame in each slot
+    struct GameConstants
+    {
+        UINT64 frame = 0;
+        std::optional<sl::Constants> constants;
+    };
+    GameConstants _gameConstants[BUFFER_COUNT];
+
     // The mode the next Activate uses. Only Vulkan can run eBlockNoClientQueues, D3D12 keeps blocking the game's
     // presenting queue.
     virtual sl::DLSSGQueueParallelismMode QueueParallelism()
@@ -40,7 +46,7 @@ class DLSSG_Common : public virtual IFGFeature
     // it when its queues don't block the game's
     virtual void WaitForTaggedInputs() {}
 
-    // Max interpolation count and DMFG support, once the swapchain exists
+    // Max interpolation count, once the swapchain exists
     void QueryState();
 
     // _maxInterpolationCount is Streamline's limited to the nvngx providers in use
@@ -68,4 +74,5 @@ class DLSSG_Common : public virtual IFGFeature
     void Activate() override final;
     void Deactivate() override final;
     bool SetInterpolatedFrameCount(UINT interpolatedFrameCount) override final { return true; }
+    void SetGameConstants(const sl::Constants& constants) override final;
 };

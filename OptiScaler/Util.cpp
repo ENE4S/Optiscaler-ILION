@@ -597,6 +597,9 @@ std::optional<std::filesystem::path> Util::FindFilePath(const std::filesystem::p
     // Custom provider dlls use the standard names but are only loaded from their own folders
     auto normalizedCustomPath = (optiPath / L"custom").lexically_normal();
 
+    // The beta's installer keeps the game's previous files here, to put them back later
+    auto normalizedBackupPath = (optiPath / L"ORBITA" / L"antes").lexically_normal();
+
     const bool isDlssgOutput = State::Instance().activeFgOutput == FGOutput::DLSSG;
 
     // 1) Direct check in startDir
@@ -635,6 +638,7 @@ std::optional<std::filesystem::path> Util::FindFilePath(const std::filesystem::p
                 {
                     auto normalizedPath = entry.path().lexically_normal();
                     if (!IsSubpath(normalizedPath, normalizedCustomPath) &&
+                        !IsSubpath(normalizedPath, normalizedBackupPath) &&
                         (isDlssgOutput || !IsSubpath(normalizedPath, normalizedStreamlinePath)))
                     {
                         return entry.path();

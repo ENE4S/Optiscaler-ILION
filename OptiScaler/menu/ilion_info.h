@@ -24,11 +24,10 @@ inline constexpr const char* kMessages[] = {
     // IlionUpscalers: the lossy Lite build names its provider "-lossy-"; no official documentation of the build
     "{FSR 4 Lite} is a community build trading some image quality for FPS; results vary per game. Compare it in "
     "{Benchmark}.",
-    // IlionUpscalers: FFX dlls switch while the game runs, d4r is loaded at start
-    "In DirectX 12, {FSR 4} and {HelixSR} versions switch without restarting; {DLSS 4} (d4r) needs a restart.",
-    // d4r's documentation (Windows: DX12, models K and M, no FG); external backend installed by the user
-    "RDNA 3: {DLSS 4} (model K) via {d4r} is experimental. Installed separately, needs a game restart. DirectX 12 "
-    "only, no FG.",
+    // FFX dlls and the D4R plugin's models switch while the game runs
+    "In DirectX 12, {FSR 4}, {HelixSR} and the {D4R} models switch without restarting the game.",
+    // D4R's own recommendations (d4r.ini); M and L need RDNA 3
+    "{D4R} runs {DLSS} on Radeon RX 7000 or newer: {DLSS 4} (K) for Quality, {DLSS 4.5} for Performance (M) and Ultra Performance (L).",
     // HelixSR's documentation; ILION checks the file and the running dll, not the version
     "{HelixSR} poses as FSR 3.1 and runs a {DLSS 3.7} network, per its author. DirectX 12 only.",
     // XeFG_Dx12: XeFG makes fakenvapi create XeLL; if XeLL can't start, XeFG doesn't either

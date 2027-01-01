@@ -365,7 +365,8 @@
             {
                 constexpr float h = 128.f;
                 block(y, y + h);
-                const bool ownFg = generating && fgNow.own;
+                // ORBITA's clock times every frame it sends: they aren't the base ones
+                const bool ownFg = generating && fgNow.own && !FlipMeterFG_Dx12::OwnGenerator();
                 Text(fUi, 18.f, ImVec2(px, y + 10), pal::Text2, ownFg ? Lx("Frame time (base)", "Tiempo de fotograma (base)", "Tempo de quadro (base)", "Время кадра (база)")
                                                                      : Lx("Frame time", "Tiempo de fotograma", "Tempo de quadro", "Время кадра"));
                 rightText(fBold, 20.f, y + 8, ft > 0.0 ? IlionTheme::FpsBand(1000.0 / ft) : pal::Text2, ft > 0.0 ? StrFmt("%.1f ms", ft) : none);

@@ -563,7 +563,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_PopulateParameters_Impl(NVSDK_NGX
 
     InitNGXParameters(InParameters, API::DX12);
 
-    if (Nvngx_FG::Managed())
+    if (Nvngx_FG::Managed() && (State::Instance().activeFgOutput != FGOutput::Orbita || State::Instance().GameGetsNvngxFg()))
         Nvngx_FG::D3D12_PopulateParameters_Impl(InParameters);
 
     return NVSDK_NGX_Result_Success;
@@ -961,7 +961,8 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_GetFeatureRequirements(
     const bool isUpscaling = FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_SuperSampling;
     const bool isFG = FeatureDiscoveryInfo->FeatureID == NVSDK_NGX_Feature_FrameGeneration;
     // NVIDIA's DLSSG answers for itself below
-    const bool dlssgAdjacent = (Nvngx_FG::isDx12Available() && Nvngx_FG::ActiveType() != FGNvngxReplacement::None) ||
+    const bool dlssgAdjacent = (Nvngx_FG::isDx12Available() && Nvngx_FG::ActiveType() != FGNvngxReplacement::None &&
+                                (State::Instance().activeFgOutput != FGOutput::Orbita || State::Instance().GameGetsNvngxFg())) ||
                                State::Instance().activeFgInput == FGInput::DLSSG;
 
     if (isUpscaling || (isFG && dlssgAdjacent))
@@ -1239,15 +1240,7 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D12_EvaluateFeature(ID3D12GraphicsCom
         lastFrameIndex = hasIndex ? frameIndex : 0;
 
         if (realFrame)
-        {
             State::Instance().dlssgFgEvaluations++;
-
-            // ILION: the game's DLSSG (DLSS Enabler...) with a target cap is held here, once per real frame
-            // (FrameLimit::sleepExternalFg); then ILION Dynamic's controller sees this frame, its count and that
-            // sleep. It only picks the next count: Streamline is called later, outside this evaluation
-            const double slept = FrameLimit::sleepExternalFg(frameCount);
-            IlionDynamicMfg::ExternalRealFrame(frameCount, slept);
-        }
 
         float dlssgCameraNear = 0.0f;
         float dlssgCameraFar = 0.0f;

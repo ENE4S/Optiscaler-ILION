@@ -1,13 +1,11 @@
 #pragma once
 
 #include <framegen/IFGFeature_Dx12.h>
-#include "XeFG_DynamicMFG.h"
 
 #include <proxies/XeLL_Proxy.h>
 #include <proxies/XeFG_Proxy.h>
 
 #include "shaders/depth_invert/DI_Dx12.h"
-#include "XeFG_DynamicMFG.h"
 
 #include <xell.h>
 #include <xell_d3d12.h>
@@ -36,13 +34,18 @@ class XeFG_Dx12 : public virtual IFGFeature_Dx12
     bool DestroySwapchainContext();
     xefg_swapchain_d3d12_resource_data_t GetResourceData(FG_ResourceType type, int index = -1);
 
-    XeFG_DynamicMFG _dynamic;
-    int _transitionTraceFrames = 0;
-    // Dynamic MFG: a count XeFG rejected is not asked for again until this back-off ends (5 s doubling to 60 s)
-    int _rejectedCount = -1;
-    double _rejectedUntilMs = 0.0;
-    double _rejectBackoffMs = 0.0;
-    void SetGenerationOff(bool off);
+
+    // XeFG has no input for distortion fields, depth and motion vectors get distorted with it instead. All three have
+    // to be there for that, so with a game that sends fields those two are only kept by SetResource and tagged at the
+    // present.
+    UINT64 _lastDistortionFrame = 0;
+    bool _tagAtPresent[BUFFER_COUNT][2] {}; // Depth and Velocity
+    bool _highResMVs = false;               // What the context was made with
+
+    bool SendsDistortion() const;
+    void DistortInputs(int fIndex);
+    bool TagResource(FG_ResourceType type, int fIndex);
+
     bool Dispatch();
 
   protected:

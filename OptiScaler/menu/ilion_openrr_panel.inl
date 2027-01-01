@@ -247,6 +247,32 @@ static void RenderRayReconstructionMissing(const IlionOpenRr::Snapshot& snap)
 // Three settings side by side in equal columns, each name above its combo with when it applies
 static bool RrBeginTriple(const char* id) { return ImGui::BeginTable(id, 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings); }
 
+// D4R's own tab without what ILION already has (the models) or doesn't use here (CustomProviderManifest::Hides)
+static void RenderD4rTab()
+{
+    const auto tabs = PluginApi::GetTabs();
+    for (size_t i = 0; i < tabs.size(); i++)
+        if (IsD4r(tabs[i].plugin))
+            PluginApi::DrawTab(i, ImGui::GetFontSize() / 13.0f);
+}
+
+// Under the upscaler while D4R runs
+static void RenderD4rSettings()
+{
+    if (IlionTheme::Tiles::On()) // the blocks show their rows, without a list to open
+    {
+        RenderD4rTab();
+        return;
+    }
+
+    ImGui::Spacing();
+    if (ImGui::TreeNode(ShellText("D4R: more settings##d4rMore", "D4R: más ajustes##d4rMore", "D4R: mais ajustes##d4rMore", "D4R: другие настройки##d4rMore")))
+    {
+        RenderD4rTab();
+        ImGui::TreePop();
+    }
+}
+
 void MenuCommon::RenderRayReconstructionTab(RenderMenuContext& ctx)
 {
     using IlionOpenRr::Arch;

@@ -223,13 +223,13 @@ NvAPI_Status ReflexHooks::processGameMarker(IUnknown* pDev, NV_LATENCY_MARKER_PA
 
             sl::FrameToken* frameToken;
             uint32_t frameCount = (uint32_t) pSetLatencyMarkerParams->frameID;
-            StreamlineProxy::GetNewFrameToken()(frameToken, &frameCount);
+            StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), frameToken, &frameCount);
 
             LOG_TRACE("{} for frame {}", magic_enum::enum_name(marker), frameCount);
 
             skip[index] = true;
             ScopedOptiScalerReflex optiScalerCall {};
-            StreamlineProxy::PCLSetMarker()(marker, *frameToken);
+            StreamlineProxy::Call(StreamlineProxy::PCLSetMarker(), marker, *frameToken);
             skip[index] = false;
 
             return send(pDev, pSetLatencyMarkerParams, true);
@@ -285,12 +285,12 @@ bool ReflexHooks::streamlineSleep()
     uint32_t frameCount = (uint32_t) _lastFrameId[SIMULATION_START] + 1;
 
     sl::FrameToken* frameToken;
-    StreamlineProxy::GetNewFrameToken()(frameToken, &frameCount);
+    StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), frameToken, &frameCount);
 
     LOG_TRACE("Sleep for frame {}", frameCount);
 
     ScopedOptiScalerReflex optiScalerCall {};
-    StreamlineProxy::ReflexSleep()(*frameToken);
+    StreamlineProxy::Call(StreamlineProxy::ReflexSleep(), *frameToken);
     return true;
 }
 
@@ -446,16 +446,6 @@ void* ReflexHooks::getHookedReflex(unsigned int InterfaceId)
 void ReflexHooks::update(bool fgActive, bool isVulkan)
 {
     static float lastFps = 0;
-    static bool dynamicCapApplied = false;
-    const auto configuredFps = Config::Instance()->FramerateLimit.value_or_default();
-    // Undo our own override before early returns (for example when Reflex markers stop).
-    if (dynamicCapApplied && FrameLimit::outsideLimitFps() == configuredFps)
-    {
-        setFPSLimit(configuredFps);
-        lastFps = configuredFps;
-        dynamicCapApplied = false;
-    }
-
     // We can still use just the markers to limit the fps with Reflex disabled
     // But need to fallback in case a game stops sending them for some reason
     _updatesWithoutMarker++;
@@ -506,8 +496,7 @@ void ReflexHooks::update(bool fgActive, bool isVulkan)
     if (!State::Instance().reflexLimitsFps)
         return;
 
-    float currentFps = FrameLimit::outsideLimitFps(); // a target cap is held by OptiScaler's limiter (FG_Hooks), which knows the multiplier
-    dynamicCapApplied = currentFps != configuredFps; // a target cap of any FG provider (IlionDynamicMfg::CapFps)
+    float currentFps = FrameLimit::outsideLimitFps(); // ORBITA's cap is held by OptiScaler's limiter (FG_Hooks), which knows the multiplier
     static uint8_t lastFgNumFramesToGenerate = 0;
 
     if (lastFgNumFramesToGenerate != _FgNumFramesToGenerate)

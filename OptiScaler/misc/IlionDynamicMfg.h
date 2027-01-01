@@ -2,16 +2,11 @@
 
 #include <string>
 
-// ILION: one layer over the frame generation providers for Dynamic MFG and its FPS target, so the menu shows the same
-// controls and the same state whichever provider generates. It maps to the settings each backend already reads; it
-// adds no controller and no limiter of its own:
-//   XeFG (ILION's output)      Dynamic = R3 controller (XeFG_DynamicMFG), count changed live by ILION
-//   DLSSG of the game          Dynamic = Streamline eDynamic, run by the backend (NVIDIA or a replacement such as
-//   (NvngxFG, DLSS Enabler...)  DLSS Enabler) only when it reports support; ILION sets mode and target, the
-//                               backend keeps its own maximum and holds the target itself (no ILION cap then)
-//   DLSSG (ILION's output)     Dynamic = Streamline eDynamic of ILION's own instance, when it reports support
-//   FSR FG                     no Dynamic (one generated frame)
-// The target cap goes to the one limiter already in use (Reflex, XeLL or OptiScaler's), as FrameLimit::targetFps().
+// ILION: who generates the frames and what really comes out, the same for every provider: ILION's outputs (XeFG, FSR FG,
+// DLSSG, ORBITA) and the game's DLSSG, by NVIDIA's runtime or a replacement. Base FPS, final FPS and the multiplier are
+// counted at the presents, never calculated one from another. The fixed multiplier of each provider is set here too.
+// The dynamic modes ILION had for XeFG and DLSSG were removed in 1.5.9; ORBITA has its own, and a game can still choose
+// Streamline's (BackendDynamic)
 
 namespace IlionDynamicMfg
 {
@@ -61,13 +56,8 @@ struct Status
     int requested = 0;       // asked for (the game's DLSSG: DLSSG.MultiFrameCount + 1)
     int reported = 0;        // the game's DLSSG: frames its backend says it presented since the game's last query
     AppliedSource appliedSource = AppliedSource::None;
-    bool capWaiting = false; // "Use target as cap" on, but the game's DLSSG multiplier isn't confirmed yet: not applied
-    bool backendDynamic = false; // the game's DLSSG runs in Streamline eDynamic: its backend chooses multiplier and max
-    bool capByBackend = false;   // "Use target as cap" on, not applied by ILION: the backend's Dynamic owns the target
-    bool capSuspended = false;   // "Use target as cap" on, suspended: the backend applied more than asked under the cap
+    bool backendDynamic = false; // the game's DLSSG runs in Streamline eDynamic (the game's choice)
     bool backendError = false;   // the DLSSG replacement reports it can't generate (XeMFG XMX: its XeFG context failed)
-    bool ilionDrives = false;    // the game's DLSSG: ILION Dynamic picks its count (eOn)
-    const char* ilionRefused = nullptr; // the game's DLSSG: why ILION Dynamic stopped, nullptr when it didn't
     bool notPresented = false;   // external provider: it generates, but the presents are only the game's own frames
     float generatedFps = 0.0f;   // external provider: frames it generated per second (evaluations it completed), 0 unknown
     float baseFps = 0.0f;
@@ -86,29 +76,10 @@ std::string TimesX(const Status& s);
 
 Provider Current();
 
-// Dynamic for the current provider: whether it can run, and why not (English, translated by the menu)
-bool DynamicSupported(const char** reason = nullptr);
-bool DynamicEnabled();
-void SetDynamicEnabled(bool enabled);
-
-// Final FPS target shared by every provider (0 = automatic where the provider has one)
-float TargetFps();
-void SetTargetFps(float fps);
-
-// Highest multiplier as interpolated frames (1 = 2X), and the most the provider admits now (0 = unknown)
+// The fixed multiplier as interpolated frames (1 = 2X), and the most the provider admits now (0 = unknown)
 int MaxCount();
 int MaxCountLimit();
 void SetMaxCount(int count);
-
-// "Use target as cap": the limiter in use holds the final FPS at the target
-bool TargetAsCap();
-void SetTargetAsCap(bool cap);
-
-// XeFG only
-bool RoundingSupported();
-
-// The cap the limiters apply now, 0 none (FrameLimit::targetFps)
-float CapFps();
 
 // External generator (the game's DLSSG): seen generating in the last second. multiplier: the one asked for
 // (DLSSG.MultiFrameCount + 1), which the backend may not apply
@@ -133,7 +104,7 @@ void LogMetrics(double shownFps);
 void NoteExternalEvaluation(bool generated);
 
 // The game's DLSSG runs on Vulkan. Its presents are counted at vkQueuePresentKHR and its evaluations at the Vulkan NGX
-// entry point, with the same rules as D3D12. ILION's controller and target cap don't run there: never offered as on
+// entry point, with the same rules as D3D12
 void NoteVulkanEvaluation();
 bool ExternalOnVulkan();
 
@@ -148,55 +119,8 @@ int ExternalApplied(int* requested = nullptr, AppliedSource* source = nullptr);
 // slDLSSGGetState, 0 none. The multiplier only if the game asks once per frame: shown, never used to limit
 int ExternalReported();
 
-// Real frames per second of the game's DLSSG (first evaluation of each frame), measured with the presents, 0 none
-float ExternalRealFps();
-
-// The game's DLSSG with a target cap: the real frames per second that hold it (target / applied multiplier), 0 none.
-// framesToGenerate: the frames the current real frame generates (ILION Dynamic holds the cap with it), -1 unknown
-float ExternalCapRealFps(int framesToGenerate = -1);
-
-// The game's DLSSG runs in Streamline eDynamic (ILION's switch or the game's own choice): its backend chooses the
-// multiplier toward the target, up to its own maximum. ILION's target cap stays off then: lowering the real frames would
-// only make that controller raise the multiplier (a feedback loop up to the backend's maximum)
+// The game chose Streamline's own dynamic mode for its DLSSG: the backend picks the multiplier
 bool BackendDynamic();
-
-// The game's DLSSG with a fixed multiplier and the target cap: suspended once the backend applies more frames than
-// asked, until the asked count changes or the cap is turned off
-bool ExternalCapSuspended();
-
-// --- ILION Dynamic for the game's DLSSG (experimental) ------------------------------------------------------------
-// Instead of the backend's eDynamic, the game's DLSSG stays in eOn and ILION picks numFramesToGenerate each real frame
-// with its own instance of the R3 controller (XeFG_DynamicCount, unchanged), up to the maximum set by the user. With
-// "Use target as cap" the real frames are held at target / the multiplier of that same frame, once per real frame:
-// the backend has no controller of its own then, so lowering the real frames can't make it raise the multiplier.
-// It stops (Refused) when the backend doesn't take the count asked for, or presents more frames than the maximum.
-
-enum class ExternalMode
-{
-    Off,
-    Ilion,  // ILION picks the count (eOn), real ceiling with "Use target as cap"
-    Native, // the backend's eDynamic: its own count and maximum, the target is a goal, no ceiling
-};
-
-ExternalMode ExternalDynamicMode();
-void SetExternalDynamicMode(ExternalMode mode);
-
-// ILION's controller drives the game's DLSSG now (mode Ilion, the game's DLSSG in use, not refused)
-bool IlionDrivesExternal();
-
-// Interpolated frames ILION asks the game's DLSSG for (Streamline_Hooks: numFramesToGenerate)
-int IlionExternalCount();
-
-// Why ILION Dynamic stopped for the game's DLSSG (English, translated by the menu), nullptr when it didn't
-const char* IlionExternalRefused();
-
-// NGX DLSSG evaluation, first call of a real frame (game's present thread): the frames this one generates and the time
-// FrameLimit::sleepExternalFg slept for it. Runs the controller; never calls Streamline itself
-void ExternalRealFrame(int framesToGenerate, double sleptMs);
-
-// Game's render thread, outside the NGX evaluation (slSetConstants / slEvaluateFeature hooks): sends a count ILION's
-// controller changed, or the game's own options back after it stopped, through slDLSSGSetOptions
-void ApplyPendingExternalCount();
 
 Status Get();
 } // namespace IlionDynamicMfg

@@ -112,7 +112,7 @@ bool DLSSFeatureDx12::InitDLSS(ID3D12GraphicsCommandList* InCommandList, NVSDK_N
         return false;
     }
 
-    ReadVersion(_custom != nullptr ? _custom->module.filePath : L"");
+    ReadVersion(_custom);
 
     IlionD4r::OnFeatureCreated();
 

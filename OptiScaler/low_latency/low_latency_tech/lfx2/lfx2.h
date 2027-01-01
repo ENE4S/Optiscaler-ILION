@@ -382,6 +382,12 @@ template <typename Message> class Worker
     bool stopping = false;
 };
 
+// ILION: D3D12's own Reset and Close of a command list, past the hooks put in later. The timestamps are recorded from
+// inside a submission, where a plugin that hooks both (D4R) still holds its lock. Lfx2Device fills them in.
+inline HRESULT(STDMETHODCALLTYPE* direct_list_reset)(ID3D12GraphicsCommandList*, ID3D12CommandAllocator*,
+                                                     ID3D12PipelineState*) = nullptr;
+inline HRESULT(STDMETHODCALLTYPE* direct_list_close)(ID3D12GraphicsCommandList*) = nullptr;
+
 // GPU timing of the frames' work on D3D12: a timestamp before the frame's first submission and after each one
 struct Dx12SubmitAux
 {

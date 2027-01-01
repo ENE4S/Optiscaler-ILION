@@ -212,7 +212,7 @@ const std::vector<GameConfig> gameConfigs = {
     // Where Winds Meet
     // SL spoof enough to unlock everything DLSS, required to avoid forced DLSS dilated MVs
     {
-        .exes = { "wwm.exe" },
+        .exes = { "wwm.exe", "yysls.exe" },
         .defaults = { DxgiSpoofing = false },
         .quirks = { ForceFGRenderSizeMVs },
     },
@@ -457,6 +457,13 @@ const std::vector<GameConfig> gameConfigs = {
     {
         .exes = { "project_plague-deck-shipping.exe", "project_plague-win64-shipping.exe" },
         .defaults = { SkipFirstFrames = 10 },
+    },
+
+    // Final Fantasy XVI
+    // Sleeps between its render submit start and its draw calls, XeLL would count the sleep as GPU time
+    {
+        .exes = { "ffxvi.exe", "ffxvi_demo.exe" },
+        .quirks = { XeLLSleepInRenderSubmit },
     },
 
     // Final Fantasy XIV

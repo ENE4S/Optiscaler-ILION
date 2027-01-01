@@ -2,6 +2,8 @@
 
 #include "SysUtils.h"
 #include "FlipMeterFollow.h"
+#include "DynamicPlan.h"
+#include "FgClock.h"
 
 #include <hooks/AmdExtFlipMeter.h>
 
@@ -57,7 +59,8 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     // Takes over the caller's reference of real, which has to be made on presentQueue. queue is the game's.
     // Null when the driver has no usable flip metering for the swapchain, real is left to the caller then.
     static FlipMeterSwapChain* Create(IDXGISwapChain* real, ID3D12CommandQueue* queue, ID3D12CommandQueue* presentQueue,
-                                      HWND hwnd, UINT gameBufferCount);
+                                      HWND hwnd, UINT gameBufferCount,
+                                      bool ownClock);
 
     // Real swapchains get extra buffers when needed, a game frame queues more than one present
     static constexpr UINT MinRealBuffers = 3;
@@ -90,6 +93,21 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     void SetTargetFps(float fps);
     bool IsConstantRate() const { return _targetPeriodQpc != 0; }
 
+    // ORBITA: where between the game's last frame and this one each generated frame belongs, for a replacement that
+    // takes any instant. Evenly spread, or later when they would only be ready after their time on the own clock
+    void PlanInstants(float* instants, UINT count);
+
+    // ORBITA, dynamic mode: the output at a fixed rate while the game's frames run free. fps 0 turns it off. Each game
+    // frame shows the generated frames DynamicPlan puts between it and the last one, and itself only where it fits.
+    void SetDynamicFps(float fps);
+    bool IsDynamic() const { return _dynamicPeriodQpc != 0 && UsesOwnClock(); }
+    // For the next present: the instants of its generated frames, and whether the game's frame is shown
+    UINT PlanDynamic(float* instants, bool& showReal);
+
+    // FgClock paces the frames instead of the driver, for as long as the swapchain lives
+    bool UsesOwnClock() const { return _ownClock; }
+    double OwnClockDelayMs() const { return (double) _clockDelayUs / 1000.0; }
+
     // Most frames a game present shows at a constant rate, each needs a generated buffer per set, plus one for frames
     // generated only for the replacement's state
     static constexpr UINT MaxConstantFrames = 8;
@@ -101,8 +119,13 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     // Generated frames per game frame, at most MaxGeneratedFrames. 0 turns the metering off.
     void SetGeneratedPerFrame(UINT count);
 
+    // ORBITA: what the own clock can show per game frame. 3X is the most on average, the dynamic mode uses one more now
+    // and then to keep its rate
+    static constexpr UINT MaxOwnClockFrames = 3;
+    static constexpr UINT UsualOwnClockFrames = 2;
+
     // Generated frames per game frame the driver paces, its Gmx_DriverFramePacingMaxGenFrames registry setting
-    UINT MaxGeneratedFrames() const { return _caps.maxGeneratedFrames; }
+    UINT MaxGeneratedFrames() const { return UsesOwnClock() ? UsualOwnClockFrames : _caps.maxGeneratedFrames; }
 
     // Writes a .reg file next to the game's exe that sets Gmx_DriverFramePacingMaxGenFrames to generatedFrames in the
     // driver key of this swapchain's GPU. The file's path, or why it couldn't.
@@ -266,6 +289,12 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
         // The generated frames are done once this reaches generatedValue as well, see SetGeneratedFence
         Microsoft::WRL::ComPtr<ID3D12Fence> generatedFence;
         UINT64 generatedValue = 0;
+        float instants[MaxOwnClockFrames] {}; // Of the generated frames, with the own clock
+        float realInstant = 1.0f;              // Of the game's frame, off 1 only in dynamic mode
+        INT64 needFrom = -1;                   // Dynamic mode, see FgClock::Plan
+        bool ownClock = false;      // FgClock paces it
+        INT64 previousContent = 0;  // When the game started the previous frame and this one
+        INT64 content = 0;
     };
 
     bool CreateObjects();
@@ -310,7 +339,12 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     void StopStamper();
 
     // Every frame of a game present needs a back buffer of its own while the previous frame is still shown
-    UINT RealBufferCount() const { return std::max({ _gameBufferCount, MinRealBuffers, MeteredFrames() + 2 }); }
+    UINT RealBufferCount() const
+    {
+        // Enough for 3X from the start with the own clock, a resize when switching to it skips frames
+        const UINT most = UsesOwnClock() ? std::max(MeteredFrames(), MaxOwnClockFrames) : MeteredFrames();
+        return std::max({ _gameBufferCount, MinRealBuffers, most + 2 });
+    }
 
     // Generated frames per driver frame. At a constant rate the driver's frames don't follow the game's: the presenter
     // counts its presents in groups of the most the driver paces plus one. The driver flips the first of a group when
@@ -383,6 +417,26 @@ class DECLSPEC_UUID("6d0a3c0e-4c6b-4a5e-9d3f-0c5d1f6f1b77") FlipMeterSwapChain f
     UINT64 _lastGeneratedValue = 0;
 
     INT64 _targetPeriodQpc = 0; // Constant frame rate, 0 when off
+
+    // ORBITA. The clock is the presenter's
+    bool _ownClock = false;
+    FgClock _clock;
+    std::atomic<INT64> _clockDelayUs = 0;
+    std::atomic<INT64> _readyAfterQpc = 0; // From a game frame's present to its frames being ready, averaged
+    float _instants[MaxOwnClockFrames] {}; // Game thread, of the next present
+    DynamicPlan _dynamicPlan;               // Game thread
+    ContentPace _contentPace;               // Game thread, dynamic mode
+    INT64 _pacedRawQpc = 0, _pacedContentQpc = 0;
+    INT64 ContentQpc();                     // When the game's current frame belongs, the same through its present
+    INT64 _dynamicPeriodQpc = 0;
+    bool _dynamicPlanned = false;           // The next present was planned by PlanDynamic
+    UINT _instantCount = 0;
+    INT64 _lastContentQpc = 0; // Game thread
+
+    // One line per frame sent, presenter only
+    void LogPace(const QueuedFrame& frame, UINT index, UINT frames, INT64 target, INT64 sent, INT64 ready);
+    FILE* _paceLog = nullptr;
+    bool _paceLogFailed = false;
     INT64 _constantPhase = 0;   // PlanConstantRate's
     INT64 _lastPlanQpc = 0;
     INT64 _planTicks[MaxConstantFrames] {}; // Content times of the planned frames

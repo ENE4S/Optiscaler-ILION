@@ -2,6 +2,8 @@
 
 #include "CustomProviderManifest.h"
 #include "ExternalFfxFix.h"
+#include <State.h>
+#include <misc/IdentifyGpu.h>
 
 #include <fsr4/FSR4Versions.h>
 
@@ -18,7 +20,7 @@ namespace
 constexpr ULONGLONG CheckIntervalMs = 2000;
 
 // Folders ILION runs through its own entries (Nvngx_XeMfgXmx, Nvngx_ApexFg, Nvngx_FakeMichau)
-constexpr const char* OwnEntries[] = { "XeMFG XMX", "Apex Neural Rendering FG", "DLSSG-XeFG" };
+constexpr const char* OwnEntries[] = { "XeMFG XMX", "Apex Neural Rendering FG", "DLSSG-XeFG", "dlssg-to-xefg" };
 
 std::string Trim(const std::string& text)
 {
@@ -379,6 +381,25 @@ bool Hides(const std::string& name, const char* text)
     if (text == nullptr)
         return false;
 
+    // D4R has no manifest: its models are in ILION's own lists, and its Ray Reconstruction and frame generator
+    // aren't used here
+    if (IsD4r(name))
+    {
+        const std::string_view label(text);
+        const auto title = label.substr(0, label.find("##"));
+        constexpr std::string_view hidden[] = { "DLSS Model", "RR Model", "Ray Reconstruction", "Super Resolution", "Denoiser", "RR Denoiser",
+                                                "FSR RR Detail", "RR Model F Scale", "Speed", "FG Model", "FG Speed", "FG Maximum", "Contributors", "Reload d4r.ini",
+                                                // Sends times to a site of D4R's: not something of ILION's menu
+                                                "Share Performance", "Share my DLSS times", "Privacy", "Open my report", "Copy link",
+                                                "Delete my results" };
+        // Only RDNA 4 has its fast mode
+        if (title == "DLSS Speed" && IdentifyGpu::getPrimaryGpu().amdHwGeneration != device_info::HwGeneration::kGfx12)
+            return true;
+        return std::ranges::any_of(hidden, [&](std::string_view h) { return title == h; }) || title.starts_with("Frame Generation") ||
+               title.starts_with("Thank you") || title.starts_with("Installed models") || title.starts_with("Active ") ||
+               title.starts_with("Your report") || title.starts_with("Nothing is measured") || title.starts_with("Press Save Settings");
+    }
+
     return std::ranges::any_of(Get(name).hide, [text](const std::string& start)
                                { return strncmp(text, start.c_str(), start.size()) == 0; });
 }
@@ -431,6 +452,24 @@ const char* StableName(const std::string& name)
     return names.insert(name).first->c_str();
 }
 
+bool IsD4r(const std::string& name) { return _stricmp(name.c_str(), "D4R") == 0; }
+
+// D4R always registers a frame generator, but it only works once its installer has prepared NVIDIA's (it writes this
+// in its ini, with the game closed), and only on AMD
+static bool D4rGeneratorReady()
+{
+    static const bool prepared = []
+    {
+        std::filesystem::path plugins(Config::Instance()->PluginPath.value_or(L"plugins"));
+        if (plugins.is_relative())
+            plugins = Util::DllPath().parent_path() / plugins;
+        wchar_t backend[32] = {};
+        GetPrivateProfileStringW(L"FrameGeneration", L"Backend", L"off", backend, (DWORD) std::size(backend), (plugins / L"d4r" / L"d4r.ini").c_str());
+        return _wcsicmp(backend, L"dlssg") == 0;
+    }();
+    return prepared && IdentifyGpu::getPrimaryGpu().vendorId == VendorId::AMD;
+}
+
 std::vector<std::string> ListDlssg()
 {
     // A folder with a manifest and no dll (quarantined, not copied) is listed too, so the menu can say what is missing
@@ -457,6 +496,10 @@ std::vector<std::string> ListDlssg()
     for (const auto& name : incomplete)
         if (!CustomProviders::Contains(names, name))
             names.push_back(name);
+
+    // One already chosen stays listed, so the menu can say what is used
+    if (!IsD4r(::State::Instance().fgNvngxCustom) && !D4rGeneratorReady())
+        std::erase_if(names, IsD4r);
 
     std::erase_if(names,
                   [](const std::string& name)

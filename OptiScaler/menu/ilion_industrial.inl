@@ -234,9 +234,11 @@
                 status.finalFps = (float) mfgCost.total, status.finalMeasured = true;
         }
         std::vector<FactLine> lines;
-        lines.push_back({ Lx("Chosen", "Elegido", "Escolhido", "Выбрано"), fgWords.chosen, pal::Text, Led::Off });
-        lines.push_back({ Lx("Loaded", "Cargado", "Carregado", "Загружено"), fgWords.loaded, fgWords.same ? pal::Text : pal::Orange, fgWords.same ? Led::Green : Led::Orange });
-        lines.push_back({ Lx("Generating", "Generando", "Gerando", "Генерирует"), fgWords.active, fgWords.led == Led::Green ? pal::Text : fgWords.led == Led::Red ? pal::Red : pal::Text2, fgWords.led });
+        // ORBITA's name in its amber
+        const auto named = [](const std::string& value, const ImVec4& tone) { return value.find(Orbita::kTitle) != std::string::npos ? IlionTheme::RadioactiveAmber : tone; };
+        lines.push_back({ Lx("Chosen", "Elegido", "Escolhido", "Выбрано"), fgWords.chosen, named(fgWords.chosen, pal::Text), Led::Off });
+        lines.push_back({ Lx("Loaded", "Cargado", "Carregado", "Загружено"), fgWords.loaded, fgWords.same ? named(fgWords.loaded, pal::Text) : pal::Orange, fgWords.same ? Led::Green : Led::Orange });
+        lines.push_back({ Lx("Generating", "Generando", "Gerando", "Генерирует"), fgWords.active, fgWords.led == Led::Green ? named(fgWords.active, pal::Text) : fgWords.led == Led::Red ? pal::Red : pal::Text2, fgWords.led });
         const char* none = Lx("not measured", "sin medir", "sem medir", "не измерено");
         const auto count = [&](float fps) { return fps > 0.0f ? StrFmt("%.0f", fps) : std::string("-"); };
         if (!whole)
@@ -354,13 +356,15 @@
         {
             std::vector<FactLine> lines;
             const bool on = upscalerOn && feature != nullptr;
-            lines.push_back({ Lx("In use", "En uso", "Em uso", "Работает"), rayUpscales ? std::string("Ray Reconstruction") : on || upscalerIdle ? UpscalerLabel(feature) : std::string(Tr("None")),
+            lines.push_back({ Lx("In use", "En uso", "Em uso", "Работает"), rayUpscales ? std::string("Ray Reconstruction (OpenRR)") : on || upscalerIdle ? UpscalerLabel(feature) : std::string(Tr("None")),
                               on || rayUpscales ? IlionTheme::InfoGold : pal::Text2, on || rayUpscales ? Led::Green : upscalerIdle ? Led::Yellow : Led::Off });
             const bool sized = on && feature->RenderWidth() > 0;
             const float factor = sized ? (float) feature->TargetWidth() / feature->RenderWidth() : 0.0f;
             lines.push_back({ Lx("Resolution", "Resolución", "Resolução", "Разрешение"),
-                              sized ? StrFmt("%ux%u  ->  %ux%u", feature->RenderWidth(), feature->RenderHeight(), feature->TargetWidth(), feature->TargetHeight()) : std::string("-"),
-                              sized ? IlionTheme::InfoCyan : pal::Text2, Led::Off });
+                              sized ? StrFmt("%ux%u  ->  %ux%u", feature->RenderWidth(), feature->RenderHeight(), feature->TargetWidth(), feature->TargetHeight())
+                              : rayUpscales ? StrFmt("%ux%u  ->  %ux%u", rayNow.telemetry.renderW, rayNow.telemetry.renderH, rayNow.telemetry.outputW, rayNow.telemetry.outputH)
+                                            : std::string("-"),
+                              sized || rayUpscales ? IlionTheme::InfoCyan : pal::Text2, Led::Off });
             lines.push_back({ Lx("Factor", "Factor", "Fator", "Множитель"),
                               sized ? StrFmt(Lx("%.2fx, %.0f%% of the pixels", "%.2fx, %.0f%% de los píxeles", "%.2fx, %.0f%% dos pixels", "%.2fx, %.0f%% пикселей"), factor, 100.0f / (factor * factor)) : std::string("-"),
                               sized ? pal::Text : pal::Text2, Led::Off });
@@ -446,24 +450,43 @@
                      narrow ? 3 : 5);
             const float body = p.y + chosen + gapI;
             // Two or three controls of the interface don't make a page: they go with the options of the generator
-            static int interfaceRows = 0;
+            static int interfaceRows = 0, optionRows = 0;
             static double interfaceAt = -10.0;
+            const auto GeneratorOptions = [&]()
+            {
+                NameReprojection();
+                const bool inlined = shellFgQuickInline, apart = shellFgInstrumentsApart;
+                shellFgQuickInline = false;
+                shellFgInstrumentsApart = true;
+                pluginTabsCounting = true; // in their own box
+                IlionTheme::Tiles::Never({ "FG Input", "FG Output", "FG Nvngx", "FG Nvngx Replacement", "OverrideDlssgRatio", "Override DLSSG Ratio###OverrideDlssgRatio" }); // the multiplier above
+                RenderFrameGenerationSelection(ctx);
+                pluginTabsCounting = false;
+                shellFgQuickInline = inlined;
+                shellFgInstrumentsApart = apart;
+                RenderFrameGenerationRuntimeSettings(ctx);
+                IlionTheme::Tiles::Never({});
+                if (interfaceRows <= 3)
+                    RenderFgUiAndAdvanced(ctx);
+            };
             if (ImGui::GetTime() - interfaceAt > 1.0)
             {
                 interfaceAt = ImGui::GetTime();
-                TilePage("##iFgProbe", ImVec2(p.x, body), above,
-                         [&]()
-                         {
-                             IlionTheme::Tiles::page.probe = IlionTheme::Tiles::page.open = true;
-                             RenderFgUiAndAdvanced(ctx);
-                             IlionTheme::Tiles::page.probe = IlionTheme::Tiles::page.open = false;
-                             interfaceRows = IlionTheme::Tiles::page.index;
-                         });
+                const auto count = [&](const char* id, int& rows, const auto& draw)
+                {
+                    TilePage(id, ImVec2(p.x, body), above,
+                             [&]()
+                             {
+                                 IlionTheme::Tiles::page.probe = IlionTheme::Tiles::page.open = true;
+                                 draw();
+                                 IlionTheme::Tiles::page.probe = IlionTheme::Tiles::page.open = false;
+                                 rows = IlionTheme::Tiles::page.index;
+                             });
+                };
+                count("##iFgProbe", interfaceRows, [&]() { RenderFgUiAndAdvanced(ctx); });
+                count("##iFgProbeOptions", optionRows, GeneratorOptions);
             }
             const bool joined = interfaceRows <= 3;
-            std::vector<const char*> bars { Lx("Dynamic MFG", "MFG dinámico", "MFG dinâmico", "Динамический MFG"), Lx("Options of the generator", "Opciones del generador", "Opções do gerador", "Настройки генератора") };
-            if (!joined)
-                bars.push_back(Lx("Interface and advanced", "Interfaz del juego y avanzado", "Interface do jogo e avançado", "Интерфейс игры и другое"));
             // What the plugin of the generator brings: beside the options, behind its own bar in Compact
             const bool replacing = config->FGNvngxReplacement.value_or_default() == FGNvngxReplacement::XeMfgXmx;
             pluginTabsCounting = true;
@@ -474,16 +497,25 @@
             pluginTabsCounting = false;
             const bool plugin = pluginTabsShown > 0;
             const char* its = Lx("Settings of its plugin", "Ajustes de su plugin", "Ajustes do seu plugin", "Настройки плагина");
-            if (narrow && plugin)
-                bars.push_back(its);
-            const int open = Bars(p, q, "fg", bars);
+            // Only the bars with something behind: this generator's options, the game's interface, the plugin's settings (in the
+            // whole window these go beside the options, and have the bar when there are none)
+            enum class Behind { Options, Interface, Plugin };
+            std::vector<const char*> bars;
+            std::vector<Behind> behind;
+            if (optionRows > 0)
+                bars.push_back(Lx("Options of the generator", "Opciones del generador", "Opções do gerador", "Настройки генератора")), behind.push_back(Behind::Options);
+            if (!joined)
+                bars.push_back(Lx("Interface and advanced", "Interfaz del juego y avanzado", "Interface do jogo e avançado", "Интерфейс игры и другое")), behind.push_back(Behind::Interface);
+            if (plugin && (narrow || optionRows == 0))
+                bars.push_back(its), behind.push_back(Behind::Plugin);
+            const int open = bars.empty() ? -1 : Bars(p, q, optionRows > 0 ? "fg" : "fg2", bars);
             if (open >= 0)
             {
                 // Only what the page above doesn't have; what is happening stays at the right
                 const ImVec2 a(p.x, body), b(narrow ? q.x : column(1) + width, above.y);
-                const auto pluginBox = [&](ImVec2 from)
+                const auto pluginBox = [&](ImVec2 from, ImVec2 to)
                 {
-                    FlowBox("##iFgPlugin", from, above, its,
+                    FlowBox("##iFgPlugin", from, to, its,
                             [&]()
                             {
                                 if (replacing)
@@ -491,47 +523,19 @@
                                 DrawPluginTabs(false);
                             });
                 };
-                if (open == 0)
-                    SheetPage("##iFgDynamic", a, b, Lx("Dynamic multi frame generation", "Multi Frame Generation dinámico", "Multi Frame Generation dinâmico", "Динамическая генерация кадров"),
-                              Lx("No frame generation is loaded", "No hay Frame Generation cargado", "Nenhum Frame Generation carregado", "Генерация кадров не загружена"),
-                              [&]()
-                              {
-                                  dmfgPart = 1;
-                                  RenderDynamicMfgPanel(ctx);
-                                  dmfgPart = 2;
-                                  RenderDynamicMfgPanel(ctx);
-                                  dmfgPart = 0;
-                              });
-                else if (open == 1)
+                if (behind[open] == Behind::Options)
                 {
                     SheetPage("##iFgOptions", a, b, Lx("Options of the generator", "Opciones del generador", "Opções do gerador", "Настройки генератора"),
                               Lx("This generator has no options of its own", "Este generador no tiene opciones propias", "Este gerador não tem opções próprias", "У этого генератора нет своих настроек"),
-                              [&]()
-                              {
-                                  NameReprojection();
-                                  const bool inlined = shellFgQuickInline, apart = shellFgInstrumentsApart;
-                                  shellFgQuickInline = false;
-                                  shellFgInstrumentsApart = true;
-                                  pluginTabsCounting = true; // in their own box
-                                  IlionTheme::Tiles::Never({ "FG Input", "FG Output", "FG Nvngx", "FG Nvngx Replacement", "OverrideDlssgRatio", "Override DLSSG Ratio###OverrideDlssgRatio" }); // the multiplier above
-                                  RenderFrameGenerationSelection(ctx);
-                                  pluginTabsCounting = false;
-                                  shellFgQuickInline = inlined;
-                                  shellFgInstrumentsApart = apart;
-                                  RenderFrameGenerationRuntimeSettings(ctx);
-                                  IlionTheme::Tiles::Never({});
-                                  if (joined)
-                                      RenderFgUiAndAdvanced(ctx);
-                              },
-                              narrow ? 2 : 0);
+                              GeneratorOptions, narrow ? 2 : 0);
                     if (plugin && !narrow)
                     {
-                        pluginBox(ImVec2(column(2), body));
+                        pluginBox(ImVec2(column(2), body), above);
                         return true;
                     }
                 }
-                else if (narrow && plugin && open == (int) bars.size() - 1)
-                    pluginBox(a);
+                else if (behind[open] == Behind::Plugin)
+                    pluginBox(a, b);
                 else
                     SheetPage("##iFgAll", a, b, Lx("Game's interface and advanced", "Interfaz del juego y avanzado", "Interface do jogo e avançado", "Интерфейс игры и расширенные"),
                               Lx("With this input and generator there is nothing to set here", "Con esta entrada y este generador no hay nada que ajustar aquí",
@@ -541,6 +545,8 @@
                     FactBox(ImVec2(column(2), body), above, Lx("State", "Estado", "Estado", "Состояние"), FgLines(true));
                 return true;
             }
+
+            const float bottom = bars.empty() ? q.y : above.y; // without bars the page goes down to the end
 
             // What can't wait: a change that needs a restart, or the driver's Anti-Lag
             const bool restart = FgNeedsRestart();
@@ -554,11 +560,11 @@
                                                 "Deja AMD Anti-Lag apagado en Adrenalin: con Frame Generation puede provocar tirones.",
                                                 "Deixe o AMD Anti-Lag desligado no Adrenalin: com Frame Generation pode causar travamentos.",
                                                 "Отключите AMD Anti-Lag в Adrenalin: с генерацией кадров возможны рывки.");
-                LedAt(dl, ImVec2(p.x + 8.f, above.y - 9.f), 4.5f, restart ? Led::Orange : Led::Yellow);
+                LedAt(dl, ImVec2(p.x + 8.f, bottom - 9.f), 4.5f, restart ? Led::Orange : Led::Yellow);
                 const float size = IlionTheme::Tiles::FitSize(fUi, U(16.f), U(12.f), U(q.x - p.x - 30.f) / IlionTheme::letter, text) / U(1.f);
-                Text(fUi, size, ImVec2(p.x + 24.f, above.y - 9.f - size * 0.5f), restart ? pal::Orange : pal::Text2, text);
+                Text(fUi, size, ImVec2(p.x + 24.f, bottom - 9.f - size * 0.5f), restart ? pal::Orange : pal::Text2, text);
             }
-            const ImVec2 last(q.x, above.y - foot_), low(q.x, last.y - (narrow ? 176.f + gapI : 0.f)); // in Compact the state goes under the screens
+            const ImVec2 last(q.x, bottom - foot_), low(q.x, last.y - (narrow ? 176.f + gapI : 0.f)); // in Compact the state goes under the screens
 
             // The two screens and what is really happening
             PushContentStyle();

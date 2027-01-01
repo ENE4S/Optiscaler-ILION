@@ -602,6 +602,7 @@ class Config
     CustomOptional<float> FontSize { 14.0f };
     CustomOptional<std::wstring, NoDefault> TTFFontPath;
     CustomOptional<int> FGShortcutKey { VK_END };
+    CustomOptional<int> OrbitaModeKey { VK_HOME }; // ORBITA with its own clock: x2, x3, dynamic
     CustomOptional<bool> LightTheme { false };
     CustomOptional<bool> IndustrialTheme { true };
     CustomOptional<int> IlionPalette { 0 }; // ILION theme colours: 0 = original, 2 = light, 3 = Fallout (1, the first Fallout, is read as 3)
@@ -750,7 +751,7 @@ class Config
     CustomOptional<bool> FsrNonLinearColorSpace { false };
     CustomOptional<bool> FsrNonLinearSRGB { false };
     CustomOptional<bool> FsrNonLinearPQ { false };
-    CustomOptional<bool> FsrAgilitySDKUpgrade { false };
+    CustomOptional<bool, SoftDefault> FsrAgilitySDKUpgrade { false };
 
     // Stability preset values
     CustomOptional<float> FsrVelocity { 0.5f };
@@ -922,11 +923,6 @@ class Config
     // XeFG
     CustomOptional<bool> FGXeFGIgnoreInitChecks { false };
     CustomOptional<int> FGXeFGInterpolationCount { 1 };
-    CustomOptional<bool> FGXeFGDynamicMFG { false };          // Count picked up to FGXeFGInterpolationCount
-    CustomOptional<float> FGXeFGFramerateTargetDMFG { 0.0f }; // 0 = the FPS limit, else just under the refresh rate
-    CustomOptional<int> FGXeFGRoundingDMFG { 1 };             // 0 at most, 1 around, 2 at least the target
-    CustomOptional<bool> FGXeFGDynamicAllow1X { true };       // Dynamic MFG may turn frame generation off (1X)
-    CustomOptional<bool> FGXeFGTargetAsCapDMFG { false };     // The Dynamic MFG target is also the FPS limit
     CustomOptional<int, NoDefault> FGXeFGOverrideInterpolationCount; // Game's own XeFG (XeFG input), 0 = off
     CustomOptional<bool> FGXeFGUIComposition { false };
     CustomOptional<bool> FGXeFGDepthInverted { true };
@@ -941,16 +937,18 @@ class Config
     CustomOptional<int, NoDefault>
         FGDLSSGOverrideInterpolationCount; // For overriding game's value sent to SL, could be Nvngx FG, could be noFG
                                            // but someone just uses real DLSSG
-    CustomOptional<bool> FGDLSSGOverrideForceDMFG { false };   // Overrides game's DLSSG mode to Dynamic
-    CustomOptional<bool> FGDLSSGForceDMFG { false };           // Overrides Opti's DLSSG mode to Dynamic
-    // ILION Dynamic for the game's DLSSG (experimental): a fixed mode (eOn) whose count ILION's own controller picks up
-    // to OverrideInterpolationCount, instead of the backend's eDynamic (OverrideForceDMFG)
-    CustomOptional<bool> FGDLSSGIlionDynamic { false };
-    CustomOptional<float> FGDLSSGFramerateTargetDMFG { 0.0f }; // 0.0 means auto-detects the display refresh rate
+    CustomOptional<bool> FGDLSSGFullscreenMenuDetection { false }; // For Opti's own SL instance, real DLSSG only
 
     // Flip Meter
     CustomOptional<int> FGFlipMeterInterpolationCount { 1 };
     CustomOptional<float> FGFlipMeterTargetFps { 0.0f }; // Constant frame rate output, 0 = off
+    // ORBITA (FGOutput=Orbita)
+    CustomOptional<int> OrbitaFrames { 1 };         // Generated per game frame: 1 = x2, 2 = x3
+    CustomOptional<bool> OrbitaDynamic { false };   // Fixed output rate, the game's frames run free
+    CustomOptional<float> OrbitaDynamicFps { 0.0f }; // Its rate, 0 = a bit under the display's
+    CustomOptional<bool> OrbitaAutoLimit { true };  // FPS limit a bit under the display's
+    CustomOptional<int> OrbitaQuality { 1 };        // 0 light, 1 normal, 2 high
+    CustomOptional<bool> OrbitaPaceLog { false };   // FG-ritmo.csv next to the game's exe
     // Reprojection
     CustomOptional<ReprojectionFill> ReprojectionFillMode { ReprojectionFill::Image };
     CustomOptional<ReprojectionBlend> ReprojectionEdgeBlend { ReprojectionBlend::Dithering };

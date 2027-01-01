@@ -2,6 +2,7 @@
 #include "FlipMeterFG_Dx12.h"
 #include "FlipMeterSwapChain.h"
 
+#include <framegen/CameraProjection.h>
 #include <framegen/nvngx/Nvngx_FG.h>
 #include <framegen/nvngx/NvngxReprojection_Dx12.h>
 #include <framegen/overlap/FGOverlapFlipMeterHost_Dx12.h>
@@ -13,6 +14,7 @@
 #include <low_latency/input/input_common.h>
 #include <menu/menu_overlay_dx.h>
 #include <misc/DeferredRelease.h>
+#include <misc/Orbita.h>
 
 #include <imgui/ImGuiNotify.hpp>
 #include <magic_enum.hpp>
@@ -131,19 +133,21 @@ bool FlipMeterFG_Dx12::CreateProxy(IDXGIFactory* factory, ID3D12CommandQueue* cm
         return false;
     }
 
-    auto proxy = FlipMeterSwapChain::Create(real, queue, presentQueue.Get(), hwnd, gameBufferCount);
+    const bool orbita = OwnGenerator();
+    auto proxy = FlipMeterSwapChain::Create(real, queue, presentQueue.Get(), hwnd, gameBufferCount, orbita);
 
-    State::Instance().amdFlipMeterSupported = proxy != nullptr;
+    if (!orbita)
+        State::Instance().amdFlipMeterSupported = proxy != nullptr;
 
     if (proxy == nullptr)
     {
         // The window gets a regular swapchain instead
         real->Release();
 
-        LOG_WARN("Flip metering isn't supported, disabling FGOutput");
+        LOG_WARN("{}, disabling FGOutput", orbita ? "ORBITA's swapchain can't be made" : "Flip metering isn't supported");
 
         ImGui::InsertNotification(
-            { ImGuiToastType::Error, 20000, "Flip Meter output isn't supported\nby this GPU or its driver" });
+            { ImGuiToastType::Error, 20000, orbita ? "\xC3\x93RBITA can't start in this game" : "Flip Meter output isn't supported\nby this GPU or its driver" });
 
         Config::Instance()->FGOutput.set_volatile_value(FGOutput::NoFG);
         State::Instance().activeFgOutput = FGOutput::NoFG;
@@ -234,11 +238,52 @@ int FlipMeterFG_Dx12::MaxInterpolationCount() const
     return std::clamp(driverMax, 1, ProviderMaxInterpolationCount());
 }
 
+// ORBITA: a bit under the refresh rate of the display the game is on, 0 when it isn't known
+float FlipMeterFG_Dx12::DisplayCapFps()
+{
+    static std::atomic<float> cap { 0.0f };
+    static std::atomic<uint64_t> checked { 0 };
+    const uint64_t now = GetTickCount64();
+
+    if (uint64_t last = checked.load(); (last == 0 || now - last > 1000) && checked.compare_exchange_strong(last, now))
+    {
+        const auto fg = dynamic_cast<FlipMeterFG_Dx12*>(State::Instance().CurrentFG());
+        const int hz = fg != nullptr && fg->_hwnd != nullptr ? Util::GetActiveRefreshRate(fg->_hwnd) : 0;
+        const float value = hz > 1 ? std::floor((float) hz * 0.97f) : 0.0f;
+
+        if (cap.exchange(value) != value)
+            LOG_INFO("Display: {} Hz, automatic FPS limit: {}", hz, value);
+    }
+
+    return cap.load();
+}
+
+bool FlipMeterFG_Dx12::OwnGenerator() { return State::Instance().activeFgOutput == FGOutput::Orbita; }
+
+// The output's rate in dynamic mode, 0 when it's off or can't run: the display's, or a lower limit of the user's
+float FlipMeterFG_Dx12::DynamicFps()
+{
+    const auto config = Config::Instance();
+
+    if (!config->OrbitaDynamic.value_or_default() || !OwnGenerator() || !Nvngx_FG::supportsInterpolationTimeInUse())
+        return 0.0f;
+
+    float fps = config->OrbitaDynamicFps.value_or_default();
+
+    if (fps <= 0.0f)
+        fps = DisplayCapFps();
+
+    if (const float limit = config->FramerateLimit.value_or_default(); limit > 0.0f && (fps <= 0.0f || limit < fps))
+        fps = limit;
+
+    return fps;
+}
+
 float FlipMeterFG_Dx12::TargetFps()
 {
     // The Vulkan output only has the multiplier. While a switch is pending the feature can still run on a provider
     // without InterpolationTime, every provider in use has to take it.
-    if (State::Instance().swapchainApi == API::Vulkan || !Nvngx_FG::supportsInterpolationTimeInUse())
+    if (OwnGenerator() || State::Instance().swapchainApi == API::Vulkan || !Nvngx_FG::supportsInterpolationTimeInUse())
         return 0.0f;
 
     return Config::Instance()->FGFlipMeterTargetFps.value_or_default();
@@ -255,7 +300,8 @@ UINT FlipMeterFG_Dx12::TargetCount() const
     if (TargetFps() > 0.0f)
         return 0;
 
-    const int count = config->FGInterpolationCount(config->FGFlipMeterInterpolationCount.value_or_default());
+    const int count = config->FGInterpolationCount(OwnGenerator() ? config->OrbitaFrames.value_or_default()
+                                                                   : config->FGFlipMeterInterpolationCount.value_or_default());
 
     return (UINT) std::clamp(count, 1, MaxInterpolationCount());
 }
@@ -290,6 +336,8 @@ void FlipMeterFG_Dx12::Deactivate()
         _proxy->SetGeneratedFrames(0);
         _proxy->SetGeneratedPerFrame(0);
         _proxy->SetTargetFps(0.0f);
+        // ORBITA: without this, off after the dynamic mode kept the output at the display's rate
+        _proxy->SetDynamicFps(0.0f);
     }
 }
 
@@ -580,15 +628,16 @@ void FlipMeterFG_Dx12::SetFrameParameters(int fIndex, ID3D12Resource* backbuffer
     memset(_cameraViewToClip, 0, sizeof(_cameraViewToClip));
     memset(_clipToCameraView, 0, sizeof(_clipToCameraView));
 
-    // XMMatrixPerspectiveFovRH fails on invalid values, the replacements fall back to near, far and FOV without it
-    if (cameraNear > 0.0f && std::isfinite(cameraFar) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
+    // Can't be built from invalid values, the replacements fall back to near, far and FOV without it
+    if (cameraNear > 0.0f && std::isfinite(cameraNear) && !XMScalarNearEqual(vFov, 0.0f, 0.00001f) &&
         !XMScalarNearEqual(aspectRatio, 0.0f, 0.00001f))
     {
         const float matrixFar = XMScalarNearEqual(cameraNear, cameraFar, 0.00001f) ? cameraFar + 1.0f : cameraFar;
 
         // A reverse-Z projection for inverted depth, replacements read near and far back out of it
-        const auto viewToClip = XMMatrixPerspectiveFovRH(vFov, aspectRatio, IsInvertedDepth() ? matrixFar : cameraNear,
-                                                         IsInvertedDepth() ? cameraNear : matrixFar);
+        const auto viewToClip =
+            CameraProjection::Perspective(vFov, aspectRatio, IsInvertedDepth() ? matrixFar : cameraNear,
+                                          IsInvertedDepth() ? cameraNear : matrixFar, true);
 
         XMStoreFloat4x4((XMFLOAT4X4*) _cameraViewToClip, viewToClip);
         XMStoreFloat4x4((XMFLOAT4X4*) _clipToCameraView, XMMatrixInverse(nullptr, viewToClip));
@@ -651,6 +700,8 @@ void FlipMeterFG_Dx12::SetFrameParameters(int fIndex, ID3D12Resource* backbuffer
     // The list is open and gets submitted here. Without IsRecording, replacements like Nukem's reset the list with
     // CmdAlloc, close it and submit it on CmdQueue themselves, leaving the rest of the list closed.
     _parameters.Set("DLSSG.IsRecording", 1u);
+    if (OwnGenerator())
+        _parameters.Set("Orbita.Quality", (unsigned int) std::clamp(Config::Instance()->OrbitaQuality.value_or_default(), 0, 2));
     _parameters.Set("DLSSG.CmdAlloc", (void*) _scCommandAllocator[fIndex]);
     _parameters.Set("DLSSG.CmdQueue", (void*) _gameCommandQueue);
 }
@@ -739,10 +790,12 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
     _framesWithoutInputs = 0;
 
     _proxy->SetTargetFps(TargetFps());
+    _proxy->SetDynamicFps(DynamicFps());
     const bool constant = _proxy->IsConstantRate();
-    const UINT count = TargetCount();
+    const bool dynamic = _proxy->IsDynamic();
+    const UINT count = dynamic ? FlipMeterSwapChain::MaxOwnClockFrames : TargetCount();
 
-    if (count != (UINT) _framesToInterpolate && !constant)
+    if (count != (UINT) _framesToInterpolate && !constant && !dynamic)
     {
         LOG_INFO("Interpolation count changed {} -> {}", _framesToInterpolate, count);
         _framesToInterpolate = (int) count;
@@ -752,7 +805,7 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
 
     // The swapchain only shows generated frames while the driver paces them or at a constant rate, it applies a new
     // count with its next present
-    if (!constant && (count == 0 || !_proxy->IsMetering()))
+    if (!constant && (count == 0 || (!_proxy->IsMetering() && !_proxy->UsesOwnClock())))
         return false;
 
     auto depth = GetResource(FG_ResourceType::Depth, fIndex);
@@ -787,6 +840,19 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
         _framesToInterpolate = std::max((int) frames - (showReal ? 0 : 1), 0);
     }
 
+    if (dynamic)
+    {
+        frames = _proxy->PlanDynamic(times, showReal);
+        // Presents of this game frame less one, as at a constant rate
+        _framesToInterpolate = std::max((int) frames - (showReal ? 0 : 1), 0);
+    }
+
+    // ORBITA: the generated frames of a replacement that takes any instant go where the clock can show them
+    const bool instant = !constant && !dynamic && frames > 0 && frames <= FlipMeterSwapChain::MaxOwnClockFrames && _proxy->UsesOwnClock() && Nvngx_FG::supportsInterpolationTimeInUse();
+
+    if (instant)
+        _proxy->PlanInstants(times, frames);
+
     auto cmdList = GetSCCommandList(fIndex);
 
     if (cmdList == nullptr || !EnsureFeature(cmdList, backbuffer))
@@ -796,11 +862,12 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
     // game's frame into its history with MultiFrameIndex == MultiFrameCount. At a constant rate each frame gets its
     // FrameInterpolation.InterpolationTime, and a game frame without any still gets one call, into a buffer that isn't
     // shown.
-    const UINT calls = constant ? std::max(frames, 1u) : frames;
+    const UINT calls = constant || dynamic ? std::max(frames, 1u) : frames;
 
     // Before anything of the set is recorded: the list the evaluates go into has to be of the type of the queue that
     // executes it, and the provider records into it before the plan says whether the set has a capture
-    const bool onFGQueue = PrepareFGQueue(fIndex, calls);
+    // ORBITA was measured and approved on the game's queue, with its instants set below
+    const bool onFGQueue = !OwnGenerator() && !dynamic && PrepareFGQueue(fIndex, calls);
 
     auto depthInput = FloatDepth(cmdList, *depth);
     Dx12Resource* inputs[] = { &depthInput, &*velocity, useHudless ? &*hudless : nullptr };
@@ -816,6 +883,10 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
     SetFrameParameters(fIndex, backbuffer, &depthInput, &*velocity, useHudless ? &*hudless : nullptr);
 
     UINT generated = 0;
+
+    // ORBITA only takes the game's frame into its history, without generating
+    if (OwnGenerator())
+        _parameters.Set("Orbita.HistoryOnly", dynamic && frames == 0 ? 1u : 0u);
 
     // The FG overlap's core calls this host for the flip meter's evaluates, also for the sets that run on the game's
     // queue
@@ -842,7 +913,7 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
         {
             auto output = _proxy->GeneratedBuffer(i);
 
-            if (constant)
+            if (constant || instant || dynamic)
                 _parameters.Set("FrameInterpolation.InterpolationTime", frames > 0 ? times[i] : 0.5f);
 
             if (output == nullptr || !EvaluateFrame(cmdList, calls, i + 1, output))
@@ -874,7 +945,7 @@ bool FlipMeterFG_Dx12::Dispatch(int fIndex)
         host.EndSet();
     }
 
-    if (constant)
+    if (constant || instant || dynamic)
         _parameters.Set("FrameInterpolation.InterpolationTime", 0.0f);
 
     // On the FG queue path, cmdList is the game's list after the release

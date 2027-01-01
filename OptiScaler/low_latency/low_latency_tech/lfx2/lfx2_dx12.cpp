@@ -162,13 +162,14 @@ bool Dx12Context::build_timestamp_list(const Queue& queue, uint32_t index, ID3D1
 {
     auto list = queue.timestamp_command_list[index];
 
-    if (FAILED(list->Reset(allocator, nullptr)))
+    if (FAILED(direct_list_reset != nullptr ? direct_list_reset(list, allocator, nullptr)
+                                            : list->Reset(allocator, nullptr)))
         return false;
 
     list->EndQuery(queue.query_heap, D3D12_QUERY_TYPE_TIMESTAMP, index);
     list->ResolveQueryData(queue.query_heap, D3D12_QUERY_TYPE_TIMESTAMP, index, 1, query.buffer,
                            query.index * sizeof(uint64_t));
-    return SUCCEEDED(list->Close());
+    return SUCCEEDED(direct_list_close != nullptr ? direct_list_close(list) : list->Close());
 }
 
 Dx12SubmitAux Dx12Context::before_submit(ID3D12CommandQueue* queue)

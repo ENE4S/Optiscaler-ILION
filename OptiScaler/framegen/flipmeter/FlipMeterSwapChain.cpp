@@ -3,10 +3,12 @@
 #include "ConstantRatePlan.h"
 
 #include <Util.h>
+#include <Config.h>
 #include <OwnedMutex.h>
 #include <low_latency/input/input_common.h>
 #include <hooks/Amdxc64_Hooks.h>
 #include <misc/IdentifyGpu.h>
+#include <misc/IlionDynamicMfg.h>
 #include <misc/DeferredRelease.h>
 #include <framegen/overlap/FGOverlapPacer.h>
 
@@ -156,7 +158,8 @@ ComPtr<ID3D12CommandQueue> FlipMeterSwapChain::CreatePresentQueue(ID3D12CommandQ
 }
 
 FlipMeterSwapChain* FlipMeterSwapChain::Create(IDXGISwapChain* real, ID3D12CommandQueue* queue,
-                                               ID3D12CommandQueue* presentQueue, HWND hwnd, UINT gameBufferCount)
+                                               ID3D12CommandQueue* presentQueue, HWND hwnd, UINT gameBufferCount,
+                                               bool ownClock)
 {
     if (real == nullptr || queue == nullptr || presentQueue == nullptr)
         return nullptr;
@@ -167,28 +170,33 @@ FlipMeterSwapChain* FlipMeterSwapChain::Create(IDXGISwapChain* real, ID3D12Comma
 
     IAmdExtFlipMeter* flipMeter = nullptr;
     bool ofVkd3dProton = false;
-    auto result = Amdxc64Hooks::CreateFlipMeter(device.Get(), real, &flipMeter, &ofVkd3dProton);
-
-    if (FAILED(result) || flipMeter == nullptr)
-    {
-        LOG_WARN("No flip meter for the swapchain: {:X}", (UINT) result);
-        return nullptr;
-    }
-
     AmdExtFlipMeterCaps caps {};
     caps.status = AmdExtFlipMeterStatus_NotAvailable;
-    result = flipMeter->GetCaps(0, &caps, sizeof(caps));
 
-    LOG_INFO("Flip meter caps: modes {:X}, max generated frames {}, flip history {}, status {}, result {:X}",
-             caps.supportedModes, caps.maxGeneratedFrames, caps.flipHistorySize, caps.status, (UINT) result);
-
-    const bool supported = SUCCEEDED(result) && (caps.supportedModes & AmdExtFlipMeterCaps_Adaptive) != 0 &&
-                           (caps.supportedModes & AmdExtFlipMeterCaps_DoNotEnable) == 0 && caps.maxGeneratedFrames > 0;
-
-    if (!supported)
+    // ORBITA's clock needs nothing of the driver, on any GPU
+    if (!ownClock)
     {
-        flipMeter->Release();
-        return nullptr;
+        auto result = Amdxc64Hooks::CreateFlipMeter(device.Get(), real, &flipMeter, &ofVkd3dProton);
+
+        if (FAILED(result) || flipMeter == nullptr)
+        {
+            LOG_WARN("No flip meter for the swapchain: {:X}", (UINT) result);
+            return nullptr;
+        }
+
+        result = flipMeter->GetCaps(0, &caps, sizeof(caps));
+
+        LOG_INFO("Flip meter caps: modes {:X}, max generated frames {}, flip history {}, status {}, result {:X}",
+                 caps.supportedModes, caps.maxGeneratedFrames, caps.flipHistorySize, caps.status, (UINT) result);
+
+        const bool supported = SUCCEEDED(result) && (caps.supportedModes & AmdExtFlipMeterCaps_Adaptive) != 0 &&
+                               (caps.supportedModes & AmdExtFlipMeterCaps_DoNotEnable) == 0 && caps.maxGeneratedFrames > 0;
+
+        if (!supported)
+        {
+            flipMeter->Release();
+            return nullptr;
+        }
     }
 
     auto swapChain = new FlipMeterSwapChain();
@@ -202,6 +210,7 @@ FlipMeterSwapChain* FlipMeterSwapChain::Create(IDXGISwapChain* real, ID3D12Comma
     swapChain->_caps = caps;
     swapChain->_hasFlipHistory = caps.flipHistorySize != 0;
     swapChain->_ofVkd3dProton = ofVkd3dProton;
+    swapChain->_ownClock = ownClock;
 
     queue->AddRef();
     presentQueue->AddRef();
@@ -223,6 +232,7 @@ FlipMeterSwapChain* FlipMeterSwapChain::Create(IDXGISwapChain* real, ID3D12Comma
     LARGE_INTEGER frequency {};
     QueryPerformanceFrequency(&frequency);
     swapChain->_qpcFrequency = frequency.QuadPart;
+    swapChain->_clock.Configure(frequency.QuadPart);
 
     DXGI_SWAP_CHAIN_DESC realDesc {};
     if (SUCCEEDED(real->GetDesc(&realDesc)))
@@ -519,7 +529,7 @@ void FlipMeterSwapChain::SetGeneratedFence(ID3D12Fence* fence, UINT64 value)
 
 void FlipMeterSwapChain::SetGeneratedPerFrame(UINT count)
 {
-    count = std::min(count, _caps.maxGeneratedFrames);
+    count = std::min(count, MaxGeneratedFrames());
 
     if (count == _generatedPerFrame)
         return;
@@ -537,6 +547,133 @@ void FlipMeterSwapChain::SetTargetFps(float fps)
         _meteringDirty = true;
 
     _targetPeriodQpc = period;
+}
+
+void FlipMeterSwapChain::SetDynamicFps(float fps)
+{
+    const INT64 period = fps > 0.0f ? (INT64) ((double) _qpcFrequency / fps) : 0;
+
+    if ((period != 0) != (_dynamicPeriodQpc != 0))
+    {
+        LOG_INFO("Dynamic mode: {}", fps);
+        _dynamicPlan.Reset();
+    }
+
+    _dynamicPeriodQpc = period;
+}
+
+INT64 FlipMeterSwapChain::ContentQpc()
+{
+    if (!IsDynamic() || _presentReturnQpc == 0)
+    {
+        _contentPace.Reset();
+        _pacedRawQpc = 0;
+        return _presentReturnQpc;
+    }
+
+    if (_pacedRawQpc != _presentReturnQpc)
+    {
+        _pacedRawQpc = _presentReturnQpc;
+        _pacedContentQpc = _contentPace.Next(_presentReturnQpc, _qpcFrequency * 18 / 1000, _qpcFrequency * 150 / 1000);
+    }
+
+    return _pacedContentQpc;
+}
+
+UINT FlipMeterSwapChain::PlanDynamic(float* instants, bool& showReal)
+{
+    const INT64 previous = _lastContentQpc;
+    const INT64 interval = ContentQpc() - previous;
+
+    // The first frame, or longer than the clock takes: a cut, only the game's frame
+    if (previous == 0 || interval <= 0 || interval > _qpcFrequency * 150 / 1000)
+        _dynamicPlan.Reset();
+    else
+        _dynamicPlan.Next(interval, _dynamicPeriodQpc, DynamicPlan::Snap(_dynamicPeriodQpc, _qpcFrequency / 1000),
+                          UsualOwnClockFrames, MaxOwnClockFrames);
+
+    _instantCount = _dynamicPlan.generated;
+
+    for (UINT i = 0; i < _dynamicPlan.generated; i++)
+        _instants[i] = instants[i] = _dynamicPlan.times[i];
+
+    showReal = _dynamicPlan.real;
+    _dynamicPlanned = true;
+    return _dynamicPlan.generated;
+}
+
+void FlipMeterSwapChain::PlanInstants(float* instants, UINT count)
+{
+    count = std::min(count, MaxOwnClockFrames);
+    _instantCount = count;
+
+    for (UINT i = 0; i < count; i++)
+        _instants[i] = instants[i] = (float) (i + 1) / (float) (count + 1);
+
+    const INT64 delay = _clockDelayUs * _qpcFrequency / 1'000'000;
+    const INT64 previous = _lastContentQpc;
+    const INT64 interval = _presentReturnQpc - previous;
+
+    // Longer is a cut, only the game's frame gets shown
+    if (!_ownClock || delay <= 0 || previous == 0 || interval <= 0 ||
+        interval > _qpcFrequency * 150 / 1000)
+    {
+        return;
+    }
+
+    const INT64 ready = QpcNow() + _readyAfterQpc;
+    const double first = (double) (ready - delay - previous) / (double) interval;
+
+    // The first one too late: the others spread evenly over what is left until the game's frame
+    if (first > _instants[0])
+    {
+        const double from = std::min(first, 0.95);
+
+        for (UINT i = 0; i < count; i++)
+            _instants[i] = instants[i] = (float) (from + (1.0 - from) * i / count);
+    }
+}
+
+void FlipMeterSwapChain::LogPace(const QueuedFrame& frame, UINT index, UINT frames, INT64 target, INT64 sent,
+                                 INT64 ready)
+{
+    if (!Config::Instance()->OrbitaPaceLog.value_or_default())
+    {
+        if (_paceLog != nullptr)
+        {
+            fclose(_paceLog);
+            _paceLog = nullptr;
+        }
+
+        _paceLogFailed = false;
+        return;
+    }
+
+    if (_paceLog == nullptr)
+    {
+        if (_paceLogFailed)
+            return;
+
+        const auto path = Util::ExePath().parent_path() / L"FG-ritmo.csv";
+        _paceLog = _wfsopen(path.c_str(), L"w", _SH_DENYWR);
+        _paceLogFailed = _paceLog == nullptr;
+
+        if (_paceLogFailed)
+        {
+            LOG_WARN("Couldn't write {}", wstring_to_string(path.wstring()));
+            return;
+        }
+
+        fprintf(_paceLog, "# f %.4f\nt,contenido,objetivo,real,listo,reloj\n", (double) _qpcFrequency / 1000.0);
+    }
+
+    const double part = index < frame.generated && index < MaxOwnClockFrames ? frame.instants[index] : 1.0;
+    const bool isReal = index >= frame.generated;
+    const INT64 content = frame.previousContent + (INT64) ((double) (frame.content - frame.previousContent) * part);
+
+    fprintf(_paceLog, "%lld,%lld,%lld,%d,%lld,%s\n", sent, content, target, frame.needFrom >= 0 ? (int) isReal : (int) (index + 1 == frames), ready,
+            frame.needFrom >= 0 ? "dinamico"
+            : frame.ownClock ? "propio" : "ninguno");
 }
 
 UINT FlipMeterSwapChain::PlanConstantFrames(float* positions)
@@ -695,7 +832,7 @@ void FlipMeterSwapChain::UpdateMetering()
     _coversOutput = CoversOutput();
     _refreshRate = Util::GetActiveRefreshRate(_hwnd);
 
-    const bool wanted = MeteredFrames() > 0 && SupportsMode(Mode()) && _coversOutput;
+    const bool wanted = MeteredFrames() > 0 && SupportsMode(Mode()) && _coversOutput && !UsesOwnClock();
 
     if (wanted != _metering || (wanted && _meteringDirty))
         ApplyConfig(wanted);
@@ -796,10 +933,17 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     }
 
     // Generated frames are only shown while the driver or, at a constant rate, the presenter paces them
-    if (!constant && (!_metering || _averageFrameQpc == 0))
+    if (!constant && ((!_metering && !UsesOwnClock()) || _averageFrameQpc == 0))
         generated = 0;
 
-    if (generated == 0 && !constant)
+    // A game frame's content is from when the game started it, when its previous present returned
+    const INT64 content = ContentQpc();
+    const INT64 previousContent = std::exchange(_lastContentQpc, content);
+
+    // Of this present only, a frame without its generated ones shows itself
+    const bool dynamic = std::exchange(_dynamicPlanned, false) && IsDynamic() && generated == _dynamicPlan.generated;
+
+    if (generated == 0 && !constant && !dynamic)
         showReal = true;
 
     // At a constant rate a game frame faster than it can have no frame of its own
@@ -855,6 +999,22 @@ HRESULT FlipMeterSwapChain::PresentFrames(UINT syncInterval, UINT flags,
     frame.fixedRate = _metering && Mode() == AmdExtFlipMeterMode_FixedRate;
     frame.cpuPaced = constant;
     frame.showReal = showReal;
+    frame.ownClock = UsesOwnClock() && (generated > 0 || dynamic) && previousContent != 0;
+
+    if (dynamic)
+    {
+        frame.realInstant = _dynamicPlan.realTime;
+        frame.needFrom = _dynamicPlan.NeedFrom(content - previousContent,
+                                               DynamicPlan::Snap(_dynamicPeriodQpc, _qpcFrequency / 1000));
+    }
+
+    frame.previousContent = previousContent;
+    frame.content = content;
+
+    const bool instants = std::exchange(_instantCount, 0) == generated;
+
+    for (UINT i = 0; i < std::min(generated, MaxOwnClockFrames); i++)
+        frame.instants[i] = instants ? _instants[i] : (float) (i + 1) / (float) (generated + 1);
 
     // The planned frames in order, a game's frame that isn't planned shows at its own time
     if (constant)
@@ -1069,6 +1229,34 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
 
     const UINT frames = frame.generated + (frame.showReal ? 1 : 0);
 
+    // ORBITA: every frame's own time. After a cut only the game's frame is shown
+    const INT64 readyQpc = wasReady && gpuDoneQpc != 0 ? gpuDoneQpc : now;
+    INT64 clockTargets[FgClock::MaxFrames] {};
+    UINT firstShown = 0;
+
+    if (frame.ownClock)
+    {
+        float positions[FgClock::MaxFrames] {};
+        const UINT planned = std::min(frames, FgClock::MaxFrames);
+
+        for (UINT i = 0; i < planned; i++)
+            positions[i] = (float) (i + 1) / (float) planned;
+
+        for (UINT i = 0; i < std::min(frame.generated, MaxOwnClockFrames); i++)
+            positions[i] = frame.instants[i];
+
+        if (frame.needFrom >= 0 && frame.showReal && planned == frames)
+            positions[planned - 1] = frame.realInstant;
+
+        _readyAfterQpc += (std::max<INT64>(readyQpc - frame.queuedQpc, 0) - _readyAfterQpc) / 8;
+
+        if (!_clock.Plan(frame.previousContent, frame.content, readyQpc, positions, planned, clockTargets,
+                              (double) frame.needFrom))
+            firstShown = frame.showReal ? frame.generated : 0;
+
+        _clockDelayUs = (INT64) (_clock.DelayMs() * 1000.0);
+    }
+
     // Held presents of a group go out HeldLead of a step early, the others half a step
     const INT64 heldLead = grouped ? (INT64) ((double) frame.step * HeldLead) : frame.step / 2;
 
@@ -1088,7 +1276,7 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
     if (frame.generated > 0)
         InputCommon::fg_frame_type(false);
 
-    for (UINT i = 0; i < frames; i++)
+    for (UINT i = firstShown; i < frames; i++)
     {
         const bool isGenerated = i < frame.generated;
 
@@ -1178,6 +1366,9 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
         else if ((frame.generated > 1 && !_ofVkd3dProton) || grouped)
             waitQpc = first ? sendQpc : sendQpc - heldLead;
 
+        if (frame.ownClock)
+            waitQpc = i < FgClock::MaxFrames ? clockTargets[i] : 0;
+
         if (waitQpc != 0)
             WaitUntil(waitQpc, _timer);
 
@@ -1255,9 +1446,18 @@ HRESULT FlipMeterSwapChain::PresentQueued(const QueuedFrame& frame)
         if (frame.generated > 0)
             InputCommon::fg_frame_type(isGenerated);
 
+        const INT64 sentQpc = QpcNow();
         _inRealPresent = true;
         result = _real->Present(frame.syncInterval, frame.flags);
         _inRealPresent = false;
+
+        if (_ownClock)
+        {
+            if (SUCCEEDED(result))
+                IlionDynamicMfg::NoteOwnOutput(1);
+
+            LogPace(frame, i, frames, waitQpc, sentQpc, readyQpc);
+        }
 
         // Where the driver put the group's frames. Groups the presenter times itself aren't the driver's.
         const bool follows = grouped && !_groupCpuPaced && !refused && SUCCEEDED(result);
@@ -1398,6 +1598,15 @@ void FlipMeterSwapChain::PaceGame(bool released)
 
     if (!IsConstantRate() || _presentReturnQpc == 0)
     {
+        // Dynamic mode: the game runs free up to the output's rate, more frames than that can't be shown
+        if (IsDynamic() && _presentReturnQpc != 0)
+        {
+            WaitUntil(_presentReturnQpc + _dynamicPeriodQpc, _gameTimer);
+            _gameAverageQpc = 0;
+            _presentReturnQpc = QpcNow();
+            return;
+        }
+
         _gameAverageQpc = 0;
         _presentReturnQpc = now;
         return;
@@ -1854,6 +2063,12 @@ void FlipMeterSwapChain::Shutdown()
     StopStamper();
     StopDoneWatcher();
     WaitForGpu();
+
+    if (_paceLog != nullptr)
+    {
+        fclose(_paceLog);
+        _paceLog = nullptr;
+    }
 
     if (_flipMeter != nullptr)
     {

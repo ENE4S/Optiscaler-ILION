@@ -38,7 +38,9 @@
 #include <hooks/Kernel_Hooks.h>
 #include <hooks/Gdi32_Hooks.h>
 #include <hooks/Wintrust_Hooks.h>
+#include <misc/Orbita.h>
 #include <misc/IlionReShade.h>
+#include <misc/IlionOpenRrProbe.h>
 #include <hooks/Crypt32_Hooks.h>
 #include <hooks/Advapi32_Hooks.h>
 #include <hooks/Streamline_Hooks.h>
@@ -682,6 +684,7 @@ static void LoadOpenRrAlone()
     }
 
     LOG_INFO(L"OpenRR: loaded {} (LoadAsiPlugins off; only this plugin)", asi.wstring());
+    IlionOpenRrProbe::Install(hMod);
     _asiHandles.push_back(hMod);
     {
         std::scoped_lock lock(State::Instance().loadedAsiMutex);
@@ -852,6 +855,8 @@ void LoadAsiPlugins()
             HMODULE hMod = NtdllProxy::LoadLibraryExW_Ldr(entry.path().c_str(), NULL, 0);
             if (mochiAsi)
                 DlssNr::Mochi::NoteLoaded(hMod);
+            if (fileName == L"openrr-amd.asi")
+                IlionOpenRrProbe::Install(hMod);
 
             if (hMod != nullptr)
             {
@@ -1804,7 +1809,10 @@ static void CheckWorkingMode()
     {
         State::Instance().postCodes |= PostCode::SlPluginsAlreadyInMemory;
         LOG_WARN("sl.dlss_g.dll already in memory");
-        StreamlineHooks::hookDlssg(slDlssg);
+        std::unique_lock lockDlssg(StreamlineHooks::mutexHookDlssg, std::try_to_lock);
+        std::unique_lock lockLocalDlssg(StreamlineHooks::mutexHookLocalDlssg, std::try_to_lock);
+        if (lockDlssg.owns_lock() && lockLocalDlssg.owns_lock())
+            StreamlineHooks::hookDlssg(slDlssg);
     }
 
     HMODULE slReflex = nullptr;
@@ -2060,6 +2068,9 @@ static void printQuirks(flag_set<GameQuirk>& quirks)
 
     if (quirks & GameQuirk::ReleaseDlssMemoryWithFeature)
         stringQuirks.push_back("Release DLSS memory before Streamline shuts down");
+
+    if (quirks & GameQuirk::XeLLSleepInRenderSubmit)
+        stringQuirks.push_back("Send XeLL's render submit start after the sleep");
 
     state->detectedQuirks.append_range(stringQuirks);
     for (auto& stringQuirk : stringQuirks)
@@ -2455,6 +2466,13 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
         State::Instance().activeFgNvngxCustom = State::Instance().fgNvngxCustom;
         State::Instance().activeFsrFgProvider = Config::Instance()->FSRFGProvider.value_or("");
 
+        // ORBITA's output has its generator, the replacement chosen for the others stays in the config
+        if (State::Instance().activeFgOutput == FGOutput::Orbita && State::Instance().activeFgInput != FGInput::NvngxFG)
+        {
+            State::Instance().activeFgNvngx = FGNvngxReplacement::Custom;
+            State::Instance().activeFgNvngxCustom = Orbita::kEngine;
+        }
+
         // Ensure valid FG configuration
         if (State::Instance().activeFgOutput == FGOutput::NoFG && State::Instance().activeFgInput != FGInput::NoFG &&
             State::Instance().activeFgInput != FGInput::NvngxFG)
@@ -2466,7 +2484,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
         if (State::Instance().activeFgInput != FGInput::NvngxFG &&
             State::Instance().activeFgOutput != FGOutput::DLSSG &&
-            State::Instance().activeFgOutput != FGOutput::FlipMeter)
+            !PresentsNvngxFrames(State::Instance().activeFgOutput))
         {
             State::Instance().activeFgNvngx = FGNvngxReplacement::None;
         }

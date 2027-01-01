@@ -186,7 +186,7 @@
             const auto output = InputCommon::active_output();
             const bool reducing = InputCommon::low_latency_on() && output != LowLatencyMode::None;
             FactBox(ImVec2(pa.x, state_), pb, Lx("State", "Estado", "Estado", "Состояние"),
-                    { { Lx("Upscaler", "Escalador", "Upscaler", "Апскейлер"), on || upscalerIdle ? UpscalerLabel(feature) : std::string(Tr("None")), on ? IlionTheme::InfoGold : pal::Text2, on ? Led::Green : upscalerIdle ? Led::Yellow : Led::Off },
+                    { { Lx("Upscaler", "Escalador", "Upscaler", "Апскейлер"), RayUpscales() ? std::string("Ray Reconstruction") : on || upscalerIdle ? UpscalerLabel(feature) : std::string(Tr("None")), on || RayUpscales() ? IlionTheme::InfoGold : pal::Text2, on || RayUpscales() ? Led::Green : upscalerIdle ? Led::Yellow : Led::Off },
                       { Lx("Resolution", "Resolución", "Resolução", "Разрешение"), sized ? StrFmt("%ux%u  ->  %ux%u", feature->RenderWidth(), feature->RenderHeight(), feature->TargetWidth(), feature->TargetHeight()) : std::string("-"), sized ? IlionTheme::InfoCyan : pal::Text2, Led::Off },
                       fgNow[2], fgNow[3],
                       { Lx("Method in use", "Método en uso", "Método em uso", "Метод"), IlionLatency::TechText(output),
@@ -253,6 +253,7 @@
                     ImGui::PushFont(fUi, U(20.f));
                     ImGui::TextColored(Tone(running ? pal::Yellow : pal::Text2), "%s",
                                        running ? UpscalerLabel(feature).c_str()
+                                       : RayUpscales() ? "Ray Reconstruction \xC2\xB7 OpenRR"
                                                : Lx("No upscaler is running", "Ningún escalador en ejecución", "Nenhum upscaler em execução", "Апскейлер не работает"));
                     ImGui::PopFont();
 
@@ -383,6 +384,8 @@
                             if (!running->entry->fileVersion.empty())
                                 dll += "  ·  " + running->entry->fileVersion;
                         }
+                        else if (!running->custom.empty())
+                            dll = "Plugin " + running->custom;
                         else if (running->backend != Upscaler::Reset || running->ffxIndex >= 0 || running->vkDriver)
                             dll = Lx("Built into OptiScaler", "Integrado en OptiScaler", "Integrado ao OptiScaler", "Встроен в OptiScaler");
                         else

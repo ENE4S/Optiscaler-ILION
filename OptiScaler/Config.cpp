@@ -94,7 +94,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             {
                 if (auto upscaler = CodeToUpscalerFfx(rrUpscaler.value()); IsRRRegularUpscaler(upscaler))
                     RRRegularUpscaler.set_from_config(upscaler);
-                else
+                else if (rrUpscaler.value() != "d4r") // ILION: D4R's installer writes it, but OpenRR does Ray Reconstruction
                     CustomRRUpscaler.set_from_config(std::string(ini.GetValue("Upscalers", "RRUpscaler")));
             }
 
@@ -111,7 +111,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
 
             const bool canUseNvngxReplacement = FGInput.value_or_default() == FGInput::NvngxFG ||
                                                 FGOutput.value_or_default() == FGOutput::DLSSG ||
-                                                FGOutput.value_or_default() == FGOutput::FlipMeter;
+                                                PresentsNvngxFrames(FGOutput.value_or_default());
 
             if (auto FGNvngxReplacementString = readString("FrameGen", "FGNvngxReplacement");
                 canUseNvngxReplacement && FGNvngxReplacementString.has_value())
@@ -230,16 +230,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
         }
 
         {
-            FGXeFGDynamicMFG.set_from_config(std::nullopt); // ILION 1.5.0: every dynamic MFG starts off; the value saved by an earlier session is ignored (the user turns it on)
-            FGXeFGFramerateTargetDMFG.set_from_config(readFloat("XeFG", "FramerateTargetDMFG"));
-            if (FGXeFGFramerateTargetDMFG.has_value() && FGXeFGFramerateTargetDMFG.value() < 10.0f)
-                FGXeFGFramerateTargetDMFG.reset();
-            FGXeFGRoundingDMFG.set_from_config(readInt("XeFG", "RoundingDMFG"));
-            if (FGXeFGRoundingDMFG.has_value() &&
-                (FGXeFGRoundingDMFG.value() < 0 || FGXeFGRoundingDMFG.value() > 2))
-                FGXeFGRoundingDMFG.reset();
-            FGXeFGDynamicAllow1X.set_from_config(readBool("XeFG", "DynamicAllow1X"));
-            FGXeFGTargetAsCapDMFG.set_from_config(readBool("XeFG", "TargetAsCapDMFG"));
             FGXeFGInterpolationCount.set_from_config(readInt("XeFG", "InterpolationCount"));
             if (FGXeFGInterpolationCount.has_value() && FGXeFGInterpolationCount.value() < 1)
                 FGXeFGInterpolationCount.reset();
@@ -269,6 +259,19 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
                 FGFlipMeterTargetFps.reset();
         }
 
+        // ORBITA
+        {
+            OrbitaFrames.set_from_config(readInt("Orbita", "Frames"));
+            if (OrbitaFrames.has_value() && (OrbitaFrames.value() < 1 || OrbitaFrames.value() > 2))
+                OrbitaFrames.reset();
+
+            OrbitaDynamic.set_from_config(readBool("Orbita", "Dynamic"));
+            OrbitaDynamicFps.set_from_config(readFloat("Orbita", "DynamicFps"));
+            OrbitaAutoLimit.set_from_config(readBool("Orbita", "AutoLimit"));
+            OrbitaQuality.set_from_config(readInt("Orbita", "Quality"));
+            OrbitaPaceLog.set_from_config(readBool("Orbita", "PaceLog"));
+        }
+
         {
             FGDLSSGInterpolationCount.set_from_config(readInt("DLSSG", "InterpolationCount"));
             if (FGDLSSGInterpolationCount.has_value() &&
@@ -282,10 +285,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
                 (FGDLSSGOverrideInterpolationCount.value() < 0 || FGDLSSGOverrideInterpolationCount.value() > 6))
                 FGDLSSGOverrideInterpolationCount.reset();
 
-            FGDLSSGFramerateTargetDMFG.set_from_config(readFloat("DLSSG", "FramerateTargetDMFG"));
-            FGDLSSGOverrideForceDMFG.set_from_config(std::nullopt); // ILION 1.5.0: every dynamic MFG starts off; the value saved by an earlier session is ignored (the user turns it on)
-            FGDLSSGForceDMFG.set_from_config(std::nullopt); // ILION 1.5.0: every dynamic MFG starts off; the value saved by an earlier session is ignored (the user turns it on)
-            FGDLSSGIlionDynamic.set_from_config(std::nullopt); // ILION 1.5.0: every dynamic MFG starts off; the value saved by an earlier session is ignored (the user turns it on)
+            FGDLSSGFullscreenMenuDetection.set_from_config(readBool("DLSSG", "FullscreenMenuDetection"));
         }
 
         {
@@ -597,6 +597,7 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             TTFFontPath.set_from_config(readWString("Menu", "TTFFontPath"));
 
             FGShortcutKey.set_from_config(readInt("Menu", "FGShortcutKey"));
+            OrbitaModeKey.set_from_config(readInt("Menu", "OrbitaModeKey"));
 
             LightTheme.set_from_config(readBool("Menu", "LightTheme"));
             IndustrialTheme.set_from_config(readBool("Menu", "IndustrialTheme"));
@@ -959,10 +960,6 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
                 LowLatencyOutput.set_from_config((LowLatencyMode) *v);
             else
                 LowLatencyOutput.reset();
-
-            // DMFG is a mess with our reflex implementations, disable by default
-            if (FGDLSSGOverrideForceDMFG.value_or_default() && !FN_ForceReflex.has_value())
-                FN_ForceReflex.set_volatile_value(ForceReflex::ForceDisable);
         }
 
         // Inputs
@@ -1693,12 +1690,6 @@ bool Config::SaveIni()
 
     // XeFG output
     {
-        ini.SetValue("XeFG", "DynamicMFG", GetBoolValue(Instance()->FGXeFGDynamicMFG.value_for_config()).c_str());
-        ini.SetValue("XeFG", "FramerateTargetDMFG", GetFloatValue(Instance()->FGXeFGFramerateTargetDMFG.value_for_config()).c_str());
-        ini.SetValue("XeFG", "RoundingDMFG", GetIntValue(Instance()->FGXeFGRoundingDMFG.value_for_config()).c_str());
-        ini.SetValue("XeFG", "DynamicAllow1X", GetBoolValue(Instance()->FGXeFGDynamicAllow1X.value_for_config()).c_str());
-        ini.SetValue("XeFG", "TargetAsCapDMFG", GetBoolValue(Instance()->FGXeFGTargetAsCapDMFG.value_for_config()).c_str());
-
         ini.SetValue("XeFG", "InterpolationCount",
                      GetIntValue(Instance()->FGXeFGInterpolationCount.value_for_config()).c_str());
         ini.SetValue("XeFG", "OverrideInterpolationCount",
@@ -1721,6 +1712,16 @@ bool Config::SaveIni()
                      GetFloatValue(Instance()->FGFlipMeterTargetFps.value_for_config()).c_str());
     }
 
+    // ORBITA
+    {
+        ini.SetValue("Orbita", "Frames", GetIntValue(Instance()->OrbitaFrames.value_for_config()).c_str());
+        ini.SetValue("Orbita", "Dynamic", GetBoolValue(Instance()->OrbitaDynamic.value_for_config()).c_str());
+        ini.SetValue("Orbita", "DynamicFps", GetFloatValue(Instance()->OrbitaDynamicFps.value_for_config()).c_str());
+        ini.SetValue("Orbita", "AutoLimit", GetBoolValue(Instance()->OrbitaAutoLimit.value_for_config()).c_str());
+        ini.SetValue("Orbita", "Quality", GetIntValue(Instance()->OrbitaQuality.value_for_config()).c_str());
+        ini.SetValue("Orbita", "PaceLog", GetBoolValue(Instance()->OrbitaPaceLog.value_for_config()).c_str());
+    }
+
     {
         ini.SetValue("DLSSG", "InterpolationCount",
                      GetIntValue(Instance()->FGDLSSGInterpolationCount.value_for_config()).c_str());
@@ -1728,12 +1729,8 @@ bool Config::SaveIni()
                      GetBoolValue(Instance()->FGDLSSGUseGamesReflexMarkers.value_for_config()).c_str());
         ini.SetValue("DLSSG", "OverrideInterpolationCount",
                      GetIntValue(Instance()->FGDLSSGOverrideInterpolationCount.value_for_config()).c_str());
-        ini.SetValue("DLSSG", "FramerateTargetDMFG",
-                     GetFloatValue(Instance()->FGDLSSGFramerateTargetDMFG.value_for_config()).c_str());
-        ini.SetValue("DLSSG", "OverrideForceDMFG",
-                     GetBoolValue(Instance()->FGDLSSGOverrideForceDMFG.value_for_config()).c_str());
-        ini.SetValue("DLSSG", "ForceDMFG", GetBoolValue(Instance()->FGDLSSGForceDMFG.value_for_config()).c_str());
-        ini.SetValue("DLSSG", "IlionDynamic", GetBoolValue(Instance()->FGDLSSGIlionDynamic.value_for_config()).c_str());
+        ini.SetValue("DLSSG", "FullscreenMenuDetection",
+                     GetBoolValue(Instance()->FGDLSSGFullscreenMenuDetection.value_for_config()).c_str());
     }
 
     // Reprojection
@@ -2103,6 +2100,9 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
         ini.SetValue("Menu", "UseHQFont", GetBoolValue(Instance()->UseHQFont.value_for_config()).c_str());
         ini.SetValue("Menu", "DisableSplash", GetBoolValue(Instance()->DisableSplash.value_for_config()).c_str());
 
+        setting = Instance()->OrbitaModeKey.value_for_config();
+        ini.SetValue("Menu", "OrbitaModeKey",
+                     GetIntValue(Instance()->OrbitaModeKey.value_for_config(), setting > 0).c_str());
         setting = Instance()->FGShortcutKey.value_for_config();
         ini.SetValue("Menu", "FGShortcutKey",
                      GetIntValue(Instance()->FGShortcutKey.value_for_config(), setting > 0).c_str());
@@ -2468,6 +2468,13 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
         ini.Delete("FSR", "Fsr4ForceModel");
         ini.Delete("fakenvapi", "LatencyFlexMode");
         ini.Delete("Nukems", "MakeDepthCopy", true);
+
+        // Removed in 1.5.9: the dynamic multiplier of XeFG and DLSSG (ORBITA has its own)
+        for (const char* key :
+             { "DynamicMFG", "FramerateTargetDMFG", "RoundingDMFG", "DynamicAllow1X", "TargetAsCapDMFG" })
+            ini.Delete("XeFG", key);
+        for (const char* key : { "FramerateTargetDMFG", "OverrideForceDMFG", "ForceDMFG", "IlionDynamic" })
+            ini.Delete("DLSSG", key);
     }
 
     auto pathWStr = absoluteFileName.wstring();
@@ -2480,12 +2487,6 @@ ini.SetValue("DlssNr", "Enabled", GetBoolValue(Instance()->DlssNrEnabled.value_f
 bool Config::SaveXeFG()
 {
     std::lock_guard<std::recursive_mutex> lock(iniMutex);
-    ini.SetValue("XeFG", "DynamicMFG", GetBoolValue(Instance()->FGXeFGDynamicMFG.value_for_config()).c_str());
-    ini.SetValue("XeFG", "FramerateTargetDMFG", GetFloatValue(Instance()->FGXeFGFramerateTargetDMFG.value_for_config()).c_str());
-    ini.SetValue("XeFG", "RoundingDMFG", GetIntValue(Instance()->FGXeFGRoundingDMFG.value_for_config()).c_str());
-    ini.SetValue("XeFG", "DynamicAllow1X", GetBoolValue(Instance()->FGXeFGDynamicAllow1X.value_for_config()).c_str());
-    ini.SetValue("XeFG", "TargetAsCapDMFG", GetBoolValue(Instance()->FGXeFGTargetAsCapDMFG.value_for_config()).c_str());
-
     ini.SetValue("XeFG", "DepthInverted", GetBoolValue(Instance()->FGXeFGDepthInverted.value_for_config()).c_str());
     ini.SetValue("XeFG", "JitteredMV", GetBoolValue(Instance()->FGXeFGJitteredMV.value_for_config()).c_str());
     ini.SetValue("XeFG", "HighResMV", GetBoolValue(Instance()->FGXeFGHighResMV.value_for_config()).c_str());
@@ -2658,6 +2659,17 @@ bool Config::SaveUpscalerChoice()
     const std::string nvngx = wstring_to_string(config->NvngxPath.value_for_config_or(L"auto"));
     const std::string dlssLibrary = wstring_to_string(config->NVNGX_DLSS_Library.value_for_config_or(L"auto"));
     const std::string feature = wstring_to_string(config->DLSSFeaturePath.value_for_config_or(L"auto"));
+    // The model of D4R, which reads these from the file
+    const std::pair<const char*, std::string> models[] = {
+        { "RenderPresetOverride", GetBoolValue(config->RenderPresetOverride.value_for_config()) },
+        { "RenderPresetForAll", GetIntValue(config->RenderPresetForAll.value_for_config()) },
+        { "RenderPresetDLAA", GetIntValue(config->RenderPresetDLAA.value_for_config()) },
+        { "RenderPresetUltraQuality", GetIntValue(config->RenderPresetUltraQuality.value_for_config()) },
+        { "RenderPresetQuality", GetIntValue(config->RenderPresetQuality.value_for_config()) },
+        { "RenderPresetBalanced", GetIntValue(config->RenderPresetBalanced.value_for_config()) },
+        { "RenderPresetPerformance", GetIntValue(config->RenderPresetPerformance.value_for_config()) },
+        { "RenderPresetUltraPerformance", GetIntValue(config->RenderPresetUltraPerformance.value_for_config()) },
+    };
 
     CSimpleIniA file;
     file.LoadFile(absoluteFileName.c_str());
@@ -2675,6 +2687,8 @@ bool Config::SaveUpscalerChoice()
         target->SetValue("Libraries", "NvngxPath", nvngx.c_str());
         target->SetValue("Libraries", "NvngxDlssPath", dlssLibrary.c_str());
         target->SetValue("Libraries", "NvngxFeaturePath", feature.c_str());
+        for (const auto& [key, value] : models)
+            target->SetValue("DLSS", key, value.c_str());
     }
 
     LOG_INFO("Saving upscaler choice: Dx12Upscaler={} AllowExternalBackend={} Fsr4SrVariant={} NvngxPath={}", upscaler,
@@ -2741,10 +2755,6 @@ bool Config::FGFollowsGame() const { return !FGEnabled.has_value() && FGCanFollo
 
 bool Config::IsFGEnabled() const
 {
-    // Force DMFG overrides the FG mode
-    if (FGDLSSGForceDMFG.value_or_default() && State::Instance().activeFgOutput == FGOutput::DLSSG)
-        return true;
-
     if (FGFollowsGame())
         return State::Instance().dlssgInputGameEnabled;
 

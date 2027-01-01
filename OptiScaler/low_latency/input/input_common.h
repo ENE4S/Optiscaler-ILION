@@ -84,8 +84,6 @@ class InputCommon
     inline static std::atomic_uint64_t xefg_frame_id = 0;
     // The present any XeFG (also one OptiScaler doesn't own) last sent its XeLL markers on, 0 = never
     inline static std::atomic_uint64_t xefg_marker_present = 0;
-    // Time the output's last sleep took, for XeFG's Dynamic MFG (the frame time it doesn't need)
-    inline static std::atomic<double> last_sleep_ms = 0.0;
 
     static void mark_frame_generation(LowLatencyInput input)
     {
@@ -131,9 +129,6 @@ class InputCommon
 
     // The D3D Reflex or the LatencyFleX 2 output's own reports, with the GPU's times. false for other outputs.
     static bool output_latency(NV_LATENCY_RESULT_PARAMS* latency_params);
-
-    // The time the output slept since the last call, 0 if it didn't
-    static double take_sleep_ms() { return last_sleep_ms.exchange(0.0); }
 
     static InputResult sleep(const InputContext& inputContext, IUnknown* pDevice,
                              std::optional<uint32_t> frame_id = std::nullopt);

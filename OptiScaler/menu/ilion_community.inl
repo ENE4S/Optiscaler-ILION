@@ -183,6 +183,8 @@ static std::string ApiId()
 // La tecnología de una variante del catálogo de escaladores (vacío: no se comparte por perfiles)
 static std::string TechOf(const UpscalerVariant& v)
 {
+    if (!v.custom.empty())
+        return _stricmp(v.custom.c_str(), "D4R") == 0 ? "dlss_d4r" : "";
     if (P::IsDriver(v))
         return "fsr4_driver";
     if (P::IsCommunityLite(v))
@@ -211,6 +213,8 @@ static std::string TechOf(const UpscalerVariant& v)
 // El modelo DLSS que nombra una entrada d4r («DLSS4/Modelo_K» → dlss_k); vacío si no lo nombra
 static std::string D4rModelOf(const UpscalerVariant& v)
 {
+    if (v.preset != 0) // the D4R plugin
+        return v.preset == NVSDK_NGX_DLSS_Hint_Render_Preset_M ? "dlss_m" : v.preset == NVSDK_NGX_DLSS_Hint_Render_Preset_L ? "dlss_l" : "dlss_k";
     if (v.entry == nullptr || v.entry->kind != IlionUpscalers::Kind::D4r)
         return std::string();
     std::wstring key = v.entry->key;

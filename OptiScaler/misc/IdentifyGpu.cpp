@@ -9,6 +9,7 @@
 #include "nvapi/NvApiTypes.h"
 #include <hooks/Amdxc64_Hooks.h>
 #include <proxies/NVNGX_Proxy.h>
+#include <misc/CustomVulkan.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -491,7 +492,10 @@ void IdentifyGpu::updateD3d12Capabilities(D3d12Proxy::PFN_D3D12CreateDevice o_D3
 
                 ComPtr<ID3D12DXVKInteropDevice> vkd3dInterop;
                 if (localDevice && SUCCEEDED(localDevice->QueryInterface(IID_PPV_ARGS(&vkd3dInterop))))
+                {
                     res.isVkd3dProton = true;
+                    CustomVulkan::HookInterop(vkd3dInterop.Get());
+                }
 
                 // Kinda questionable, may need to reconsider
                 if (Config::Instance()->Fsr4GpuSupport.value_or_default() != FSR4Support::None)
@@ -753,6 +757,22 @@ void IdentifyGpu::updateD3d12Capabilities(D3d12Proxy::PFN_D3D12CreateDevice o_D3
             gpuInfo.fsr4ForcedSupport = false;
         }
     }
+}
+
+void IdentifyGpu::ensureFsr4Support()
+{
+    if (hasD3d12Capabilities)
+        return;
+
+    // Other GPUs only get FSR 4 when it's forced
+    if (getPrimaryGpu().vendorId != VendorId::AMD &&
+        Config::Instance()->Fsr4GpuSupport.value_or_default() == FSR4Support::None)
+    {
+        return;
+    }
+
+    D3d12Proxy::Init();
+    updateD3d12Capabilities();
 }
 
 void IdentifyGpu::updateInt8Support(bool sdkSupportsInt8, bool driverSupportsInt8)

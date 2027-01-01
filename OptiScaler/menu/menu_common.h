@@ -86,6 +86,7 @@ class ScopedCard
     bool _hasTitle = false;
 };
 
+// Content belongs inside of the scope, the header has a window of its own that ends with it
 class ScopedCollapsingHeader
 {
   public:
@@ -99,10 +100,17 @@ class ScopedCollapsingHeader
 
         ImGui::PushID(label);
 
-        ImGui::BeginChild("##CollapsingHeaderChild", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY,
-                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        const bool inView = ImGui::BeginChild("##CollapsingHeaderChild", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY,
+                                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
 
-        _headerOpen = IlionTheme::CollapsingHeader(label, flags);
+        // ImGui skips windows that are scrolled out of view and CollapsingHeader always returns false in them. An open
+        // header has to stay open there, otherwise the height of the page could change with the scroll position
+        if (inView || IlionTheme::Tiles::On())
+            _headerOpen = IlionTheme::CollapsingHeader(label, flags);
+        else
+            _headerOpen =
+                ImGui::GetStateStorage()->GetBool(ImGui::GetID(label), (flags & ImGuiTreeNodeFlags_DefaultOpen) != 0);
+
         _active = true;
     }
 
@@ -131,6 +139,7 @@ template <typename T> struct MenuOption
     bool hidden = false;
     std::string note;   // ILION: it can be picked, but this is known about it now: drawn dim beside its name
     std::string accent; // ILION dev.51-exp4: a part of the label drawn in radioactive orange (empty = none)
+    const ImVec4* accentColour = nullptr; // Another colour for that part
 
     MenuOption& set_disabled(bool condition, const std::string& reason = "")
     {
@@ -228,9 +237,8 @@ class MenuCommon
 
     struct RenderMenuContext;
 
-    // ILION: Dynamic MFG of every FG provider (IlionDynamicMfg). compact: Home's short form (switch, target, maximum)
-    static void RenderDynamicMfgPanel(RenderMenuContext& ctx);
-    static void RenderDynamicMfgCard(RenderMenuContext& ctx);
+    // ILION: what the frame generation in use really does (multiplier, FPS, limiter)
+    static void RenderFgState(RenderMenuContext& ctx);
     // ILION: detected UI view, UI drawing options and advanced FG settings (right column of the new interface)
     static bool FgUiAdvancedHasContent(RenderMenuContext& ctx);
     static void RenderFgUiAndAdvanced(RenderMenuContext& ctx);

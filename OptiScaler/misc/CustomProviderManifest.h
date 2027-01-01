@@ -94,4 +94,7 @@ const char* StableName(const std::string& name);
 // DLSSG replacements from custom folders or plugins that the menu lists by themselves: without the ones ILION has an
 // entry of its own for
 std::vector<std::string> ListDlssg();
+
+// d4r's plugin, which has no manifest
+bool IsD4r(const std::string& name);
 } // namespace CustomProviderManifest

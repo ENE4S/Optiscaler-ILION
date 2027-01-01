@@ -103,8 +103,8 @@ static void FeedDoctor(State& state, decltype(Config::Instance()) config, double
     reading.asked = status.requested;
     reading.applied = status.appliedSource == IlionDynamicMfg::AppliedSource::Measured || status.appliedSource == IlionDynamicMfg::AppliedSource::Own ? status.multiplier : 0;
     reading.times = status.ratioX100 / 100.0;
-    // The dynamic modes choose their count: none is asked for
-    if (IlionDynamicMfg::BackendDynamic() || IlionDynamicMfg::DynamicEnabled())
+    // A dynamic mode chooses its count: none is asked for
+    if (IlionDynamicMfg::BackendDynamic())
         reading.asked = reading.applied;
     reading.failed = status.backendError || status.notPresented;
     if (!generating)

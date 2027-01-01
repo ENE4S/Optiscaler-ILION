@@ -18,8 +18,10 @@ UINT64 IFGFeature::StartNewFrame()
 
     if (_lastDispatchedFrame == 0 || (_frameCount - _lastDispatchedFrame) > 2)
     {
-        LOG_WARN("Frame count jumped too much! _frameCount: {}, _lastDispatchedFrame: {}", _frameCount,
-                 _lastDispatchedFrame);
+        // ORBITA: with frame generation off it is every frame, a line on disk each time
+        if (State::Instance().activeFgOutput != FGOutput::Orbita || IsActive())
+            LOG_WARN("Frame count jumped too much! _frameCount: {}, _lastDispatchedFrame: {}", _frameCount,
+                     _lastDispatchedFrame);
 
         _lastDispatchedFrame = _frameCount - 1;
     }
@@ -337,6 +339,21 @@ void IFGFeature::GetInterpolationPos(UINT& left, UINT& top, int index)
         top = 0;
 }
 
+void IFGFeature::ClearInterpolationPos(int index)
+{
+    if (index < 0)
+        index = GetIndex();
+
+    _interpolationLeft[index].reset();
+    _interpolationTop[index].reset();
+}
+
+bool IFGFeature::InputHasSubrects()
+{
+    const auto input = State::Instance().activeFgInput;
+    return input == FGInput::DLSSG || input == FGInput::XeFG;
+}
+
 void IFGFeature::ResetCounters() { _targetFrame = _frameCount; }
 
 void IFGFeature::UpdateTarget()
@@ -363,10 +380,6 @@ void IFGFeature::SetResourceReady(FG_ResourceType type, int index)
 
 UINT IFGFeature::GetInterpolatedFrameCount() const
 {
-    // Dynamic MFG's 1X: no frames generated while the output keeps its count
-    if (_generationOff)
-        return 0;
-
     // ILION: the Vulkan bridge must not report the old synthetic 2x before SDK confirmation
     if (VulkanXeFGDiagnostics::FixActive())
         return VulkanXeFGDiagnostics::ReportedGeneratedFrames();
@@ -374,8 +387,6 @@ UINT IFGFeature::GetInterpolatedFrameCount() const
 }
 
 int IFGFeature::GetMaxInterpolationCount() const { return _maxInterpolationCount; }
-
-bool IFGFeature::GetDMFGSupport() const { return _supportsDMFG; }
 
 void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
 {
@@ -402,6 +413,13 @@ void IFGFeature::FilloutReprojectionData(FilloutData& data, int fIndex)
     std::memcpy(data.cameraPosition, _cameraWarpPosition[fIndex], 3 * sizeof(float));
     data.cameraNear = _cameraNear[fIndex];
     data.cameraFar = _cameraFar[fIndex];
+
+    // The far plane next to an infinite depth is only a placeholder
+    if (IsInfiniteDepth())
+    {
+        data.cameraNear = std::min(_cameraNear[fIndex], _cameraFar[fIndex]);
+        data.cameraFar = std::numeric_limits<float>::infinity();
+    }
 
     data.hasPrevCamera = _frameCount > 1;
     std::memcpy(data.cameraPrevUp, _cameraUp[previousIndex], 3 * sizeof(float));

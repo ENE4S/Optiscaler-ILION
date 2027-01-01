@@ -46,9 +46,18 @@ static ID3D12CommandQueue* currentCommandQueue = nullptr;
 // Queue the FG library's real swapchain presents on, RTSS's D3D11On12 device must use it.
 // Each queue has its own fence, a late signal of one can't satisfy or undo the other's wait
 static ID3D12CommandQueue* fgPresentQueue = nullptr;
+// Only a distinct output queue is positive evidence of ownership. Keep the worker check lock-free.
+static std::atomic<ID3D12CommandQueue*> dedicatedDLSSGPresentQueue { nullptr };
 static ID3D12Fence* presentFence = nullptr;
 static UINT64 presentFenceValue = 0;
 static HANDLE presentFenceEvent = nullptr;
+
+// The detoured vtable entry can also be called on a game-owned Streamline proxy.
+static bool IsOwnDLSSGSwapchain(IUnknown* swapchain)
+{
+    const auto& state = State::Instance();
+    return swapchain != nullptr && state.activeFgOutput == FGOutput::DLSSG && swapchain == state.currentFGSwapchain;
+}
 
 static bool _forcedHdrForXeFG = false;
 static HANDLE _semaphore = nullptr;
@@ -137,9 +146,17 @@ static void SetFGQueues(ID3D12CommandQueue* cq, ID3D12CommandQueue* presentQueue
     currentCommandQueue = cq;
     CreateQueueFence(cq, &resizeFence, &resizeFenceEvent);
 
+    dedicatedDLSSGPresentQueue.store(nullptr, std::memory_order_release);
     SAFE_RELEASE(fgPresentQueue);
     fgPresentQueue = presentQueue;
     CreateQueueFence(presentQueue != cq ? presentQueue : nullptr, &presentFence, &presentFenceEvent);
+    if (State::Instance().activeFgOutput == FGOutput::DLSSG && presentQueue != cq)
+        dedicatedDLSSGPresentQueue.store(presentQueue, std::memory_order_release);
+}
+
+bool FGHooks::IsDedicatedDLSSGPresentQueue(ID3D12CommandQueue* queue)
+{
+    return queue != nullptr && queue == dedicatedDLSSGPresentQueue.load(std::memory_order_acquire);
 }
 
 static bool WaitForQueueIdle(ID3D12CommandQueue* queue, ID3D12Fence* fence, HANDLE fenceEvent, UINT64& fenceValue)
@@ -261,6 +278,17 @@ static bool CheckForFGStatus()
 
         Config::Instance()->FGNvngxReplacement.set_volatile_value(FGNvngxReplacement::None);
         State::Instance().activeFgNvngx = Config::Instance()->FGNvngxReplacement.value_or_default();
+    }
+
+    else if (State::Instance().activeFgOutput == FGOutput::Orbita &&
+             (!Nvngx_FG::isDx12Available() || Nvngx_FG::ActiveType() != FGNvngxReplacement::Custom))
+    {
+        ImGui::InsertNotification({ ImGuiToastType::Error, 20000,
+                                    "\xC3\x93RBITA isn't available\nIts files are missing in OptiScaler\\custom\\ORBITA" });
+
+        LOG_ERROR("ORBITA's files are missing or can't be loaded, disabling FGOutput");
+        Config::Instance()->FGOutput.set_volatile_value(FGOutput::NoFG);
+        State::Instance().activeFgOutput = Config::Instance()->FGOutput.value_or_default();
     }
 
     // The flip meter output only presents, its frames come from a Nvngx replacement
@@ -387,8 +415,13 @@ ULONG FGHooks::FreeOnLastRelease(IUnknown* swapchain, ULONG ownRefs)
     auto wrapper = State::Instance().currentWrappedSwapchain;
 
     ULONG refCount = 0;
-    for (ULONG i = 0; i < ownRefs; i++)
-        refCount = o_FGRelease(swapchain);
+    {
+        StreamlineProxy::ScopedOwnCall ownCall(State::Instance().activeFgOutput == FGOutput::DLSSG);
+        for (ULONG i = 0; i < ownRefs; i++)
+            refCount = o_FGRelease(swapchain);
+    }
+
+    dedicatedDLSSGPresentQueue.store(nullptr, std::memory_order_release);
 
     if (ownRefs > 0 && refCount != 0)
         LOG_WARN("FG swapchain {:X} is still referenced after our last release: {}", (size_t) swapchain, refCount);
@@ -584,7 +617,7 @@ HRESULT FGHooks::CreateSwapChain(IDXGIFactory* pFactory, IUnknown* pDevice, DXGI
         {
             State::Instance().currentFG = new Reprojection_Dx12();
         }
-        else if (State::Instance().activeFgOutput == FGOutput::FlipMeter)
+        else if (PresentsNvngxFrames(State::Instance().activeFgOutput))
         {
             State::Instance().currentFG = new FlipMeterFG_Dx12();
         }
@@ -726,7 +759,7 @@ HRESULT FGHooks::CreateSwapChainForHwnd(IDXGIFactory* pFactory, IUnknown* pDevic
         {
             State::Instance().currentFG = new Reprojection_Dx12();
         }
-        else if (State::Instance().activeFgOutput == FGOutput::FlipMeter)
+        else if (PresentsNvngxFrames(State::Instance().activeFgOutput))
         {
             State::Instance().currentFG = new FlipMeterFG_Dx12();
         }
@@ -1021,6 +1054,7 @@ HRESULT FGHooks::hkSetFullscreenState(IDXGISwapChain* This, BOOL Fullscreen, IDX
 
     if (!borderless)
     {
+        StreamlineProxy::ScopedOwnCall ownCall(IsOwnDLSSGSwapchain(This));
         result = o_FGSCSetFullscreenState(This, Fullscreen, pTarget);
         LOG_DEBUG("Fullscreen: {}, pTarget: {:X}, Result: {:X}", Fullscreen, (size_t) pTarget, (UINT) result);
     }
@@ -1246,6 +1280,7 @@ HRESULT FGHooks::hkResizeBuffers(IDXGISwapChain* This, UINT BufferCount, UINT Wi
     HRESULT result;
     {
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+        StreamlineProxy::ScopedOwnCall ownCall(IsOwnDLSSGSwapchain(This));
         result = o_FGSCResizeBuffers(This, BufferCount, Width, Height, NewFormat, SwapChainFlags);
     }
 
@@ -1451,6 +1486,7 @@ HRESULT FGHooks::hkResizeBuffers1(IDXGISwapChain3* This, UINT BufferCount, UINT 
     HRESULT result;
     {
         ScopedSkipSpoofingGlobal skipSpoofingGlobal {};
+        StreamlineProxy::ScopedOwnCall ownCall(IsOwnDLSSGSwapchain(This));
         _skipResize = true;
 
         // FSR FG proxy doesn't implement ResizeBuffers1, it returns S_OK without resizing.
@@ -1616,6 +1652,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
 
     if (state.isShuttingDown)
     {
+        StreamlineProxy::ScopedOwnCall ownCall(IsOwnDLSSGSwapchain(This));
         if (pPresentParameters == nullptr)
             return o_FGSCPresent(This, SyncInterval, Flags);
         else
@@ -1692,13 +1729,14 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
             {
                 ((IDXGISwapChain4*) This)->GetCurrentBackBufferIndex();
                 const uint32_t frameId = (uint32_t) fg->FrameCount();
-                tokenResult = StreamlineProxy::GetNewFrameToken()(localToken, &frameId);
+                tokenResult = StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), localToken, &frameId);
 
                 if (tokenResult == sl::Result::eOk)
                 {
                     ScopedOptiScalerReflex optiScalerCall {};
-                    StreamlineProxy::PCLSetMarker()(sl::PCLMarker::eRenderSubmitEnd, *localToken);
-                    StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentStart, *localToken);
+                    StreamlineProxy::Call(StreamlineProxy::PCLSetMarker(), sl::PCLMarker::eRenderSubmitEnd,
+                                          *localToken);
+                    StreamlineProxy::Call(StreamlineProxy::PCLSetMarker(), sl::PCLMarker::ePresentStart, *localToken);
                 }
             }
         }
@@ -1754,28 +1792,13 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
         }
     }
 
-    const bool measureDynamicPresent = willPresent && FrameLimit::xeFGDynamicActive();
-    const double dynamicPresentStart = measureDynamicPresent ? Util::MillisecondsNow() : 0.0;
     HRESULT result;
-    const auto presentStart = Util::MillisecondsNow();
-    if (pPresentParameters == nullptr)
-        result = o_FGSCPresent(This, SyncInterval, Flags);
-    else
-        result = o_FGSCPresent1((IDXGISwapChain1*) This, SyncInterval, Flags, pPresentParameters);
-
-    state.lastFGPresentMs = measureDynamicPresent ? Util::MillisecondsNow() - dynamicPresentStart : 0.0;
-    if (measureDynamicPresent && fgFeatureActive && state.currentFG != nullptr)
     {
-        xefg_swapchain_present_status_t status {};
-        bool valid = false;
-        if (result == S_OK && XeFGProxy::GetLastPresentStatus() != nullptr &&
-            state.currentFG->SwapchainContext() != nullptr)
-        {
-            valid = XeFGProxy::GetLastPresentStatus()(
-                        static_cast<xefg_swapchain_handle_t>(state.currentFG->SwapchainContext()), &status) ==
-                    XEFG_SWAPCHAIN_RESULT_SUCCESS;
-        }
-        state.xefgPresentTelemetry.Record(Util::MillisecondsNow(), result == S_OK, valid, status.framesPresented);
+        StreamlineProxy::ScopedOwnCall ownCall(IsOwnDLSSGSwapchain(This));
+        if (pPresentParameters == nullptr)
+            result = o_FGSCPresent(This, SyncInterval, Flags);
+        else
+            result = o_FGSCPresent1((IDXGISwapChain1*) This, SyncInterval, Flags, pPresentParameters);
     }
 
     if (gameQueue != nullptr)
@@ -1812,7 +1835,7 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     if (marksOwnFrame && StreamlineProxy::PCLSetMarker() != nullptr)
     {
         ScopedOptiScalerReflex optiScalerCall {};
-        StreamlineProxy::PCLSetMarker()(sl::PCLMarker::ePresentEnd, *localToken);
+        StreamlineProxy::Call(StreamlineProxy::PCLSetMarker(), sl::PCLMarker::ePresentEnd, *localToken);
     }
 
     // FG Output DLSSG: the FG overlap's pacing. Here Streamline's present (the call above) ran on this thread and
@@ -1828,34 +1851,31 @@ HRESULT FGHooks::FGPresent(IDXGISwapChain* This, UINT SyncInterval, UINT Flags,
     {
         LOG_DEBUG("Calling ReflexSleep");
         ScopedOptiScalerReflex optiScalerCall {};
-        StreamlineProxy::ReflexSleep()(*localToken);
+        StreamlineProxy::Call(StreamlineProxy::ReflexSleep(), *localToken);
 
         const uint32_t nextFrameId = (uint32_t) *localToken + 1;
         sl::FrameToken* nextToken = nullptr;
 
         if (StreamlineProxy::PCLSetMarker() != nullptr &&
-            StreamlineProxy::GetNewFrameToken()(nextToken, &nextFrameId) == sl::Result::eOk)
+            StreamlineProxy::Call(StreamlineProxy::GetNewFrameToken(), nextToken, &nextFrameId) == sl::Result::eOk)
         {
             for (auto marker :
                  { sl::PCLMarker::eSimulationStart, sl::PCLMarker::eSimulationEnd, sl::PCLMarker::eRenderSubmitStart })
-                StreamlineProxy::PCLSetMarker()(marker, *nextToken);
+                StreamlineProxy::Call(StreamlineProxy::PCLSetMarker(), marker, *nextToken);
         }
     }
 
     if (state.swapchainInteropApi == SwapchainInteropApi::None)
         Hudfix_Dx12::PresentEnd();
 
-    // Also with DXVK's DXGI, the limiter in the Vulkan present leaves the FG outputs to this one. ILION: a target cap
-    // ("Use target as cap") is always this limiter's: it counts the real multiplier, Reflex and XeLL pace real frames
+    // Also with DXVK's DXGI, the limiter in the Vulkan present leaves the FG outputs to this one. ILION: ORBITA's cap
+    // is always this limiter's: it counts the real multiplier, Reflex and XeLL pace real frames
     // with the FPS limit only
     if (willPresent && state.activeFgOutput != FGOutput::NoFG &&
         (FrameLimit::targetCapActive() || (!state.reflexLimitsFps && !InputCommon::can_limit_fps())))
     {
         FrameLimit::sleep(fg != nullptr ? fg->IsActive() && !fg->IsPaused() : false);
     }
-
-    if (willPresent)
-        state.lastFGPresentMs = Util::MillisecondsNow() - presentStart;
 
     if ((config->SimulateWaitableObject.value_or_default() ||
          (state.gameEngine == GameEngineType::Unity && state.activeFgOutput == FGOutput::XeFG)) &&
@@ -1899,8 +1919,14 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
     }
 #endif // (XEFG_RESOURCE_REF_LIMIT == 0)
 
-    if (_skipReleaseChecks || State::Instance().currentFGSwapchain != This || State::Instance().isShuttingDown)
+    const auto callRelease = [This]() -> ULONG
+    {
+        StreamlineProxy::ScopedOwnCall ownCall(IsOwnDLSSGSwapchain(This));
         return o_FGRelease(This);
+    };
+
+    if (_skipReleaseChecks || State::Instance().currentFGSwapchain != This || State::Instance().isShuttingDown)
+        return callRelease();
 
     This->AddRef();
 
@@ -1916,10 +1942,10 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
             // The reference kept while preserving was on is ours too
             const ULONG ownRefs = _heldFGSwapchain == This ? 2 : 1;
 
-            if (o_FGRelease(This) == ownRefs)
+            if (callRelease() == ownRefs)
                 return FreeOnLastRelease(This, ownRefs);
         }
-        else if (o_FGRelease(This) == 1)
+        else if (callRelease() == 1)
         {
             ReleaseFGSwapchain(This, FGSwapchainRelease::Force);
             return 0;
@@ -1927,7 +1953,7 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
     }
     else
     {
-        auto refCount = o_FGRelease(This);
+        auto refCount = callRelease();
 
         // FSR FG and XeFG release the kept swapchain with their swapchain context,
         // Streamline with the reference we keep
@@ -1950,7 +1976,7 @@ ULONG FGHooks::hkFGRelease(IUnknown* This)
         }
     }
 
-    return o_FGRelease(This);
+    return callRelease();
 }
 
 void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, FGSwapchainRelease mode)
@@ -2026,6 +2052,9 @@ void FGHooks::ReleaseFGSwapchain(IUnknown* swapchain, FGSwapchainRelease mode)
     }
 
     LOG_DEBUG("FG Swapchain released, clearing currentFGSwapchain");
+    // FreeOnLastRelease clears the queue after o_FGRelease finishes Streamline's destroy callbacks
+    if (mode != FGSwapchainRelease::LastRelease)
+        dedicatedDLSSGPresentQueue.store(nullptr, std::memory_order_release);
     State::Instance().currentFGSwapchain = nullptr;
     _releasedFGSwapchain = nullptr;
     _heldFGSwapchain = nullptr;

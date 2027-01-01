@@ -13,6 +13,7 @@
 
 #include <fsr4/FSR4DriverProviderDx12.h>
 #include <fsr4/FSR4DriverProviderVk.h>
+#include <misc/IdentifyGpu.h>
 #include <fsr4/FSR4Models.h>
 #include <fsr4/FSR4Presets.h>
 #include <fsr4/FSR4VisualVerify.h>
@@ -3466,6 +3467,8 @@ class FfxApiProxy
         std::vector<uint64_t> ids;
         std::vector<const char*> names;
 
+        IdentifyGpu::ensureFsr4Support();
+
         // Driver provided FSR 4 works without the FFX SDK
         auto sdkResult = VULKAN_QuerySdk(nullptr, &sdkQuery.header);
 
@@ -3482,7 +3485,8 @@ class FfxApiProxy
             names.resize(ids.size());
         }
 
-        FSR4DriverProviderVk::AddToVersionList(ids, names, driverListing);
+        auto backend = driverListing == DriverListing::Always ? desc->device : nullptr;
+        FSR4DriverProviderVk::AddToVersionList(ids, names, driverListing, backend);
 
         if (ids.empty() && sdkResult != FFX_API_RETURN_OK)
             return sdkResult;

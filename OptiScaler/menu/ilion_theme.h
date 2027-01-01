@@ -194,6 +194,8 @@ inline ImVec4 LampGreenDim { 0.150f, 0.520f, 0.090f, 1.0f };
 inline ImVec4 LampAmber { 1.000f, 0.690f, 0.000f, 1.0f };
 // ILION dev.51-exp4: radioactive orange, the accent of NVIDIA FG Lite's name in the frame generation selector
 inline ImVec4 RadioactiveOrange { 1.000f, 0.480f, 0.020f, 1.0f };
+// The amber of the comparison's screen: ORBITA's name, wherever it is shown
+inline ImVec4 RadioactiveAmber { 1.000f, 0.720f, 0.100f, 1.0f };
 
 // Text with its first `accent` part in another colour, drawn at pos (the whole text in `colour` when it has no such part)
 inline void AddTextAccent(ImDrawList* draw, ImVec2 pos, ImU32 colour, const char* text, const char* accent, ImU32 accentColour)
@@ -427,6 +429,7 @@ inline void SetShellTheme(int theme)
     shellLight = theme == 4;
     OnAccent = shellLight ? hex(0xF3F4F3) : ImVec4(0.05f, 0.08f, 0.09f, 1.f);
     InfoBlue = shellLight ? hex(0x0B5394) : ImVec4(0.25f, 0.70f, 1.00f, 1.f);
+    RadioactiveAmber = shellLight ? hex(0x8A5A00) : ImVec4(1.f, 0.72f, 0.10f, 1.f); // darker on the white style, to be read
     InfoCyan = shellLight ? hex(0x005F6B) : ImVec4(0.30f, 0.88f, 0.95f, 1.f);
     PilotOn = shellLight ? hex(0x1C8A2B) : ImVec4(0.22f, 1.00f, 0.08f, 1.f);
     PilotOff = shellLight ? hex(0xBB2019) : ImVec4(1.00f, 0.25f, 0.22f, 1.f);

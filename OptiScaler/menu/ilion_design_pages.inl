@@ -99,6 +99,7 @@
         ImGui::BeginDisabled(FfxApiProxy::SrSwitchLocked());
         if (IlionTheme::BeginCombo("##TileFamily", familyNames[upFamily]))
         {
+            RaySignInList();
             for (const int family : order)
                 if (OfferedFamily(catalog, family) && ImGui::Selectable(familyNames[family], family == upFamily))
                     upFamily = family;
@@ -161,7 +162,8 @@
         if (IlionTheme::Tiles::page.index != before)
             return;
         IlionTheme::Tiles::Name(title);
-        TileUnavailable(rayUpscales ? "Ray Reconstruction" : upFamily == FamFsr4 && !IsUpscalerActive(feature) ? Lx("When the game upscales", "Cuando el juego escale", "Quando o jogo escalar", "Когда игра масштабирует")
+        TileUnavailable(RayUpscales() ? Lx("Turn off RR in the game", "Apaga RR en el juego", "Desligue o RR no jogo", "Выключите RR в игре")
+                        : upFamily == FamFsr4 && !IsUpscalerActive(feature) ? Lx("When the game upscales", "Cuando el juego escale", "Quando o jogo escalar", "Когда игра масштабирует")
                                                                          : Lx("Only one", "Modelo único", "Modelo único", "Единственная"));
     };
 
@@ -620,7 +622,7 @@
             };
         };
         const auto times = [&](int n) { return [=]() { IlionDynamicMfg::SetMaxCount(n - 1); }; };
-        const bool dynamic = IlionDynamicMfg::BackendDynamic() || IlionDynamicMfg::DynamicEnabled();
+        const bool dynamic = IlionDynamicMfg::BackendDynamic();
         std::vector<Advice> all;
 
         // The multiplier for the real frames there are
@@ -941,7 +943,7 @@
                           ilionDecides ? Lx("See", "Ver", "Ver", "Открыть") : nullptr))
                 GoTo(1, 1);
         }
-        else if (timed && costLamp.shown > IlionDoctor::Good && rayUpscales)
+        else if (timed && costLamp.shown > IlionDoctor::Good && RayUpscales())
             AdviceRow(0, p, q, middleOf(3), IlionDoctor::Good, Lx("Ray Reconstruction takes longer: it is normal", "Ray Reconstruction tarda más: es normal", "Ray Reconstruction demora mais: é normal", "Ray Reconstruction дольше: это нормально"), nullptr);
         else if (timed && costLamp.shown > IlionDoctor::Good)
             AdviceRow(0, p, q, middleOf(3), costLamp.shown, Lx("It takes long: try another model or version", "Tarda bastante: prueba otro modelo o versión", "Demora bastante: tente outro modelo ou versão", "Долго: попробуйте другую модель"), nullptr);
@@ -1482,7 +1484,7 @@
     };
 
     // What goes in, who generates and how many, in one row; then the switch and the limit; under them how it goes and what
-    // to do about it. The dynamic MFG and the settings of each generator stay in the complete card (Expert)
+    // to do about it. The settings of each generator stay in the complete card (Expert)
     const auto FrameGenPage = [&](ImVec2 p, ImVec2 q)
     {
         const float row = 172.f, second = p.y + row + 16.f, body = second + row + 16.f, half = p.x + (q.x - p.x - 16.f) * 0.5f;
@@ -1493,11 +1495,8 @@
                      [&]()
                      {
                          FgSwitchBlock([&]() { FgPart(1); });
-                         FgSourceBlocks({ "FG Input", "FG Output", "FG Nvngx", "FG Nvngx Replacement" });
-                         if (IlionDynamicMfg::DynamicEnabled())
-                             IlionTheme::Tiles::page.group = Lx("Dynamic MFG is on", "MFG dinámico activo", "MFG dinâmico ativo", "Динамический MFG включён");
+                         FgSourceBlocks({ "FG Input", "FG Output", "FG Nvngx", "FG Nvngx Replacement", "XeMFG variant" });
                          FgPart(2);
-                         IlionTheme::Tiles::page.group.clear();
                          LimitBlock();
                          VsyncBlock();
                      },
@@ -1509,9 +1508,7 @@
         TilePage("##TilesFgSource", p, ImVec2(q.x, p.y + row),
                  [&]()
                  {
-                     FgSourceBlocks({ "FG Input", "FG Output", "FG Nvngx", "FG Nvngx Replacement" });
-                     if (IlionDynamicMfg::DynamicEnabled())
-                         IlionTheme::Tiles::page.group = Lx("DYNAMIC MFG IS ON", "MFG DINÁMICO ACTIVO", "MFG DINÂMICO ATIVO", "ДИНАМИЧЕСКИЙ MFG ВКЛЮЧЁН");
+                     FgSourceBlocks({ "FG Input", "FG Output", "FG Nvngx", "FG Nvngx Replacement", "XeMFG variant" });
                      FgPart(2);
                  },
                  4);

@@ -7,6 +7,11 @@
 class Reproject;
 struct FilloutData;
 
+namespace sl
+{
+struct Constants;
+}
+
 enum class FG_Flags : uint64_t
 {
     Async,
@@ -35,6 +40,14 @@ enum FG_ResourceType : uint32_t
     Color, // Hudless + UI
 
     ResourceTypeCOUNT
+};
+
+// Set for distortion fields from Streamline: value * scale + bias is an offset in the units of the game's motion
+// vectors, RG from distorted to undistorted and BA back. The ones from FFX don't have it, those are RG only and in UVs
+struct FG_DistortionFormat
+{
+    float scale = 1.0f;
+    float bias = 0.0f;
 };
 
 enum class FG_ResourceValidity : uint32_t
@@ -79,9 +92,7 @@ class IFGFeature
     UINT64 _lastFGFrame = 0;
     bool _waitingNewFrameData = false;
     int _framesToInterpolate = -1;
-    bool _generationOff = false; // Dynamic MFG 1X: frame generation switched off, the count above kept
     int _maxInterpolationCount = 1;
-    bool _supportsDMFG = false;
 
     bool _isActive = false;
     UINT64 _targetFrame = 0;
@@ -114,6 +125,9 @@ class IFGFeature
         pObject->Release();
         pObject = (T*) real;
     }
+
+    // Resources come with the part of their texture the game uses, the other inputs only give a size
+    static bool InputHasSubrects();
 
     int GetDispatchIndex(UINT64& willDispatchFrame);
     UINT64 NextDispatchFrame();
@@ -188,16 +202,20 @@ class IFGFeature
                                           const float cameraRight[3], const float cameraForward[3], bool live = false,
                                           float* warpPosition = nullptr);
 
+    // A Streamline game's own constants of the current frame, for the output that goes to Streamline again
+    virtual void SetGameConstants(const sl::Constants& constants) {}
+
     void SetFrameTimeDelta(double delta, int index = -1);
     void SetReset(UINT reset, int index = -1);
     void SetInterpolationRect(UINT64 width, UINT height, int index = -1);
     void GetInterpolationRect(UINT64& width, UINT& height, int index = -1);
     void SetInterpolationPos(UINT left, UINT top, int index = -1);
     void GetInterpolationPos(UINT& left, UINT& top, int index = -1);
+    // Back to not knowing it, outputs center the rect then
+    void ClearInterpolationPos(int index = -1);
     void SetResourceReady(FG_ResourceType type, int index = -1);
     UINT GetInterpolatedFrameCount() const;
     int GetMaxInterpolationCount() const;
-    bool GetDMFGSupport() const;
 
     void ResetCounters();
     void UpdateTarget();

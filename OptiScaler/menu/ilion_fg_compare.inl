@@ -192,7 +192,7 @@ static void FeedFgCompare(State& state, double nowMs, bool menuOpen)
     {
         lastCheck = nowMs;
         failed = IlionDynamicMfg::Get().backendError;
-        dynamic = IlionDynamicMfg::BackendDynamic() || IlionDynamicMfg::DynamicEnabled();
+        dynamic = IlionDynamicMfg::BackendDynamic();
     }
 
     IlionFgCompare::Input in;
@@ -566,7 +566,7 @@ static float DrawFgCompareTable(ImDrawList* draw, const ImVec2& pos, float width
         const bool used = i < (int) c.columns.size();
         std::string name = used ? c.columns[(size_t) i].provider : std::string("\xC2\xB7 \xC2\xB7 \xC2\xB7");
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return ch < 128 ? (char) std::toupper(ch) : (char) ch; });
-        screen.Text(screen.font, fs, cx + side, y, room, used ? screen.white : screen.dim, name, 2);
+        screen.Text(screen.font, fs, cx + side, y, room, !used ? screen.dim : name == Orbita::kTitle ? screen.amber : screen.white, name, 2);
         draw->AddLine(ImVec2(cx, y), ImVec2(cx, pos.y + height - pad), screen.rule);
     }
     y += line * 1.15f;
@@ -724,8 +724,6 @@ static void RenderCompareMultiplier(float room)
             ImGui::SameLine(0.0f, gap);
         if (!CompareKey(count == 0 ? StrFmt("%s###fgCmp0", off).c_str() : StrFmt("%dX###fgCmp%d", count + 1, count).c_str(), now == count, count == 0 ? offWidth : width))
             continue;
-        if (count > 0 && IlionDynamicMfg::DynamicEnabled())
-            IlionDynamicMfg::SetDynamicEnabled(false); // a fixed multiplier was chosen
         config->FGDLSSGOverrideInterpolationCount = count;
         StreamlineHooks::requestDlssgOptionsUpdate(count == 0 ? "FG off" : "multiplier");
         fgRun.end = FgCompareRun::End::None;
@@ -789,8 +787,6 @@ static void RenderCompareKeys(State& state, bool blocked)
         IlionTheme::SameLineIfFits(all.c_str());
         if (IlionTheme::LampButton((all + "###fgCompareAll").c_str(), IlionTheme::Lamp::Green))
         {
-            if (IlionDynamicMfg::DynamicEnabled())
-                IlionDynamicMfg::SetDynamicEnabled(false);
             std::vector<int> steps;
             for (int count = 1; count <= limit; count++)
                 steps.push_back(count);

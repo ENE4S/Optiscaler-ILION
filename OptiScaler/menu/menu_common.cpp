@@ -22,6 +22,7 @@
 #include <fsr4/FSR4DriverProviderVk.h>
 #include <hooks/Vulkan_Hooks.h>
 #include <misc/HwTelemetry.h>
+#include <misc/Orbita.h>
 #include <misc/IlionBenchmark.h>
 #include <misc/IlionAdvisor.h>
 #include <misc/IlionDynamicMfg.h>
@@ -119,6 +120,7 @@ static ImVec4 SdrColors[ImGuiCol_COUNT];
 
 static bool inputMenu = false;
 static bool inputFG = false;
+static bool inputOrbitaMode = false; // ORBITA: x2, x3, dynamic
 static bool fgHotkeyLeftDefault = false; // FG hotkey temporarily overrode Default (follow game)
 
 // ILION dev.58: the FG key's switch, also used by the Home of the new interface. Only while there is an FG input and
@@ -317,8 +319,6 @@ static bool shellSimple = false;                // ILION dev.71: the new interfa
 static bool shellCompact = false;               // ILION dev.73: the new interface draws its Compact presentation
 static bool shellSputnik = false;              // ILION: SPUTNIK draws the shared controls in its grid: each name above its control,
                                                 // every control as wide as its column
-static int dmfgPart = 0; // ILION: RenderDynamicMfgPanel in Full's Frame Gen: 1 its controls, 2 its state, 0 all
-static bool shellFgSplit = false; // ILION: the layout drawn has "@fg_state": the Dynamic MFG card keeps its controls only
 static bool shellActive = false;                // ILION dev.58: the new interface is drawing, in its single (Advanced) mode
 static bool shellSettingsTag = false;           // ILION dev.59: the cards drawn now change settings (marked on their name)
 static bool shellHidesUpscalerDiag = false;     // ILION dev.60: Upscaling shows its settings; DLL path and diagnostics are in Status
@@ -375,6 +375,9 @@ static bool UiDesignShown(Config* config)
 
 // ILION 1.5.0: the interface that has Ray Reconstruction (OpenRR), menu/ilion_openrr_panel.inl
 static bool OpenRrUiAllowed(Config* config);
+
+// D4R's own settings, menu/ilion_openrr_panel.inl
+static void RenderD4rSettings();
 
 static void DedupeSrVariants(std::vector<FfxApiProxy::SrVariant>& list);
 
@@ -858,6 +861,9 @@ static void SetConfiguredUpscaler(Upscaler upscaler)
 {
     auto config = Config::Instance();
 
+    // A regular upscaler: the name of one added by a plugin or a 'custom' folder would be saved in its place
+    CustomProviders::NameSetting(State::Instance().api).reset();
+
     switch (State::Instance().api)
     {
     case DX11:
@@ -901,10 +907,16 @@ static std::optional<IlionUpscalers::Entry> ActiveSrEntry(const std::wstring& sr
     return cachedEntry;
 }
 
+#include "ilion_d4r_models.inl"
+
 static std::string UpscalerLabel(IFeature* feature)
 {
     if (feature == nullptr)
         return Tr("None");
+
+    // ILION: D4R says the version of NVIDIA's file; what people look for is which DLSS it is
+    if (D4rFeature(feature))
+        return D4rModelName(D4rPresetRunning());
 
     const auto version = StrFmt("%u.%u.%u", feature->Version().major, feature->Version().minor, feature->Version().patch);
     const auto type = feature->GetUpscalerType();
@@ -981,6 +993,12 @@ struct UpscalerStatus
     bool active = false;   // FFX: its dll executed the last upscale. d4r: NGX accepted its evaluations
 };
 
+// The upscaler of a plugin or a 'custom' folder that is chosen for the API in use, empty for a regular one
+static std::string CustomChosen()
+{
+    return CustomProviders::Selected(State::Instance().api, ConfiguredUpscaler());
+}
+
 static UpscalerStatus StatusOf(const IlionUpscalers::Entry* entry, IFeature* feature)
 {
     auto config = Config::Instance();
@@ -1012,7 +1030,7 @@ static UpscalerStatus StatusOf(const IlionUpscalers::Entry* entry, IFeature* fea
         // ILION: on DX12 too only while FSR is the upscaler in use - its dll stays loaded when XeSS or another
         // runs, and the list ignores a click on an entry that is chosen and loaded (going back to the default FSR 4
         // after XeSS did nothing)
-        const bool ffxInUse = RunsSwitchedFfx(ConfiguredUpscaler());
+        const bool ffxInUse = RunsSwitchedFfx(ConfiguredUpscaler()) && CustomChosen().empty();
         status.selected = !dlssChosen && !nativeDlssChosen && ffxInUse && _wcsicmp(saved.c_str(), key.c_str()) == 0 &&
                           (State::Instance().api == DX12 || ConfiguredUpscaler() == Upscaler::FFX_on12);
         // ILION 1.5: the AMD driver entry runs through the default dll's version list (upstream's driver provider)
@@ -1160,6 +1178,7 @@ static void SelectUpscaler(const IlionUpscalers::Entry* entry)
     config->NVNGX_DLSS_Library = entry->path;
     config->DLSSFeaturePath = entry->path;
     config->Dx12Upscaler = Upscaler::DLSS;
+    config->CustomUpscaler.reset();
     config->SaveUpscalerChoice();
 
     if (loaded)
@@ -1203,11 +1222,56 @@ static UpscalerStatus BackendStatus(Upscaler upscaler, IFeature* feature)
 {
     UpscalerStatus status;
     // ILION: DLSS saved with AllowExternalBackend is d4r's entry, not native DLSS
-    status.selected = ConfiguredUpscaler() == upscaler &&
+    status.selected = ConfiguredUpscaler() == upscaler && CustomChosen().empty() &&
                       !(upscaler == Upscaler::DLSS && Config::Instance()->DLSSAllowExternalBackend.value_or_default());
-    status.loaded = feature != nullptr && feature->GetUpscalerType() == upscaler;
+    status.loaded = feature != nullptr && feature->GetUpscalerType() == upscaler && feature->CustomName().empty();
     status.active = status.loaded && feature->FrameCount() > 0;
     return status;
+}
+
+// An upscaler added by an ASI plugin (d4r 0.2's D4R) or a 'custom' folder: its name tells it from the regular one of
+// the same type
+static UpscalerStatus CustomStatus(const std::string& name, Upscaler upscaler, IFeature* feature, uint32_t preset = 0)
+{
+    UpscalerStatus status;
+    status.selected = ConfiguredUpscaler() == upscaler && _stricmp(CustomChosen().c_str(), name.c_str()) == 0;
+    status.loaded = feature != nullptr && feature->GetUpscalerType() == upscaler &&
+                    _stricmp(feature->CustomName().c_str(), name.c_str()) == 0;
+    if (preset != 0) // one of D4R's models
+    {
+        status.selected = status.selected && D4rPresetChosen() == preset;
+        status.loaded = status.loaded && D4rPresetRunning() == preset;
+    }
+    status.active = status.loaded && feature->FrameCount() > 0;
+    return status;
+}
+
+// preset: the model of D4R, 0 with any other
+static void SelectCustom(const std::string& name, Upscaler upscaler, uint32_t preset = 0)
+{
+    auto config = Config::Instance();
+
+    if (FfxApiProxy::SrSwitchLocked())
+        return;
+
+    if (config->DLSSAllowExternalBackend.value_or_default())
+        config->DLSSAllowExternalBackend = false;
+
+    SetConfiguredUpscaler(upscaler);
+    CustomProviders::NameSetting(State::Instance().api) = name;
+    if (preset != 0)
+    {
+        // The model is asked as OptiScaler's preset for every quality mode, which D4R follows; one left in its own tab wins
+        config->RenderPresetOverride = true;
+        config->RenderPresetForAll = preset;
+        for (auto* quality : { &config->RenderPresetDLAA, &config->RenderPresetUltraQuality, &config->RenderPresetQuality,
+                               &config->RenderPresetBalanced, &config->RenderPresetPerformance, &config->RenderPresetUltraPerformance })
+            quality->reset();
+        config->DeleteRawValue("Plugin.D4R", "Model");
+    }
+    config->SaveUpscalerChoice(); // before it is created: D4R reads the ini itself
+    State::Instance().newBackend = upscaler;
+    MARK_ALL_BACKENDS_CHANGED();
 }
 
 // FSR 3.1 in DX12: a provider of the FFX dll in use, picked by its index, as OptiScaler's FFX upscaler list does it
@@ -1325,6 +1389,8 @@ struct UpscalerVariant
     bool vkDirect = false; // through ILION's own provider of amdvkffx64, not handed over by amd_fidelityfx_vk.dll
     int family = 0;        // FamilyId
     std::string shortName; // ILION 1.5 beta 7: what the closed combo shows, when it differs from the name
+    std::string custom;    // name of an upscaler added by a plugin or a 'custom' folder; backend is what it runs as
+    uint32_t preset = 0;   // the model, when that upscaler is D4R
 };
 
 // Every upscaler of every family with its state, as the selector shows them (ILION dev.57: the catalogue of the
@@ -1458,6 +1524,36 @@ static UpscalerCatalog GatherUpscalers(IFeature* feature)
             builtIns.push_back({ FamDlss4, Upscaler::DLSS_on12, "DLSS (DX12 interop)", nullptr });
     }
 
+    // ILION: upscalers added by an ASI plugin (D4R) or a 'custom' folder. Read once a second, folders are looked up
+    static std::vector<std::pair<std::string, Upscaler>> customs;
+    static ULONGLONG customsTick = 0;
+    static API customsApi = api;
+
+    if (customsTick == 0 || customsApi != api || GetTickCount64() - customsTick > 1000)
+    {
+        customs.clear();
+        std::vector<std::string> names;
+
+        for (auto kind : { CustomProviders::Kind::Ffx, CustomProviders::Kind::FfxVk, CustomProviders::Kind::Dlss })
+            for (const auto& name : CustomProviders::List(kind))
+                if (!CustomProviders::Contains(names, name))
+                    names.push_back(name);
+
+        // The first one is how the name runs when it is read from the ini
+        for (const auto& name : names)
+            if (const auto upscalers = CustomProviders::Upscalers(name, api); !upscalers.empty() && (!IsD4r(name) || D4rGpu()))
+                customs.push_back({ name, upscalers[0] });
+
+        customsApi = api;
+        customsTick = GetTickCount64();
+    }
+
+    const auto customFamily = [](Upscaler upscaler)
+    { return upscaler == Upscaler::DLSS || upscaler == Upscaler::DLSS_on12 ? FamDlss4 : FamFfx; };
+
+    for (const auto& [name, upscaler] : customs)
+        present[customFamily(upscaler)] = true;
+
     for (const auto& builtIn : builtIns)
         present[builtIn.family] = true;
 
@@ -1487,6 +1583,9 @@ static UpscalerCatalog GatherUpscalers(IFeature* feature)
 
     for (const auto& builtIn : builtIns)
         consider(builtIn.family, BackendStatus(builtIn.backend, feature));
+
+    for (const auto& [name, upscaler] : customs)
+        consider(customFamily(upscaler), CustomStatus(name, upscaler, feature));
 
     if (fsr31Index >= 0)
         consider(FamFsr31, FfxProviderStatus(fsr31Index, feature));
@@ -1598,6 +1697,34 @@ static UpscalerCatalog GatherUpscalers(IFeature* feature)
         variants.push_back(variant);
     }
 
+    for (const auto& [name, upscaler] : customs)
+    {
+        if (IsD4r(name))
+        {
+            for (const auto& model : kD4rModels)
+            {
+                Variant variant { nullptr, upscaler, false, model.name, CustomStatus(name, upscaler, feature, model.preset) };
+                variant.family = customFamily(upscaler);
+                variant.custom = name;
+                variant.preset = model.preset;
+                variant.shortName = model.shortName;
+                if (D4rPreset(model.preset) != model.preset)
+                {
+                    variant.usable = false;
+                    variant.reason = ShellText("DLSS 4.5 needs a Radeon RX 7000 or newer", "DLSS 4.5 necesita una Radeon RX 7000 o posterior",
+                                               "O DLSS 4.5 precisa de uma Radeon RX 7000 ou mais recente", "Для DLSS 4.5 нужна Radeon RX 7000 или новее");
+                }
+                variants.push_back(variant);
+            }
+            continue;
+        }
+
+        Variant variant { nullptr, upscaler, false, name, CustomStatus(name, upscaler, feature) };
+        variant.family = customFamily(upscaler);
+        variant.custom = name;
+        variants.push_back(variant);
+    }
+
     // With AMD's installed driver in the list, its entry runs the Vulkan provider itself (one entry per driver)
     const bool driverListed = std::any_of(entries.begin(), entries.end(),
                                           [](const IlionUpscalers::Entry& e) { return e.key == L"FSR4/AMD driver"; });
@@ -1638,7 +1765,17 @@ static UpscalerCatalog GatherUpscalers(IFeature* feature)
 // Chooses one upscaler of the catalogue, by the way it switches
 static void ChooseUpscalerVariant(const UpscalerVariant& variant)
 {
-    if (variant.ffxIndex >= 0)
+    // It is saved, but nobody would see a change
+    if (RayUpscales())
+        ImGui::InsertNotification({ ImGuiToastType::Warning, 9000, "%s",
+                                    ShellText("Saved. It starts when you turn off Ray Reconstruction in the game's graphics settings.",
+                                              "Guardado. Empezará cuando apagues Ray Reconstruction en los gráficos del juego.",
+                                              "Salvo. Começa quando você desligar o Ray Reconstruction nos gráficos do jogo.",
+                                              "Сохранено. Заработает, когда вы выключите Ray Reconstruction в настройках графики игры.") });
+
+    if (!variant.custom.empty())
+        SelectCustom(variant.custom, variant.backend, variant.preset);
+    else if (variant.ffxIndex >= 0)
         SelectFfxProvider(variant.ffxIndex);
     else if (variant.backend != Upscaler::Reset)
         SelectBackend(variant.backend);
@@ -1674,6 +1811,18 @@ static void UpscalerVariantTip(const UpscalerVariant& variant)
     {
         WrappedTooltip("%s", Tr("FSR 4 of AMD's Vulkan driver, native Vulkan, as amd_fidelityfx_vk.dll lists it and hands "
                                 "the upscale over. Switches while the game runs."));
+        return;
+    }
+
+    if (variant.preset != 0)
+    {
+        WrappedTooltip("%s", D4rModelTip(variant.preset).c_str());
+        return;
+    }
+
+    if (!variant.custom.empty())
+    {
+        WrappedTooltip("%s", Tr("Switches while the game runs."));
         return;
     }
 
@@ -1789,6 +1938,7 @@ static void DrawUpscalerSelector(IFeature* feature, float scale, const char* id)
 
     if (IlionTheme::BeginCombo(TrL("Upscaler##IlionFamily"), familyNames[family]))
     {
+        RaySignInList();
         for (int i = 0; i < FamCount; i++)
         {
             if (present[i] && ImGui::Selectable(familyNames[i], family == i))
@@ -1830,10 +1980,11 @@ static void DrawUpscalerSelector(IFeature* feature, float scale, const char* id)
 
     if (IlionTheme::BeginCombo(TrL("##IlionVariant"), preview.c_str()))
     {
+        RaySignInList();
         for (const auto& variant : variants)
         {
             const char* word = StatusWord(variant.status);
-            auto label = variant.name;
+            auto label = variant.name + D4rModelUse(variant.preset);
 
             if (*word != 0)
                 label += StrFmt("  [%s]", Tr(word));
@@ -1923,6 +2074,8 @@ static const char* NvngxFgName(FGNvngxReplacement provider, bool chosen = false)
     {
         // ILION: an external provider under its own name, the one of its folder
         const auto name = chosen ? State::Instance().fgNvngxCustom : Nvngx_FG::ActiveCustomName();
+        if (_stricmp(name.c_str(), Orbita::kEngine) == 0)
+            return Orbita::kTitle;
         return name.empty() ? "DLSSG" : CustomProviderManifest::StableName(name);
     }
     default:
@@ -1958,7 +2111,7 @@ static void DrawCustomFgState(bool home)
                                                                             : warn,
                 CustomFgStatusText(status).c_str());
 
-    if (home)
+    if (home || _stricmp(name.c_str(), Orbita::kEngine) == 0)
         return;
 
     WrappedText(ImGui::GetStyle().Colors[ImGuiCol_TextDisabled],
@@ -2125,6 +2278,9 @@ static void DrawPluginTabs(bool xmx)
             continue;
         if (!xmx && !fakeMichauTab && (_stricmp(tabs[i].name.c_str(), "dlssg-to-xefg") == 0 ||
                                        _stricmp(tabs[i].plugin.c_str(), "dlssg-to-xefg") == 0))
+            continue;
+        // ILION: D4R's models are in the list of versions and the rest of its settings beside them (RenderD4rSettings)
+        if (IsD4r(tabs[i].plugin))
             continue;
         // ILION: an external provider's own settings only while it is the generator in use
         if (CustomProviderManifest::Get(tabs[i].plugin).present &&
@@ -2724,6 +2880,8 @@ void MenuCommon::UpdateManualInput(HWND targetHwnd)
         CheckShortcut(config->ShortcutKey.value_or_default(), inputMenu, "Menu key pressed, will be switching menu");
         CheckShortcut(config->FpsShortcutKey.value_or_default(), inputFps, "Menu key pressed, will be switching FPS");
         CheckShortcut(config->FGShortcutKey.value_or_default(), inputFG, "Menu key pressed, will be switching FG mode");
+        if (FlipMeterFG_Dx12::OwnGenerator())
+            CheckShortcut(config->OrbitaModeKey.value_or_default(), inputOrbitaMode, "ORBITA mode key pressed");
         CheckShortcut(config->FpsCycleShortcutKey.value_or_default(), inputFpsCycle,
                       "Menu key pressed, will be switching FPS mode");
     }
@@ -3296,6 +3454,7 @@ void MenuCommon::RenderUpscalerCombo(const API api, Upscaler currentUpscaler, co
         if (ImGui::Selectable(label.c_str(), currentUpscaler == entry.upscaler))
         {
             State::Instance().newBackend = entry.upscaler;
+            CustomProviders::NameSetting(api).reset(); // a regular one, never saved under a plugin's name
 
             // Switching to FFX starts with the newest one
             if (entry.ffxIndex >= 0 && currentUpscaler != entry.upscaler)
@@ -3654,19 +3813,22 @@ void MenuCommon::PopulateCombo(const std::string& name, TStorage& currentValue,
     // Find the label for the currently selected item
     std::string preview = Tr("Unknown");
     std::string previewAccent;
+    const ImVec4* accentColour = &IlionTheme::RadioactiveOrange;
     for (const auto& opt : options)
     {
         if (opt.value == currentVal)
         {
             preview = IlionTheme::shell ? ShortComboPreview(opt.label) : opt.label;
             previewAccent = preview == opt.label ? opt.accent : std::string();
+            if (opt.accentColour != nullptr)
+                accentColour = opt.accentColour;
             break;
         }
     }
 
     // ILION: names, options and their tips in the language of the menu, the English label stays the id
     if (IlionTheme::BeginCombo(TrL(name.c_str()), Tr(preview.c_str()), 0, nullptr,
-                               previewAccent.empty() ? nullptr : previewAccent.c_str(), &IlionTheme::RadioactiveOrange))
+                               previewAccent.empty() ? nullptr : previewAccent.c_str(), accentColour))
     {
         for (const auto& opt : options)
         {
@@ -3722,7 +3884,7 @@ void MenuCommon::PopulateCombo(const std::string& name, TStorage& currentValue,
                 if (ImGui::Selectable(("##" + opt.label).c_str(), isSelected, 0, ImVec2(0.0f, ImGui::CalcTextSize(text).y)))
                     currentValue = opt.value;
                 IlionTheme::AddTextAccent(ImGui::GetWindowDrawList(), textPos, ImGui::GetColorU32(ImGuiCol_Text), text,
-                                          opt.accent.c_str(), ImGui::GetColorU32(IlionTheme::RadioactiveOrange));
+                                          opt.accent.c_str(), ImGui::GetColorU32(opt.accentColour != nullptr ? *opt.accentColour : IlionTheme::RadioactiveOrange));
             }
 
             // Show tooltip for the individual item if it exists
@@ -7994,8 +8156,38 @@ static void UpdateHardwareTelemetry(decltype(Config::Instance()) config, bool pa
 
 // Rows of the vertical overlay of the industrial theme: the label at the left, the value with its unit against
 // the right edge of a column of a fixed width.
+struct OverlayPart
+{
+    std::string text;
+    const ImVec4* color = nullptr;
+};
+
+// The column keeps its width: a value too long for it is drawn smaller, in the same line. False when it fits
+static bool OverlayValueSmaller(const char* label, const std::vector<OverlayPart>& parts, float valueWidth, float width)
+{
+    const float room = width - ImGui::CalcTextSize(label).x - ImGui::CalcTextSize("  ").x;
+    if (valueWidth <= room || room <= 0.0f)
+        return false;
+
+    ImGui::TextDisabled("%s", label);
+    ImFont* font = ImGui::GetFont();
+    const float full = ImGui::GetFontSize(), size = full * std::max(room / valueWidth, 0.5f);
+    const ImVec2 row = ImGui::GetItemRectMin();
+    float x = row.x + width - valueWidth * size / full;
+    for (const auto& part : parts)
+    {
+        ImGui::GetWindowDrawList()->AddText(font, size, ImVec2(x, row.y + (full - size) * 0.5f),
+                                            part.color != nullptr ? ImGui::GetColorU32(*part.color) : ImGui::GetColorU32(ImGuiCol_Text), part.text.c_str());
+        x += font->CalcTextSizeA(size, FLT_MAX, 0.0f, part.text.c_str()).x;
+    }
+    return true;
+}
+
 static void OverlayRow(const char* label, const std::string& value, float width, const ImVec4* valueColor = nullptr)
 {
+    if (OverlayValueSmaller(label, { { value, valueColor } }, ImGui::CalcTextSize(value.c_str()).x, width))
+        return;
+
     ImGui::TextDisabled("%s", label);
     ImGui::SameLine(ImGui::GetStyle().WindowPadding.x + width - ImGui::CalcTextSize(value.c_str()).x);
 
@@ -8006,12 +8198,7 @@ static void OverlayRow(const char* label, const std::string& value, float width,
 }
 
 // A row whose value is made of pieces, each one in its own colour or in the one of the text. The pieces together
-// take the place and the alignment the whole value would.
-struct OverlayPart
-{
-    std::string text;
-    const ImVec4* color = nullptr;
-};
+// take the place and the alignment the whole value would (OverlayPart, above).
 
 // ILION v1.4.0: the Frame Gen value of the overlay in pieces: the technology in the colour of its maker (Intel blue for
 // XeFG / XeMFG, AMD red for the FidelityFX ones, NVIDIA green for DLSSG and FG Lite), the multiplier in the overlay's
@@ -8019,12 +8206,14 @@ struct OverlayPart
 static std::vector<OverlayPart> FgOverlayParts(const std::string& tech, const std::string& mult, const std::string& note,
                                                const ImVec4* multColour)
 {
-    static ImVec4 intel, amd, nvidia;
+    static ImVec4 intel, amd, nvidia, orbita;
+    orbita = toneMapColor(ImVec4(1.f, 0.72f, 0.10f, 1.f)); // the overlay is dark in every style
     intel = toneMapColor(IlionTheme::InfoBlue);
     amd = toneMapColor(IlionTheme::ShellPal::Red);
     nvidia = toneMapColor(ImVec4(0.46f, 0.73f, 0.0f, 1.0f));
 
-    const ImVec4* techColour = tech.find("Xe") != std::string::npos                                ? &intel
+    const ImVec4* techColour = tech == Orbita::kTitle                                              ? &orbita
+                               : tech.find("Xe") != std::string::npos                              ? &intel
                                : tech == "DLSSG" || tech == "FG Lite"                              ? &nvidia
                                : tech == "Enabler" || tech == "Nukems" || tech == "FFX" || tech == "Combo" ? &amd
                                                                                                     : nullptr;
@@ -8042,6 +8231,9 @@ static void OverlayRowParts(const char* label, const std::vector<OverlayPart>& p
 
     for (const auto& part : parts)
         valueWidth += ImGui::CalcTextSize(part.text.c_str()).x;
+
+    if (OverlayValueSmaller(label, parts, valueWidth, width))
+        return;
 
     ImGui::TextDisabled("%s", label);
     ImGui::SameLine(ImGui::GetStyle().WindowPadding.x + width - valueWidth);
@@ -8211,14 +8403,21 @@ static void DrawDesignOverlayHead(float width, const std::string& shown, double 
     const float bigWidth = font->CalcTextSizeA(big, FLT_MAX, 0.0f, shown.c_str()).x;
     text(big, ImVec2(p.x, p.y - fs * 0.35f), rate > 0.0 ? IlionTheme::FpsBand(rate) : IlionTheme::ShellPal::Text2, shown.c_str());
     text(fs, ImVec2(p.x + bigWidth + fs * 0.35f, p.y + fs * 1.55f), IlionTheme::ShellPal::Text2, "FPS");
+    // Both names end at the same place, left of the longest value ("DIN 160"). With no room for it beside the rate, the
+    // values are drawn smaller
+    const std::string baseText = base > 0.0 ? StrFmt("%.0f", base) : std::string();
+    const auto measure = [&](float size, const char* what) { return font->CalcTextSizeA(size, FLT_MAX, 0.0f, what).x; };
+    const float room = width - bigWidth - fs * 1.45f - measure(fs, "FPS") - measure(fs, "Frame Gen");
+    const float longest = std::max(measure(fs * 1.3f, baseText.c_str()), measure(fs * 1.3f, multiplier.c_str()));
+    const float valueSize = fs * 1.3f * (longest > room ? std::max(room / longest, 0.5f) : 1.0f);
+    const float nameEnd = p.x + width - std::max(fs * 4.0f, longest * valueSize / (fs * 1.3f) + fs * 0.6f);
     const auto side = [&](float y, const char* name, const std::string& value, const ImVec4& colour)
     {
-        const float size = fs * 1.3f, valueWidth = font->CalcTextSizeA(size, FLT_MAX, 0.0f, value.c_str()).x;
-        text(size, ImVec2(p.x + width - valueWidth, y), colour, value.c_str());
-        text(fs, ImVec2(p.x + width - fs * 4.0f - font->CalcTextSizeA(fs, FLT_MAX, 0.0f, name).x, y + fs * 0.22f), IlionTheme::ShellPal::Text2, name);
+        text(valueSize, ImVec2(p.x + width - measure(valueSize, value.c_str()), y + (fs * 1.3f - valueSize) * 0.5f), colour, value.c_str());
+        text(fs, ImVec2(nameEnd - measure(fs, name), y + fs * 0.22f), IlionTheme::ShellPal::Text2, name);
     };
     if (base > 0.0)
-        side(p.y + fs * 0.05f, "Base", StrFmt("%.0f", base), IlionTheme::FpsBand(base));
+        side(p.y + fs * 0.05f, "Base", baseText, IlionTheme::FpsBand(base));
     if (!multiplier.empty())
         side(p.y + fs * 1.4f, "Frame Gen", multiplier, IlionTheme::MultiplierTone(MultiplierOf(multiplier)));
 
@@ -8847,6 +9046,23 @@ void MenuCommon::HandleMenuShortcuts(RenderMenuContext& ctx)
                 ToggleGameDlssg();
             else if (CanToggleFrameGeneration(state))
                 ToggleFrameGeneration(state, config);
+        }
+
+        // ORBITA with its own clock: x2, x3, dynamic
+        if (std::exchange(inputOrbitaMode, false) && FlipMeterFG_Dx12::OwnGenerator() && CanToggleFrameGeneration(state))
+        {
+            fgHotkeyLeftDefault = false;
+            config->FGEnabled = config->IsFGEnabled();
+            if (config->OrbitaDynamic.value_or_default())
+            {
+                config->OrbitaDynamic = false;
+                config->OrbitaFrames = 1;
+            }
+            else if (config->OrbitaFrames.value_or_default() >= Orbita::kMaxFrames)
+                config->OrbitaDynamic = true;
+            else
+                config->OrbitaFrames = Orbita::kMaxFrames;
+            LOG_INFO("ORBITA mode: {}", config->OrbitaDynamic.value_or_default() ? std::string("dynamic") : StrFmt("x%d", config->OrbitaFrames.value_or_default() + 1));
         }
 
         if (inputFps)
@@ -9506,8 +9722,7 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                 return joinFg();
             };
 
-            // The room of the Frame Gen value, always the same for one technology: its multiplier goes from "x3" to "x3.3" and its
-            // note changes with it, and the overlay changed its width with them
+            // The room of the Frame Gen value in the horizontal overlay, the same for one technology
             const auto fgRoom = [&]() -> float
             {
                 if (fgTech.empty() || activeNvngxFg == FGNvngxReplacement::None)
@@ -9519,7 +9734,28 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                 return room;
             };
 
-            if (activeNvngxFg == FGNvngxReplacement::Arturs)
+            // The width of the column of the vertical overlay. It is the same whatever runs: it used to follow its longest row,
+            // and the whole overlay moved with every change of upscaler, generator or Ray Reconstruction
+            const auto fixedWidth = [&]() -> float
+            {
+                float width = fpsScale * 280.0f;
+                for (const std::string& note : { StrFmt(ShellText("measured, asked x%d", "medido, pedido x%d", "medido, pedido x%d", "измерено, запрошено x%d"), 8), std::string(dynamicNote) })
+                    width = std::max(width, ImGui::CalcTextSize(("Frame Gen  DLSSG-XeFG x0.0 " + note).c_str()).x);
+                return std::max(width, ImGui::CalcTextSize(Tr("ILION ESTIMATED LATENCY")).x);
+            };
+
+            if (FlipMeterFG_Dx12::OwnGenerator() && fg != nullptr)
+            {
+                // ILION evaluates it itself here, the game's DLSSG counters stay at 0: what counts is this output
+                fgTech = Orbita::kTitle;
+                if (fg->IsActive() && !fg->IsPaused())
+                    fgMult = FlipMeterFG_Dx12::DynamicFps() > 0.0f ? StrFmt("DIN %.0f", FlipMeterFG_Dx12::DynamicFps())
+                                                                   : StrFmt("x%d", (int) fg->GetInterpolatedFrameCount() + 1);
+                else
+                    fgNote = ShellText("off", "apagado", "desligado", "\xD0\xB2\xD1\x8B\xD0\xBA\xD0\xBB.");
+                fgText = joinFg();
+            }
+            else if (activeNvngxFg == FGNvngxReplacement::Arturs)
             {
                 fgText = formatFg("Enabler", Nvngx_FG::getMaxFakeFramesCount());
             }
@@ -9629,7 +9865,8 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
             // (the overlay is drawn on every one of those presents, so the shown rate is the final rate); the base is
             // then its real frames, counted at the DLSSG evaluation, a measurement
             const auto fgFigures = IlionDynamicMfg::Get();
-            const bool ownFigures = interpolatedFrameCount && fgFigures.own;
+            // ORBITA's dynamic mode has frames without a generated one: its figures don't come and go with them
+            const bool ownFigures = (interpolatedFrameCount || FlipMeterFG_Dx12::OwnGenerator()) && fgFigures.own;
             const float externalReal = fgFigures.baseMeasured ? fgFigures.baseFps : 0.0f;
             const bool externalSplit = !interpolatedFrameCount && externalConfirmed && externalReal > 0.0f && fgFigures.finalMeasured;
             // ILION 1.5.6 Beta 9: the final rate and the base are counts of the same half second, the game's DLSSG too
@@ -9757,12 +9994,8 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     fgValue = fgValue.substr(2, fgValue.size() - 3);
 
                 const char* upscalerLabel = Tr("Upscaler");
-                const float gap = ImGui::CalcTextSize("  ").x;
 
-                // Wide enough for the longest row, never a narrow strip
-                rowWidth = fpsScale * 280.0f;
-                rowWidth = std::max(rowWidth, ImGui::CalcTextSize(upscalerLabel).x + gap + ImGui::CalcTextSize(upscalerValue.c_str()).x);
-                rowWidth = std::max(rowWidth, ImGui::CalcTextSize("Frame Gen").x + gap + std::max(fgRoom(), ImGui::CalcTextSize(fgValue.c_str()).x));
+                rowWidth = fixedWidth();
 
                 plotSize = { rowWidth, fpsScale * 34 };
 
@@ -10103,7 +10336,6 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     // Frame ids are shown in Help / Status instead, they only added noise here
                     if (industrialVertical)
                     {
-                        rowWidth = std::max(rowWidth, ImGui::CalcTextSize("Reflex timings").x);
                         OverlayBlockTitle("Reflex timings", rowWidth, false);
                         OverlayRow(Tr("Frame markers (CPU)"), StrFmt("%.1f ms", rangeInNs / 1000.0), rowWidth, &mainFigureYellow);
                     }
@@ -10307,17 +10539,7 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
 
                 if (industrialVertical)
                 {
-                    // ILION v1.4.1: as wide as the blocks above it. Only its title and a row with a figure can widen the
-                    // overlay; a note without a figure (FG, why it waits) wraps inside the width instead of pushing the
-                    // right edge out and leaving the blocks above it off centre
-                    const float gap = ImGui::CalcTextSize("  ").x;
-                    rowWidth = std::max(rowWidth, ImGui::CalcTextSize(title).x);
-                    for (const auto& [label, value] : rows)
-                    {
-                        if (!value.empty())
-                            rowWidth = std::max(rowWidth, ImGui::CalcTextSize(label.c_str()).x + gap + ImGui::CalcTextSize(value.c_str()).x);
-                    }
-
+                    // As wide as the blocks above it; a note without a figure (FG, why it waits) wraps inside the width
                     OverlayBlockTitle(title, rowWidth, false);
 
                     for (size_t i = 0; i < rows.size(); i++)
@@ -10402,14 +10624,6 @@ void MenuCommon::RenderPerformanceOverlay(RenderMenuContext& ctx)
                     const char* rrTitle = "RAY RECONSTRUCTION";
                     if (industrialVertical)
                     {
-                        const float gap = ImGui::CalcTextSize("  ").x;
-                        rowWidth = std::max(rowWidth, ImGui::CalcTextSize(rrTitle).x);
-                        for (const auto& [label, value] : rows)
-                        {
-                            if (!value.empty())
-                                rowWidth = std::max(rowWidth, ImGui::CalcTextSize(label.c_str()).x + gap + ImGui::CalcTextSize(value.c_str()).x);
-                        }
-
                         OverlayBlockTitle(rrTitle, rowWidth, false);
 
                         for (size_t i = 0; i < rows.size(); i++)
@@ -11529,11 +11743,19 @@ void MenuCommon::RenderActiveUpscalerSettings(RenderMenuContext& ctx)
         return;
 
     // DLSS -----------------
-    if ((config->DLSSEnabled.value_or_default() &&
+    const bool hasDlss = config->DLSSEnabled.value_or_default() || !currentFeature->CustomName().empty();
+    if ((hasDlss &&
          (currentBackend == Upscaler::DLSS || currentBackend == Upscaler::DLSS_on12) &&
          currentFeature->Version().major > 2) ||
         usesDlssd)
     {
+        // D4R's model is chosen by its name in the list of versions: NVIDIA's presets and their options don't apply to it
+        if (D4rFeature(currentFeature))
+        {
+            RenderD4rSettings();
+            return;
+        }
+
         ImGui::Spacing();
 
         auto overridden = usesDlssd ? state.dlssdPresetsOverriddenExternally : state.dlssPresetsOverriddenExternally;
@@ -11898,7 +12120,7 @@ static FgCrtData GatherFgCrt(State& state)
     if (nvngxOutput && nvngx == FGNvngxReplacement::Custom)
     {
         const std::string name = NvngxFgName(nvngx);
-        const auto check = CustomFgStatus(name);
+        const auto check = CustomFgStatus(Nvngx_FG::ActiveCustomName());
         d.engine = name;
         if (!check.dll.empty())
             d.file = check.dll;
@@ -11983,6 +12205,12 @@ static FgCrtData GatherFgCrt(State& state)
             d.version = FgVersionText(fg->Version());
         break;
     }
+    case FGOutput::Orbita:
+        d.engine = Orbita::kTitle;
+        d.variant = ShellText("own clock", "reloj propio", "relógio próprio", "\xD1\x81\xD0\xB2\xD0\xBE\xD0\xB8 \xD1\x87\xD0\xB0\xD1\x81\xD1\x8B");
+        d.file = "nvngx_dlssg.dll";
+        d.version = CustomProviderManifest::Get(Orbita::kEngine).version;
+        break;
     case FGOutput::DLSSG:
         d.engine = "DLSSG";
         d.file = "Streamline";
@@ -12338,8 +12566,29 @@ static int MfgCostLevel(double loss) { return loss < 0.0 ? -1 : std::min(4, (int
 
 // ILION: XeMFG variants, each one in its own folder of plugins/XeMFG. The plugin loader loads only the chosen one (at
 // the next start), so two copies never run together. Shown only when that folder has variants.
+// ILION dev.59: only the selectors of FG (input, output, nvngx, XeMFG variant), for the Home of the new interface
+static bool fgSelectorsOnly = false;
+
+// ILION 1.5.8: the short name of a variant's folder, for the block of the modern styles
+static std::string XeMfgShortName(const std::wstring& folder)
+{
+#pragma execution_character_set(push, "utf-8")
+    if (_wcsicmp(folder.c_str(), L"Clasica") == 0)
+        return ShellText("Classic", "Clásica", "Clássica", "Классический");
+#pragma execution_character_set(pop)
+    std::string name = wstring_to_string(folder);
+    if (const size_t version = name.rfind("-v"); version != std::string::npos && version + 2 < name.size() && isdigit((unsigned char) name[version + 2]))
+        name.replace(version, 2, " ");
+    return name;
+}
+
 static void RenderXeMfgVariantSelector(decltype(Config::Instance()) config)
 {
+    // ILION 1.5.8: a block beside the generator in Frame Gen of the modern styles; the pages that don't ask for it skip it
+    const bool block = fgSelectorsOnly && IlionTheme::Tiles::page.on;
+    if (block && !IlionTheme::Tiles::Wanted("XeMFG variant"))
+        return;
+
     const std::filesystem::path root = std::filesystem::path(config->PluginPath.value_or(L"plugins")) / L"XeMFG";
 
     struct Variant
@@ -12399,6 +12648,60 @@ static void RenderXeMfgVariantSelector(decltype(Config::Instance()) config)
             preview = variant.label;
     }
 
+    static std::wstring startVariant = chosen;
+
+    if (block)
+    {
+        auto& page = IlionTheme::Tiles::page;
+        const bool pending = _wcsicmp(chosen.c_str(), startVariant.c_str()) != 0;
+        const int place = page.index;
+#pragma execution_character_set(push, "utf-8")
+        const char* none = ShellText("No variant", "Sin variante", "Sem variante", "Без варианта");
+        const char* restart = ShellText("Applied when the game restarts", "Se aplica al reiniciar el juego", "Aplica-se ao reiniciar o jogo", "После перезапуска игры");
+        IlionTheme::Tiles::Name(ShellText("Variant", "Variante", "Variante", "Вариант"));
+#pragma execution_character_set(pop)
+        if (pending && IlionTheme::White())
+            page.group = restart; // its rows say it under the name
+        ImGui::BeginDisabled(!config->LoadAsiPlugins.value_or_default());
+        if (IlionTheme::BeginCombo("XeMFG variant", chosen.empty() ? none : XeMfgShortName(chosen).c_str()))
+        {
+            const auto option = [&](const std::string& name, const std::wstring& folder)
+            {
+                const bool selected = _wcsicmp(folder.c_str(), chosen.c_str()) == 0;
+                if (ImGui::Selectable(name.c_str(), selected) && !selected)
+                {
+                    config->XeMfgVariant = folder;
+                    config->SaveXeMfgVariant();
+                }
+            };
+            option(none, std::wstring());
+            for (const auto& variant : variants)
+                option(XeMfgShortName(variant.folder), variant.folder);
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        if (pending && IlionTheme::White())
+            page.group.clear();
+#pragma execution_character_set(push, "utf-8")
+        const char* tip = ShellText("Version of XeFG; it changes at the next start\n\nTry another one if XeFG goes wrong in a game. It needs the ASI plugins on (Compatibility).",
+                              "Versión de XeFG; cambia al reiniciar\n\nPrueba otra si XeFG va mal en un juego. Necesita la carga de plugins ASI (Compatibilidad).",
+                              "Versão do XeFG; muda ao reiniciar\n\nTeste outra se o XeFG for mal num jogo. Precisa dos plugins ASI (Compatibilidade).",
+                              "Версия XeFG; меняется при перезапуске\n\nПопробуйте другую, если XeFG работает плохо. Нужна загрузка ASI-плагинов (Совместимость).");
+#pragma execution_character_set(pop)
+        IlionTheme::Tiles::Explain(tip);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            WrappedTooltip("%s", tip);
+        if (pending && !IlionTheme::White() && place < page.count && !page.probe && page.panels.empty() && page.text != nullptr)
+        {
+            const ImRect rect = IlionTheme::Tiles::Rect(place, page.count);
+            const float pad = 24.0f * page.u, size = IlionTheme::Tiles::FitSize(page.text, 17.0f * page.u, 11.0f * page.u, rect.GetWidth() - pad * 2.0f, restart);
+            page.window->DrawList->PushClipRect(rect.Min, rect.Max, false); // outside the blocks nothing of the source is seen
+            page.window->DrawList->AddText(page.text, size, ImVec2(rect.Min.x + pad, ImFloor(rect.Max.y - 12.0f * page.u - size)), ImGui::GetColorU32(IlionTheme::InfoGold), restart);
+            page.window->DrawList->PopClipRect();
+        }
+        return;
+    }
+
     ImGui::BeginDisabled(!config->LoadAsiPlugins.value_or_default());
     if (!shellSputnik)
         ImGui::Spacing();
@@ -12416,8 +12719,6 @@ static void RenderXeMfgVariantSelector(decltype(Config::Instance()) config)
         ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 17.0f, std::max(ImGui::GetFontSize() * 8.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 9.0f)));
     else
         ImGui::SetNextItemWidth(std::min(ImGui::GetFontSize() * 18.0f, ImGui::GetContentRegionAvail().x * 0.6f));
-
-    static std::wstring startVariant = chosen;
 
     if (IlionTheme::BeginCombo(shellSputnik ? "##sputnikXeMfgVariant" : TrL("XeMFG variant"), preview.c_str()))
     {
@@ -12498,10 +12799,7 @@ static bool shellFgInstrumentsApart = false;
 static void FgModeValue(const CustomOptional<int>* countConfig)
 {
     const int mode = countConfig != nullptr ? countConfig->value_or_default() : 1;
-    const bool xeFGDynamic = countConfig == &Config::Instance()->FGXeFGInterpolationCount &&
-                            Config::Instance()->FGXeFGDynamicMFG.value_or_default() &&
-                            !Config::Instance()->FGFollowsGame();
-    const std::string value = xeFGDynamic ? "Dynamic" : mode < 0 ? std::string(Tr("Default")) : mode == 0 ? std::string(Tr("Off")) : StrFmt("%dx", mode + 1);
+    const std::string value = mode < 0 ? std::string(Tr("Default")) : mode == 0 ? std::string(Tr("Off")) : StrFmt("%dx", mode + 1);
     // Requested: the configuration. Effective: the count the FG feature applies (with the Vulkan bridge, the one its
     // SDK confirmed), a different variable; shown only while frames are being generated
     ImGui::AlignTextToFramePadding();
@@ -12528,8 +12826,6 @@ static float FgSelectorWidth(float selectorLabel)
     const float width = std::max(ImGui::GetFontSize() * 8.0f, ImGui::GetContentRegionAvail().x - selectorLabel);
     return IlionTheme::shell ? std::min(width, ImGui::GetFontSize() * 17.0f) : width;
 }
-// ILION dev.59: only the selectors of FG (input, output, nvngx, XeMFG variant), for the Home of the new interface
-static bool fgSelectorsOnly = false;
 static float fgPickOnlyWidth = 0.0f; // ILION 1.5.6: Benchmark draws only the generator list, this wide
 // ILION dev.65: what the FG selection worked out last, copied read-only for ILION Advisor. The options keep being
 // decided where they always were; the Advisor only reads this copy
@@ -12899,6 +13195,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         { FGOutput::Reprojection, "Reprojection (WIP)", "Reprojects the game image using new mouse data\nKinda like Reflex 2, perceived latency improvement\n\n- REQUIRES DLSSG VIA STREAMLINE AS INPUT\n- Only works with first person perspective games\n- Only mouse, no controller\n- If possible, disable any mouse/camera smoothing in the game\n" },
         // ILION 1.5.3 (upstream): the frames of a FG Nvngx replacement, paced by AMD's driver flip metering
         { FGOutput::FlipMeter, "Flip Meter (WIP)", "Frames of a FG Nvngx Replacement, paced by AMD's driver flip metering\n\n- AMD only, needs driver support\n- Only generates in exclusive or borderless fullscreen\n- Works with Anti-Lag 2" },
+        { FGOutput::Orbita, Orbita::kTitle, "ILION's own frame generator, paced by its own clock: x2, x3 and dynamic\n\nNeeds a restart of the game. To change of generator while playing, use DLSSG via Nvngx as input" },
     };
 
     // clang-format on
@@ -12950,6 +13247,16 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
     outputOptions[flipMeterOutputIndex].set_disabled(primaryGpu.vendorId != VendorId::AMD, "Unsupported hardware");
     outputOptions[flipMeterOutputIndex].set_disabled(!state.amdFlipMeterSupported.value_or(true),
                                                      "Flip metering isn't supported by the driver");
+
+    // ORBITA requirements
+    auto constexpr orbitaOutputIndex = (uint32_t) FGOutput::Orbita;
+    outputOptions[orbitaOutputIndex].accent = Orbita::kTitle;
+    outputOptions[orbitaOutputIndex].accentColour = &IlionTheme::RadioactiveAmber;
+    outputOptions[orbitaOutputIndex].set_disabled(state.swapchainApi == API::DX11 || state.swapchainApi == API::Vulkan,
+                                                  "DirectX 12 games only");
+    outputOptions[orbitaOutputIndex].set_disabled(
+        std::ranges::none_of(customFgs, [](const std::string& name) { return _stricmp(name.c_str(), Orbita::kEngine) == 0 && CustomFgStatus(name).Usable(); }),
+        "Its files are missing in OptiScaler\\custom\\ORBITA");
 
     // Unsupported FG input selected
     const auto currentInputIndex = (uint32_t) state.activeFgInput;
@@ -13023,6 +13330,13 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
                                         customFgs[i].c_str()) +
                                      (status.version.empty() ? std::string() : "\n\n" + status.version) + "\n" +
                                      CustomFgStatusText(status) });
+        if (_stricmp(customFgs[i].c_str(), Orbita::kEngine) == 0)
+        {
+            nvngxOptions.back().label = nvngxOptions.back().accent = Orbita::kTitle;
+            nvngxOptions.back().accentColour = &IlionTheme::RadioactiveAmber;
+            nvngxOptions.back().tooltip = "ILION's own frame generator, x2 and x3\n\n"
+                                          "Here Streamline paces its frames, as it does with the other generators";
+        }
         nvngxOptions.back().set_disabled(!status.Usable(), CustomFgStatusText(status));
     }
     const auto customFgValue = [&](const std::string& name)
@@ -13119,7 +13433,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
     // ILION 1.5.3 (upstream 37171d1): managed by Nvngx_FG, a pick is applied live. Real DLSSG only when its NGX runtime is
     // inited for the API (its provider loads nothing, Prepare is cheap for it)
-    const bool nvngxLive = Nvngx_FG::Managed();
+    const bool nvngxLive = Nvngx_FG::Managed() && state.activeFgOutput != FGOutput::Orbita;
     if (nvngxLive && !nvngxOptions[fgNvngxNoneIndex].disabled && state.activeFgNvngx != FGNvngxReplacement::None)
     {
         bool nativeDx12 = false, nativeVulkan = false;
@@ -13353,7 +13667,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
         // ILION: the XeMFG variant to load at the next start, when plugins/XeMFG holds variants; only with XeFG selected,
         // the route XeMFG uses (another generator hides it, the choice stays in the config)
-        if (config->FGOutput.value_or_default() == FGOutput::XeFG)
+        if (config->FGOutput.value_or_default() == FGOutput::XeFG && !(fgSelectorsOnly && replaceFgOutputWithNvngx))
             RenderXeMfgVariantSelector(config);
 
         // ILION v1.4.0: what plugins registered through OptiScaler v10's plugin API
@@ -13406,8 +13720,6 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
         const bool dlssgInputOrOutput =
             state.activeFgOutput == FGOutput::DLSSG || state.activeFgInput == FGInput::DLSSG;
 
-        ImGui::BeginDisabled(state.dlssgGameDMFGSupported && config->FGDLSSGOverrideForceDMFG.value_or_default() &&
-                             state.activeFgNvngx != FGNvngxReplacement::Custom);
         if (state.dlssgMfgMax.has_value() && state.dlssgMfgMax.value() >= 1 && !dlssgInputOrOutput)
         {
             // ILION 1.5.6 Beta 12: also what the replacement in use generates. NVIDIA FG Lite only makes 2X, a 3X picked
@@ -13433,14 +13745,7 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
 
                 ImGui::PushItemWidth(95.0f * menuResScale);
 
-                // ILION 1.5.0: with ILION's dynamic MFG this setting is its maximum (the multiplier selector of the
-                // Generation card shows and sets the same value): named so, same ImGui id
-                const bool ilionDynamicMax = IlionDynamicMfg::ExternalDynamicMode() == IlionDynamicMfg::ExternalMode::Ilion;
-                const std::string ratioLabel = std::string(ilionDynamicMax ? ShellText("Dynamic MFG maximum", "Máximo de MFG dinámico",
-                                                                                       "Máximo do MFG dinâmico", "Максимум динамического MFG")
-                                                                           : TrL("Override DLSSG Ratio")) +
-                                               "###OverrideDlssgRatio";
-                if (IlionTheme::BeginCombo(ratioLabel.c_str(), currentIntCountStr.c_str()))
+                if (IlionTheme::BeginCombo((std::string(TrL("Override DLSSG Ratio")) + "###OverrideDlssgRatio").c_str(), currentIntCountStr.c_str()))
                 {
                     for (int i = 0; i <= maxInterpolationCount + 1; i++)
                     {
@@ -13486,14 +13791,11 @@ void MenuCommon::RenderFrameGenerationSelection(RenderMenuContext& ctx)
             }
         }
 
-        ImGui::EndDisabled();
-
         // Input, output and the multiplier are all the Basic Mode shows of this section
         if (basicView)
             return;
 
-        // ILION: Dynamic MFG (the game's Force Dynamic MFG and its target) is in the Dynamic MFG card, shared by every FG
-        // provider (RenderDynamicMfgPanel). The detected UI view, the UI drawing options and the advanced FG settings:
+        // The detected UI view, the UI drawing options and the advanced FG settings:
         // here in the classic menu, in the right column of the new interface ("@fg_state")
         if (!shellActive)
             RenderFgUiAndAdvanced(ctx);
@@ -13677,6 +13979,22 @@ void MenuCommon::RenderFgUiAndAdvanced(RenderMenuContext& ctx)
 
                     ImGui::EndDisabled();
 
+                    // The Nvngx replacements have no menu detection
+                    if (state.activeFgOutput == FGOutput::DLSSG && state.activeFgNvngx == FGNvngxReplacement::None)
+                    {
+                        bool menuDetection = config->FGDLSSGFullscreenMenuDetection.value_or_default();
+                        ImGui::BeginDisabled(!fgOutput->IsUsingUIAny() && !menuDetection);
+
+                        if (IlionTheme::Checkbox(TrL("Fullscreen Menu Detection"), &menuDetection))
+                            config->FGDLSSGFullscreenMenuDetection = menuDetection;
+
+                        ShowTooltip("Lets DLSSG turn itself off when it detects a fullscreen menu\n"
+                                    "Might not detect every menu\n"
+                                    "Greyed out while there's no UI texture");
+
+                        ImGui::EndDisabled();
+                    }
+
                     ImGui::PushItemWidth(80.0f * menuResScale);
 
                     auto frameAhead = config->FGAllowedFrameAhead.value_or_default();
@@ -13748,13 +14066,6 @@ void MenuCommon::RenderFGModeCombo(RenderMenuContext& ctx, const char* label, in
     auto& state = ctx.state;
     auto config = ctx.config;
 
-    const bool xeFGSelector = countConfig == &config->FGXeFGInterpolationCount;
-    // Not on the Vulkan -> D3D12 XeFG bridge: Dynamic is validated on D3D12 swapchains only (XeFG_DynamicMFG::Allowed)
-    const bool vulkanBridge = state.swapchainInteropApi == SwapchainInteropApi::VkwDx12;
-    const bool dynamicSelected = xeFGSelector && config->FGXeFGDynamicMFG.value_or_default() && !vulkanBridge &&
-                                 !config->FGFollowsGame() && config->FGEnabled.value_or_default();
-    const bool dynamicSupported = xeFGSelector && maxInterpolationCount >= 1 && !vulkanBridge &&
-                                  XeFGProxy::SetNumInterpolatedFrames() != nullptr && XeFGProxy::SetEnabled() != nullptr;
     // -1 = Default (follow game), 0 = Off, >0 = interpolated frame count
     auto modeName = [&](int mode) -> std::string
     {
@@ -13778,8 +14089,16 @@ void MenuCommon::RenderFGModeCombo(RenderMenuContext& ctx, const char* label, in
     else if (config->FGEnabled.value_or_default())
         current = countConfig != nullptr ? std::clamp(countConfig->value_or_default(), 1, maxMode) : 1;
 
-    std::string preview = dynamicSelected ? "Dynamic" : modeName(current);
-    if (current < 0)
+    // ORBITA with its own clock: its dynamic mode is one more of the list
+    const bool orbita = countConfig == &config->OrbitaFrames;
+    const bool orbitaDynamic = orbita && current != 0 && config->OrbitaDynamic.value_or_default();
+    const bool gameChooses = current < 0;
+    const char* dynamicName = ShellText("Dynamic", "Din\xC3\xA1mico", "Din\xC3\xA2mico", "\xD0\x94\xD0\xB8\xD0\xBD\xD0\xB0\xD0\xBC\xD0\xB8\xD1\x87\xD0\xB5\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9");
+    if (orbitaDynamic)
+        current = maxMode + 1; // none of the fixed ones
+
+    std::string preview = orbitaDynamic ? std::string(dynamicName) : modeName(current);
+    if (current < 0 || (orbitaDynamic && gameChooses && !state.dlssgInputGameEnabled))
     {
         const int gameMode =
             state.dlssgInputGameEnabled ? std::min(state.dlssgInputGameInterpolationCount, maxMode) : 0;
@@ -13790,31 +14109,16 @@ void MenuCommon::RenderFGModeCombo(RenderMenuContext& ctx, const char* label, in
 
     if (IlionTheme::BeginCombo(label, preview.c_str()))
     {
-        if (xeFGSelector)
-        {
-            ImGui::BeginDisabled(!dynamicSupported);
-            if (ImGui::Selectable("Dynamic", dynamicSelected) && !dynamicSelected)
-            {
-                config->FGXeFGDynamicMFG = true;
-                config->FGXeFGTargetAsCapDMFG = false; // Selection never installs an FPS cap.
-                config->FGEnabled = true;
-                fgHotkeyLeftDefault = false;
-                // Live count API applies the transition; no swapchain/FG restart.
-            }
-            ImGui::EndDisabled();
-        }
         const int firstMode = Config::FGCanFollowGame() ? -1 : 0;
 
         for (int mode = firstMode; mode <= maxMode; mode++)
         {
-            if (!ImGui::Selectable(modeName(mode).c_str(), current == mode && !dynamicSelected) ||
-                (current == mode && !dynamicSelected))
+            if (!ImGui::Selectable(modeName(mode).c_str(), current == mode) || current == mode)
                 continue;
 
             fgHotkeyLeftDefault = false;
-            if (xeFGSelector)
-                config->FGXeFGDynamicMFG = false; // Manual choice restores its original fixed-count path.
-
+            if (orbita)
+                config->OrbitaDynamic = false;
             if (mode < 0)
             {
                 config->FGEnabled = std::optional<bool> {};
@@ -13829,7 +14133,20 @@ void MenuCommon::RenderFGModeCombo(RenderMenuContext& ctx, const char* label, in
 
             LOG_DEBUG("FG mode set to: {}", modeName(mode));
 
-            if (config->IsFGEnabled())
+            // ORBITA takes a new count with its next frame
+            const bool liveCount = orbita && current > 0 && mode > 0;
+
+            if (config->IsFGEnabled() && !liveCount)
+                state.fgChanged = true;
+        }
+
+        if (orbita && ImGui::Selectable(dynamicName, orbitaDynamic) && !orbitaDynamic)
+        {
+            fgHotkeyLeftDefault = false;
+            config->OrbitaDynamic = true;
+            const bool wasOn = config->IsFGEnabled();
+            config->FGEnabled = true; // Not the game's choice any more
+            if (!wasOn)
                 state.fgChanged = true;
         }
 
@@ -13844,227 +14161,12 @@ void MenuCommon::RenderFGModeCombo(RenderMenuContext& ctx, const char* label, in
         ShowTooltip("Frame Generation mode");
 }
 
-// ILION: Dynamic MFG of every FG provider in one card (IlionDynamicMfg): the same controls and states for XeFG,
-// the game's DLSSG (DLSS Enabler...) and ILION's DLSSG output. Each control maps to the setting its backend already
-// reads; what a backend can't do is shown disabled with the reason, never as if it worked.
-void MenuCommon::RenderDynamicMfgPanel(RenderMenuContext& ctx)
+// ILION: what the frame generation in use really does, the same for every provider (IlionDynamicMfg): asked and applied
+// multiplier, base and final FPS, limiter
+void MenuCommon::RenderFgState(RenderMenuContext& ctx)
 {
     namespace Dmfg = IlionDynamicMfg;
-    const auto provider = Dmfg::Current();
-    const float scale = ctx.menuResScale;
-
-    if (provider == Dmfg::Provider::None)
-    {
-        TextWrappedDisabled("%s", Tr("Dynamic MFG: no frame generation is loaded"));
-        return;
-    }
-
-    const char* reason = nullptr;
-    const bool supported = Dmfg::DynamicSupported(&reason);
-    const bool enabled = supported && Dmfg::DynamicEnabled();
-
-    // Final FPS target: its name on its own line, then the slider and the editable number sharing the width of the
-    // card (no label beside them to overflow), one value (IlionDynamicMfg::SetTargetFps). maxWidth 0: all the width
-    const auto drawTarget = [&](float maxWidth)
-    {
-        const char* label = Tr("Final FPS target##dmfg");
-        ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset = 0.0f; // level with the mode's name in the other zone
-        ImGui::TextUnformatted(label, ImGui::FindRenderedTextEnd(label));
-        ShowTooltip("Final frames per second. 0 = automatic (XeFG: the FPS limit, else just under the refresh rate).\n"
-                    "It is not a cap unless \"Use target as cap\" is on.");
-
-        const ImGuiStyle& style = ImGui::GetStyle();
-        // ILION: the slider and its number a full item gap apart (they touched with the inner gap)
-        const float spacing = style.ItemSpacing.x;
-        const float inputWidth = std::ceil(ImGui::CalcTextSize("0000").x + style.FramePadding.x * 2.0f);
-        float room = ImGui::GetContentRegionAvail().x;
-        if (maxWidth > 0.0f)
-            room = std::min(room, maxWidth);
-        const float sliderWidth = std::max(room - inputWidth - spacing, ImGui::GetFontSize() * 4.0f);
-
-        IlionTheme::Tiles::Name(label);
-        float target = Dmfg::TargetFps();
-        ImGui::SetNextItemWidth(sliderWidth);
-        if (IlionTheme::SliderFloat("##dmfgTargetSlider", &target, 0.0f, 500.0f, "%.0f"))
-            Dmfg::SetTargetFps(target);
-        ImGui::SameLine(0.0f, spacing);
-        float typed = Dmfg::TargetFps();
-        ImGui::SetNextItemWidth(inputWidth);
-        if (!IlionTheme::Tiles::page.on && IlionTheme::InputFloat("##dmfgTargetInput", &typed, 0.0f, 0.0f, "%.0f", ImGuiInputTextFlags_EnterReturnsTrue))
-            Dmfg::SetTargetFps(typed);
-        ShowTooltip("Type a value and press Enter");
-    };
-
-    // Highest multiplier: the same setting as the provider's manual multiplier
-    const auto drawMax = [&](float width)
-    {
-        const int limit = Dmfg::MaxCountLimit();
-
-        // The game's DLSSG in eDynamic: its backend keeps its own maximum, the asked count isn't read
-        if (Dmfg::BackendDynamic())
-        {
-            ImGui::AlignTextToFramePadding();
-            if (limit >= 1)
-                TextWrappedDisabled(Tr("Maximum multiplier: decided by %s's Dynamic (it reports up to %dX)"),
-                                    Dmfg::Get().name, limit + 1);
-            else
-                TextWrappedDisabled(Tr("Maximum multiplier: decided by %s's Dynamic"), Dmfg::Get().name);
-            return;
-        }
-        if (limit < 1)
-        {
-            ImGui::AlignTextToFramePadding();
-            TextWrappedDisabled("%s", Tr("Maximum multiplier: unknown until the provider reports it"));
-            return;
-        }
-
-        const int current = Dmfg::MaxCount();
-        const ImVec4 blue = toneMapColor(IlionTheme::shellDesign != 0 ? IlionTheme::MultiplierTone(current + 1) : IlionTheme::InfoBlue); // ILION: a multiplier's value in electric blue
-        ImGui::SetNextItemWidth(width);
-        if (IlionTheme::BeginCombo(TrL("Maximum multiplier##dmfg"), std::format("{}X", current + 1).c_str(), 0, &blue))
-        {
-            for (int count = 1; count <= limit; ++count)
-                if (ImGui::Selectable(std::format("{}X", count + 1).c_str(), count == current) && count != current)
-                    Dmfg::SetMaxCount(count);
-            ImGui::EndCombo();
-        }
-        ShowTooltip("Highest multiplier Dynamic may use. It is the same setting as the manual multiplier.");
-    };
-
-    const auto drawSwitch = [&]()
-    {
-        // The game's DLSSG: which Dynamic, ILION's own controller (eOn, real ceiling with the cap) or the backend's
-        // eDynamic (its own count and maximum, no ceiling), each named as what it is
-        if (provider == Dmfg::Provider::DlssgGame)
-        {
-            const auto mode = Dmfg::ExternalDynamicMode();
-            const bool ilionPossible = ctx.state.dlssgMfgMax.value_or(0) >= 2;
-            const bool nativePossible = ctx.state.dlssgGameDMFGSupported;
-            const char* names[] = { "Off (fixed FPS)", "ILION Dynamic (FPS cap)", "Automatic Dynamic (no FPS cap)" };
-            ImGui::BeginDisabled(!supported);
-            ImGui::SetNextItemWidth(260.0f * scale);
-            if (IlionTheme::BeginCombo(TrL("Dynamic MFG##dmfgMode"), Tr(names[(int) mode])))
-            {
-                for (int i = 0; i < 3; ++i)
-                {
-                    const bool possible = i == 0 || (i == 1 && ilionPossible) || (i == 2 && nativePossible);
-                    ImGui::BeginDisabled(!possible);
-                    if (ImGui::Selectable(TrL(names[i]), i == (int) mode) && i != (int) mode)
-                        Dmfg::SetExternalDynamicMode((Dmfg::ExternalMode) i);
-                    ImGui::EndDisabled();
-                }
-                ImGui::EndCombo();
-            }
-            ImGui::EndDisabled();
-            ShowTooltip("Off: the fixed multiplier (Override DLSSG Ratio).\n"
-                        "ILION Dynamic (experimental): the game's DLSSG stays in eOn and ILION picks numFramesToGenerate "
-                        "every real frame with its own R3 controller, up to the maximum; with \"Use target as cap\" the "
-                        "final FPS are held at the target.\n"
-                        "Automatic Dynamic: the backend's own eDynamic picks the multiplier and its maximum; the target "
-                        "is a goal, not a cap.");
-            if (!supported && reason != nullptr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                WrappedTooltip("%s", Tr(reason));
-            return;
-        }
-
-        ImGui::BeginDisabled(!supported);
-        bool on = enabled;
-        if (IlionTheme::Checkbox(TrL("Dynamic MFG##dmfg"), &on))
-            Dmfg::SetDynamicEnabled(on);
-        ImGui::EndDisabled();
-        if (!supported && reason != nullptr && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            WrappedTooltip("%s", Tr(reason));
-    };
-
     const auto status = Dmfg::Get();
-
-    // ILION: Full's Frame Gen splits the card: its controls in the left column (part 1), the state in the right one
-    // (part 2, "@fg_state"). 0: the whole card, as elsewhere
-    if (dmfgPart != 2)
-    {
-        ImGui::TextDisabled("%s %s", Tr("Provider:"), status.name);
-
-        drawSwitch();
-        if (!supported && reason != nullptr)
-            TextWrappedDisabled("%s", Tr(reason));
-
-        drawTarget(320.0f * scale);
-
-        ImGui::BeginDisabled(!enabled);
-        drawMax(95.0f * scale);
-
-        if (Dmfg::RoundingSupported())
-        {
-            auto config = Config::Instance();
-            const bool xefgCap = Dmfg::TargetAsCap();
-            ImGui::BeginDisabled(xefgCap);
-            int rounding = std::clamp(config->FGXeFGRoundingDMFG.value_or_default(), 0, 2);
-            const char* names[] = { "Down", "Nearest", "Up" }; // ini values 0, 1, 2
-            ImGui::SetNextItemWidth(120.0f * scale);
-            if (IlionTheme::BeginCombo(TrL("Multiplier rounding##xefg"), Tr(names[rounding])))
-            {
-                for (int i = 0; i < 3; ++i)
-                    if (ImGui::Selectable(TrL(names[i]), i == rounding))
-                        config->FGXeFGRoundingDMFG = i;
-                ImGui::EndCombo();
-            }
-
-            bool allow1x = config->FGXeFGDynamicAllow1X.value_or_default();
-            if (IlionTheme::Checkbox(TrL("Allow 1X##xefg"), &allow1x))
-                config->FGXeFGDynamicAllow1X = allow1x;
-            ShowTooltip("With a maximum of 2X, official Dynamic MFG always allows 1X. Target-as-cap uses at least 2X and ignores rounding.");
-            ImGui::EndDisabled();
-        }
-        ImGui::EndDisabled();
-
-        // The cap: also without Dynamic (a fixed multiplier held at the target), through the limiter already in use. The
-        // game's DLSSG in eDynamic holds the target itself: ILION's cap would fight its controller, so it can't be used
-        bool cap = Dmfg::TargetAsCap();
-        ImGui::BeginDisabled(status.backendDynamic);
-        if (IlionTheme::Checkbox(TrL("Use target as cap##dmfg"), &cap))
-            Dmfg::SetTargetAsCap(cap);
-        ImGui::EndDisabled();
-        if (status.backendDynamic)
-        {
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                WrappedTooltip("%s", Tr("Not available while the backend's Dynamic MFG is on: the backend aims at the target "
-                                        "itself, and an ILION cap on the real frames makes it raise the multiplier."));
-        }
-        else
-        {
-            ShowTooltip("The limiter already in use (Reflex, XeLL or OptiScaler's) holds the final FPS at the target.\n"
-                        "No other limiter is added. Needs a target above 0, except with XeFG Dynamic.");
-        }
-
-        // What the cap really does now, beside its key: applied, waiting for a measured multiplier, suspended by the loop
-        // guard, not available with the backend's own Dynamic, or nothing to hold (no target, nothing generating)
-        if (cap)
-        {
-            const ImVec4 green = toneMapColor(IlionTheme::ShellPal::Green);
-            const ImVec4 yellow = toneMapColor(IlionTheme::White() ? IlionTheme::ShellPal::Yellow : ImVec4(1.f, 0.8f, 0.f, 1.f));
-            const char* word = nullptr;
-            const ImVec4* colour = nullptr;
-            if (status.backendDynamic)
-                word = "not available";
-            else if (status.capSuspended)
-                word = "suspended", colour = &yellow;
-            else if (status.capWaiting)
-                word = "waiting", colour = &yellow;
-            else if (FrameLimit::targetCapActive())
-                word = "applied", colour = &green;
-            else
-                word = "not holding anything now";
-
-            ImGui::SameLine();
-            if (colour != nullptr)
-                ImGui::TextColored(*colour, "[%s]", Tr(word));
-            else
-                ImGui::TextDisabled("[%s]", Tr(word));
-        }
-    }
-
-    if (dmfgPart == 1)
-        return;
 
     // State: confirmed (the provider reports presented frames), detected (asked for / evaluating), unknown, off
     const char* gen = status.backendError                 ? Tr("backend error: not generating")
@@ -14177,47 +14279,11 @@ void MenuCommon::RenderDynamicMfgPanel(RenderMenuContext& ctx)
     else
         ImGui::Text(Tr("Limiter: %s"), limiter);
 
-    if (status.capWaiting)
-        TextWrappedDisabled("%s", Tr("Target cap waiting: the multiplier the backend applies isn't confirmed yet, so it isn't limited by guesswork"));
-
-    // ILION Dynamic for the game's DLSSG: what it does, why it stopped, what it needs
-    if (status.ilionDrives)
-    {
-        TextWrappedDisabled("%s", Tr("ILION Dynamic (experimental): the game's DLSSG stays in a fixed mode and ILION "
-                                     "picks its multiplier, never above the maximum. With \"Use target as cap\" the "
-                                     "final FPS are held at the target."));
-        if (Dmfg::TargetFps() <= 0.0f)
-            TextWrappedColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s",
-                               Tr("Set a final FPS target above 0: without it ILION keeps the multiplier it has."));
-    }
-    if (status.ilionRefused != nullptr)
-        TextWrappedColored(ImVec4(1.f, 0.8f, 0.f, 1.f), Tr("ILION Dynamic stopped: %s. The fixed maximum is used; "
-                                                           "choose the mode again to retry."),
-                           Tr(status.ilionRefused));
-
-    // The game's DLSSG in eDynamic: the target is a goal of the backend, not a cap
     if (status.backendDynamic)
-        TextWrappedDisabled(Tr("%s's Dynamic MFG chooses the multiplier and its maximum to aim at the target. ILION only "
-                               "sends the target: it is not a cap, and the final FPS may stay below or go above it."),
-                            status.name);
-    if (status.capByBackend)
-        TextWrappedColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s",
-                           Tr("Target cap not applied: it stays off while the backend's Dynamic MFG is on."));
-    if (status.capSuspended)
-        TextWrappedColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s",
-                           Tr("Target cap suspended: the backend generated more frames than asked while ILION limited "
-                              "the real frames. It stays off until the multiplier asked for changes or the cap is "
-                              "turned off and on."));
-}
-
-void MenuCommon::RenderDynamicMfgCard(RenderMenuContext& ctx)
-{
-    ScopedCard card { "Dynamic MFG" };
-    // Full's Frame Gen: the controls here, the state in the right column ("@fg_state")
-    const bool split = shellActive && !shellCompact && shellFgSplit;
-    dmfgPart = split ? 1 : 0;
-    RenderDynamicMfgPanel(ctx);
-    dmfgPart = 0;
+        TextWrappedDisabled("%s", ShellText("The game uses the dynamic mode of its own frame generation: it picks the multiplier",
+                                            "El juego usa el modo dinámico de su propia generación: él elige el multiplicador",
+                                            "O jogo usa o modo dinâmico da sua própria geração: ele escolhe o multiplicador",
+                                            "Игра использует динамический режим своей генерации: множитель выбирает она"));
 }
 
 // FG overlap (framegen/overlap/): the game's next frame starts while the generated ones are still being made. Its hosts
@@ -14586,7 +14652,7 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         const bool correctMVs = fgOutput->IsLowResMV() || nativeAA ||
                                 (State::Instance().gameQuirks & GameQuirk::ForceFGRenderSizeMVs) || ignoreChecks;
 
-        if (!correctMVs || state.realExclusiveFullscreen)
+        if ((!correctMVs || state.realExclusiveFullscreen) && !IlionTheme::Tiles::page.probe) // not while the page only counts
         {
             config->FGEnabled.set_volatile_value(false);
             config->FGXeFGDebugView.reset();
@@ -14646,8 +14712,6 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         if (basicView)
         {
             ImGui::EndDisabled();
-            if (auto ch = ScopedCollapsingHeader(TrL("Extended XeFG Settings")); ch.IsHeaderOpen())
-                RenderDynamicMfgPanel(ctx);
             return;
         }
 
@@ -14700,12 +14764,10 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         // IlionTheme::Checkbox(TrL("Only Generated##2"), &state.fgOnlyGenerated);
         // ShowTooltip("Display only XeFG generated frames");
 
-        if (!shellSimple)
-            ImGui::Spacing();
+        // Only the rectangle is left in it: nothing to open where that is not shown
+        if (!EssentialView() && !shellSimple)
         if (auto ch = ScopedCollapsingHeader(TrL("Extended XeFG Settings")); ch.IsHeaderOpen())
         {
-            // ILION: Dynamic MFG is in its own card, shared by every FG provider (RenderDynamicMfgPanel)
-            if (!EssentialView() && !shellSimple)
             if (IlionTheme::TreeNode(TrL("Rectangle Settings")))
             {
                 ImGui::PushItemWidth(95.0f * menuResScale);
@@ -14788,9 +14850,6 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
         if (basicView)
             return;
 
-        // ILION: Dynamic MFG of this output (Force Dynamic MFG, its target) is in the Dynamic MFG card, shared by every
-        // FG provider (RenderDynamicMfgPanel)
-
         bool useGamesMarkers = config->FGDLSSGUseGamesReflexMarkers.value_or_default();
         ImGui::BeginDisabled(!ReflexHooks::gameIsSendingMarkers());
         if (IlionTheme::Checkbox(TrL("Use Game's Reflex Markers"), &useGamesMarkers))
@@ -14802,6 +14861,43 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
 
         if (!IlionTheme::Tiles::page.on) // the page of the designs has already drawn it
             RenderFGOverlap(state, config);
+    }
+
+    // ORBITA's controls
+    if (ScopedCard::Shows("fg_orbita") && state.activeFgOutput == FGOutput::Orbita &&
+        state.activeFgInput != FGInput::NoFG && state.FGSwapchainExists() && state.CurrentFG() != nullptr)
+    {
+        ScopedCard card { Orbita::kTitle };
+
+        ImGui::BeginDisabled(config->OrbitaDynamic.value_or_default());
+        RenderFGModeSlider(ctx, "Frame Gen##orbita", Orbita::kMaxFrames, &config->OrbitaFrames, nullptr, true);
+        ImGui::EndDisabled();
+
+#pragma execution_character_set(push, "utf-8")
+        bool dynamic = config->OrbitaDynamic.value_or_default();
+        if (IlionTheme::Checkbox(StrFmt("%s###orbitaDynamic", ShellText("Dynamic mode", "Modo dinámico", "Modo dinâmico", "Динамический режим")).c_str(), &dynamic))
+            config->OrbitaDynamic = dynamic;
+        ShowTooltip(ShellText("The output stays just under the display's refresh rate: the game's frames run free and the generator fills in the rest",
+                              "La salida se queda justo por debajo de los Hz del monitor: los fotogramas del juego van libres y el generador rellena lo que falta",
+                              "A saída fica logo abaixo dos Hz do monitor: os quadros do jogo correm livres e o gerador preenche o resto",
+                              "Вывод чуть ниже частоты монитора: кадры игры идут свободно, генератор заполняет остальное"));
+
+        bool autoLimit = config->OrbitaAutoLimit.value_or_default();
+        if (IlionTheme::Checkbox(StrFmt("%s###orbitaLimit", ShellText("Automatic FPS limit", "Límite de FPS automático", "Limite de FPS automático", "Автолимит FPS")).c_str(), &autoLimit))
+            config->OrbitaAutoLimit = autoLimit;
+        if (const float cap = FlipMeterFG_Dx12::DisplayCapFps(); cap > 0.0f)
+            NoteColoured(cap < 90.0f ? StatusWarn() : StatusOk(), "%.0f FPS", cap);
+
+        const char* levels[] = { ShellText("Light", "Ligera", "Leve", "Лёгкое"), ShellText("Normal", "Normal", "Normal", "Обычное"), ShellText("High", "Alta", "Alta", "Высокое") };
+        const int level = std::clamp(config->OrbitaQuality.value_or_default(), 0, 2);
+        if (IlionTheme::BeginCombo(StrFmt("%s###orbitaQuality", ShellText("Quality", "Calidad", "Qualidade", "Качество")).c_str(), levels[level]))
+        {
+            for (int i = 0; i < 3; i++)
+                if (ImGui::Selectable(levels[i], i == level))
+                    config->OrbitaQuality = i;
+            ImGui::EndCombo();
+        }
+#pragma execution_character_set(pop)
     }
 
     // Flip meter controls, the generated frames come from the Nvngx replacement
@@ -15200,7 +15296,8 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             ShowTooltip("How far things are in the game's own units.\n"
                         "Needed to keep up with walking, not just with turning.\n"
                         "A wrong value makes the image wobble while you walk.\n"
-                        "Unreal Engine is usually around 1000");
+                        "Unreal Engine is usually around 1, or 1000\n"
+                        "when only its DLSSG is replaced");
 
             ImGui::SeparatorText("Mouse");
 
@@ -15619,7 +15716,8 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
     }
 
     const FGNvngxReplacement activeNvngxFg = state.activeFgNvngx;
-    if (ScopedCard::Shows("fg_nvngx") && activeNvngxFg != FGNvngxReplacement::None)
+    if (ScopedCard::Shows("fg_nvngx") && activeNvngxFg != FGNvngxReplacement::None &&
+        state.activeFgOutput != FGOutput::Orbita) // its own card has it all
     {
         ScopedCard card;
 
@@ -15664,15 +15762,12 @@ void MenuCommon::RenderFrameGenerationRuntimeSettings(RenderMenuContext& ctx)
             if (!IlionTheme::Tiles::page.on && state.activeFgOutput != FGOutput::DLSSG && state.activeFgOutput != FGOutput::FlipMeter)
                 RenderFGOverlap(state, config);
 
-            bool dmfgActive = state.dlssgGameDMFGSupported && config->FGDLSSGOverrideForceDMFG.value_or_default() &&
-                              activeNvngxFg != FGNvngxReplacement::Custom;
-
             if (!ReflexHooks::isReflexHooked())
             {
                 NoteColoured(toneMapColor(IlionTheme::Themed(ImVec4(1.f, 0.f, 0.f, 1.f), IlionTheme::Role::Bad)), Tr("Reflex not hooked"));
                 NoteWrapped(Tr("If you are using an AMD/Intel GPU, then make sure you have Fakenvapi"));
             }
-            else if (ReflexHooks::dlssgFrameCountToGenerate() == 0 && !dmfgActive)
+            else if (ReflexHooks::dlssgFrameCountToGenerate() == 0)
             {
                 NoteWrapped(Tr("Please select DLSS Frame Generation in the game options\n"
                             "You might need to select DLSS first"));
@@ -19373,6 +19468,9 @@ void MenuCommon::RenderKeybindSettings(RenderMenuContext& ctx)
         fpsOverlay.Render(config->FpsShortcutKey);
         fpsOverlayCycle.Render(config->FpsCycleShortcutKey);
         fgEnable.Render(config->FGShortcutKey);
+
+        static auto orbitaMode = Keybind("\xC3\x93RBITA: x2, x3, DIN", 14);
+        orbitaMode.Render(config->OrbitaModeKey);
     }
 }
 
@@ -20814,13 +20912,14 @@ const MenuCommon::MenuBox* MenuCommon::GetMenuBoxes(size_t& count)
         { "reshade", "Graphics", "ReShade", [](RenderMenuContext& c) { RenderCard(c, RenderReShadeCard); } },
 
         { "fg_selection", "Frame Gen", "Frame Generation", [](RenderMenuContext& c) { RenderCard(c, RenderFrameGenerationSelection); } },
-        { "fg_dynamic", "Frame Gen", "Dynamic MFG",
-          [](RenderMenuContext& c) { if (IlionDynamicMfg::Current() != IlionDynamicMfg::Provider::None) RenderDynamicMfgCard(c); } },
+        { "fg_state", "Frame Gen", "Frame generation: state",
+          [](RenderMenuContext& c) { if (IlionDynamicMfg::Current() != IlionDynamicMfg::Provider::None) RenderCard(c, RenderFgState); } },
         { "fg_fsrfg", "Frame Gen", "FSR FG Settings", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_xefg", "Frame Gen", "XeFG Settings", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_dlssg", "Frame Gen", "DLSSG Settings", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_reprojection", "Frame Gen", "Reprojection Settings", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_flipmeter", "Frame Gen", "Flip Meter", nullptr, RenderFrameGenerationRuntimeSettings },
+        { "fg_orbita", "Frame Gen", Orbita::kTitle, nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_optifg", "Frame Gen", "OptiFG Settings", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_nvngx", "Frame Gen", "Nvngx FG replacement", nullptr, RenderFrameGenerationRuntimeSettings },
         { "fg_fsrfg_inputs", "Frame Gen", "FSR-FG Inputs", nullptr, RenderFrameGenerationRuntimeSettings },
@@ -21258,7 +21357,7 @@ enum class EssentialRole
 
 static EssentialRole EssentialRoleOf(const char* id)
 {
-    static constexpr const char* main[] = { "upscaler",  "gfx_color",   "sharpness", "fg_selection", "fg_fsrfg",
+    static constexpr const char* main[] = { "upscaler",  "gfx_color",   "sharpness", "fg_selection", "fg_fsrfg", "fg_orbita",
                                             "fg_xefg",   "fg_dlssg",    "fg_optifg", "fg_reprojection", "fg_nvngx",
                                             "framerate", "ilion_latency", "ilion_regulator", "vsync",   "fps_overlay",  "menu_scale",
                                             "theme", "reshade" };
@@ -23059,7 +23158,7 @@ bool MenuCommon::RenderShellColumns(RenderMenuContext& ctx, const MenuTab& tab, 
             return;
         }
 
-        // ILION: Full's Frame Gen, right column under the screens: the Dynamic MFG state (multiplier asked and applied,
+        // ILION: Full's Frame Gen, right column under the screens: the state (multiplier asked and applied,
         // base and final FPS, limiter, notes) and, folded, the UI and advanced FG settings that had a card of their own
         if (strcmp(id, "@fg_state") == 0)
         {
@@ -23072,11 +23171,7 @@ bool MenuCommon::RenderShellColumns(RenderMenuContext& ctx, const MenuTab& tab, 
                                       "Frame Generation: estado e opções", "Генерация кадров: состояние и параметры"));
             ScopedID stateId { "fg_state" };
             if (provider)
-            {
-                dmfgPart = 2;
-                RenderDynamicMfgPanel(ctx);
-                dmfgPart = 0;
-            }
+                RenderFgState(ctx);
 
             if (advanced)
             {
@@ -23395,11 +23490,6 @@ bool MenuCommon::RenderShellColumns(RenderMenuContext& ctx, const MenuTab& tab, 
     {
         fgQuickDrawn = false;
 
-        // ILION: a layout with "@fg_state" shows the Dynamic MFG state there, the Dynamic MFG card keeps its controls
-        shellFgSplit = false;
-        for (const char* id : layout->right)
-            shellFgSplit = shellFgSplit || (id != nullptr && strcmp(id, "@fg_state") == 0);
-
         // One box alone keeps the whole width (its own controls keep a proportionate length)
         const bool table = columns && layout->right[0] != nullptr && ImGui::BeginTable("##ShellColumns", 2, tableFlags);
 
@@ -23452,7 +23542,6 @@ bool MenuCommon::RenderShellColumns(RenderMenuContext& ctx, const MenuTab& tab, 
         if (table)
             ImGui::EndTable();
 
-        shellFgSplit = false;
         shellSettingsTag = false;
         return true;
     }
@@ -24320,6 +24409,14 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
             technology = type == Upscaler::FSR21 || type == Upscaler::FSR22 ? "FSR 2" : currentFeature->ShortName();
             implementation = upscalerText;
 
+            if (D4rFeature(currentFeature))
+            {
+                const std::string name = D4rModelName(D4rPresetRunning());
+                const auto dot = name.find(" \xC2\xB7 ");
+                technology = name.substr(0, dot);
+                model = name.substr(dot + 4, 1);
+            }
+
             // Its own count of evaluated frames
             confirmed = currentFeature->FrameCount() > 0;
             statusText = confirmed ? "Active, evaluating frames" : "Waiting for the first upscale";
@@ -25016,7 +25113,7 @@ void MenuCommon::RenderBasicPanel(RenderMenuContext& ctx)
         ImGui::Spacing();
         RenderFrameGenerationSelection(ctx);
 
-        for (const char* id : { "fg_fsrfg", "fg_xefg", "fg_dlssg" })
+        for (const char* id : { "fg_fsrfg", "fg_xefg", "fg_dlssg", "fg_orbita" })
         {
             ScopedCard::SetFilter(id);
             RenderFrameGenerationRuntimeSettings(ctx);
@@ -25400,6 +25497,11 @@ bool MenuCommon::RenderMenu()
 
     RenderMenuContext ctx { State::Instance(), Config::Instance(), ImGui::GetIO() };
     ctx.now = Util::MillisecondsNow();
+
+    // ILION: until the game asks for an upscaler (with OpenRR it never does) the menu read and saved Vulkan's choice.
+    // The swapchain says which API it is; the first upscaler sets it again
+    if (ctx.state.api == NotSelected)
+        ctx.state.api = ctx.state.swapchainInteropApi == SwapchainInteropApi::Dx11wDx12 ? DX11 : ctx.state.swapchainApi;
 
     // Menu language follows the config, Spanish unless it says English
     Ilion::SetLang(Ilion::ParseLang(ctx.config->MenuLanguage.value_or_default()));

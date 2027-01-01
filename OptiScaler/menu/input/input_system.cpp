@@ -203,9 +203,10 @@ void LogInputHealthSnapshotLocked(const char* origin)
     static InputAcquisitionMode lastAcquisitionMode = InputAcquisitionMode::None;
     static DWORD lastTargetProcessId = 0;
     static DWORD lastInputProcessId = 0;
-    static std::uint64_t lastPollingFallbackWarnFrame = 0;
-    static std::uint64_t lastNoInputHwndWarnFrame = 0;
-    static std::uint64_t lastNoSubclassWarnFrame = 0;
+    // Each warning once until the windows, the subclass or the menu change, they filled the log
+    static bool warnedPollingFallback = false;
+    static bool warnedNoInputHwnd = false;
+    static bool warnedNoSubclass = false;
 
     frameIndex++;
 
@@ -230,6 +231,10 @@ void LogInputHealthSnapshotLocked(const char* origin)
         lastExternalRawInputSinkRegistered != _state.ExternalRawInputSinkRegistered ||
         lastAcquisitionMode != _state.AcquisitionMode || lastTargetProcessId != _state.TargetProcessId ||
         lastInputProcessId != _state.InputProcessId;
+
+    if (lastTargetHwnd != _state.TargetHwnd || lastInputHwnd != _state.InputHwnd ||
+        lastMenuVisible != _state.MenuVisible || lastWndProcSubclassed != _state.WndProcSubclassed)
+        warnedPollingFallback = warnedNoInputHwnd = warnedNoSubclass = false;
 
 #if OPTIINPUT_VERBOSE_LOGGING
     const bool shouldLogHealth =
@@ -323,9 +328,9 @@ void LogInputHealthSnapshotLocked(const char* origin)
 #endif
     }
 
-    if (_state.ExternalTargetProcess && _state.InputHwnd == nullptr && frameIndex - lastNoInputHwndWarnFrame >= 600)
+    if (_state.ExternalTargetProcess && _state.InputHwnd == nullptr && !warnedNoInputHwnd)
     {
-        lastNoInputHwndWarnFrame = frameIndex;
+        warnedNoInputHwnd = true;
         LOG_WARN("external target process is active but InputHwnd is null; using polled/raw-sink/virtual mouse "
                  "fallback for menu input. "
                  "A local InputHwnd can improve menu input, but robust game input blocking still requires an "
@@ -333,9 +338,9 @@ void LogInputHealthSnapshotLocked(const char* origin)
     }
 
     if (_state.InputHwnd != nullptr && _state.UseWndProcSubclass && !_state.WndProcSubclassed &&
-        frameIndex - lastNoSubclassWarnFrame >= 600)
+        !warnedNoSubclass)
     {
-        lastNoSubclassWarnFrame = frameIndex;
+        warnedNoSubclass = true;
         LOG_WARN(
             "InputHwnd is set but WndProc is not subclassed: input:{} inputPid:{} useSubclass:{} externalTarget:{}",
             static_cast<void*>(_state.InputHwnd), _state.InputProcessId, YesNo(_state.UseWndProcSubclass),
@@ -348,9 +353,9 @@ void LogInputHealthSnapshotLocked(const char* origin)
     // An idle frame without Win32/raw messages is normal.
     // Only warn when polling actually observed user input while all native message paths saw none
     if (_state.MenuVisible && _state.Focused && _state.InputHwnd != nullptr && _state.PolledInputUsedThisFrame &&
-        !receivedNativeInputThisFrame && frameIndex - lastPollingFallbackWarnFrame >= 600)
+        !receivedNativeInputThisFrame && !warnedPollingFallback)
     {
-        lastPollingFallbackWarnFrame = frameIndex;
+        warnedPollingFallback = true;
         LOG_WARN("menu input was acquired by polling but no window/queue/raw input was observed this frame. "
                  "input:{} foreground:{} focused:{} subclassed:{} polledMouse:{} polledKeyboard:{}. The polling "
                  "fallback is working; verify InputHwnd/message routing only if native message input is expected.",

@@ -142,7 +142,7 @@ files that are not stored here; its own `THIRD_PARTY_NOTICES.md` lists them one 
 licence text in `external/reshade/LICENSE.md`). ILION uses them only for the types of the effect runtime; ReShade itself
 is not part of ILION and is installed by the user with `Instalar_ReShade.bat`.
 
-## Separate files that work with ILION 1.5.9
+## Separate files that work with ILION 1.5.9 and later
 
 - ORBITA (`OptiScaler/custom/ORBITA`, in the distribution package only): ENE's own frame generator, all rights reserved,
   with its licence next to it. It is a separate file that ILION loads like any other generator; its source is not here.

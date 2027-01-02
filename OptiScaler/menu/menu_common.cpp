@@ -916,7 +916,7 @@ static std::string UpscalerLabel(IFeature* feature)
 
     // ILION: D4R says the version of NVIDIA's file; what people look for is which DLSS it is
     if (D4rFeature(feature))
-        return D4rModelName(D4rPresetRunning());
+        return kD4rName;
 
     const auto version = StrFmt("%u.%u.%u", feature->Version().major, feature->Version().minor, feature->Version().patch);
     const auto type = feature->GetUpscalerType();
@@ -1231,23 +1231,17 @@ static UpscalerStatus BackendStatus(Upscaler upscaler, IFeature* feature)
 
 // An upscaler added by an ASI plugin (d4r 0.2's D4R) or a 'custom' folder: its name tells it from the regular one of
 // the same type
-static UpscalerStatus CustomStatus(const std::string& name, Upscaler upscaler, IFeature* feature, uint32_t preset = 0)
+static UpscalerStatus CustomStatus(const std::string& name, Upscaler upscaler, IFeature* feature)
 {
     UpscalerStatus status;
     status.selected = ConfiguredUpscaler() == upscaler && _stricmp(CustomChosen().c_str(), name.c_str()) == 0;
     status.loaded = feature != nullptr && feature->GetUpscalerType() == upscaler &&
                     _stricmp(feature->CustomName().c_str(), name.c_str()) == 0;
-    if (preset != 0) // one of D4R's models
-    {
-        status.selected = status.selected && D4rPresetChosen() == preset;
-        status.loaded = status.loaded && D4rPresetRunning() == preset;
-    }
     status.active = status.loaded && feature->FrameCount() > 0;
     return status;
 }
 
-// preset: the model of D4R, 0 with any other
-static void SelectCustom(const std::string& name, Upscaler upscaler, uint32_t preset = 0)
+static void SelectCustom(const std::string& name, Upscaler upscaler)
 {
     auto config = Config::Instance();
 
@@ -1259,16 +1253,6 @@ static void SelectCustom(const std::string& name, Upscaler upscaler, uint32_t pr
 
     SetConfiguredUpscaler(upscaler);
     CustomProviders::NameSetting(State::Instance().api) = name;
-    if (preset != 0)
-    {
-        // The model is asked as OptiScaler's preset for every quality mode, which D4R follows; one left in its own tab wins
-        config->RenderPresetOverride = true;
-        config->RenderPresetForAll = preset;
-        for (auto* quality : { &config->RenderPresetDLAA, &config->RenderPresetUltraQuality, &config->RenderPresetQuality,
-                               &config->RenderPresetBalanced, &config->RenderPresetPerformance, &config->RenderPresetUltraPerformance })
-            quality->reset();
-        config->DeleteRawValue("Plugin.D4R", "Model");
-    }
     config->SaveUpscalerChoice(); // before it is created: D4R reads the ini itself
     State::Instance().newBackend = upscaler;
     MARK_ALL_BACKENDS_CHANGED();
@@ -1390,7 +1374,6 @@ struct UpscalerVariant
     int family = 0;        // FamilyId
     std::string shortName; // ILION 1.5 beta 7: what the closed combo shows, when it differs from the name
     std::string custom;    // name of an upscaler added by a plugin or a 'custom' folder; backend is what it runs as
-    uint32_t preset = 0;   // the model, when that upscaler is D4R
 };
 
 // Every upscaler of every family with its state, as the selector shows them (ILION dev.57: the catalogue of the
@@ -1699,29 +1682,11 @@ static UpscalerCatalog GatherUpscalers(IFeature* feature)
 
     for (const auto& [name, upscaler] : customs)
     {
-        if (IsD4r(name))
-        {
-            for (const auto& model : kD4rModels)
-            {
-                Variant variant { nullptr, upscaler, false, model.name, CustomStatus(name, upscaler, feature, model.preset) };
-                variant.family = customFamily(upscaler);
-                variant.custom = name;
-                variant.preset = model.preset;
-                variant.shortName = model.shortName;
-                if (D4rPreset(model.preset) != model.preset)
-                {
-                    variant.usable = false;
-                    variant.reason = ShellText("DLSS 4.5 needs a Radeon RX 7000 or newer", "DLSS 4.5 necesita una Radeon RX 7000 o posterior",
-                                               "O DLSS 4.5 precisa de uma Radeon RX 7000 ou mais recente", "Для DLSS 4.5 нужна Radeon RX 7000 или новее");
-                }
-                variants.push_back(variant);
-            }
-            continue;
-        }
-
-        Variant variant { nullptr, upscaler, false, name, CustomStatus(name, upscaler, feature) };
+        Variant variant { nullptr, upscaler, false, IsD4r(name) ? kD4rName : name, CustomStatus(name, upscaler, feature) };
         variant.family = customFamily(upscaler);
         variant.custom = name;
+        if (IsD4r(name))
+            variant.shortName = kD4rShortName;
         variants.push_back(variant);
     }
 
@@ -1774,7 +1739,7 @@ static void ChooseUpscalerVariant(const UpscalerVariant& variant)
                                               "Сохранено. Заработает, когда вы выключите Ray Reconstruction в настройках графики игры.") });
 
     if (!variant.custom.empty())
-        SelectCustom(variant.custom, variant.backend, variant.preset);
+        SelectCustom(variant.custom, variant.backend);
     else if (variant.ffxIndex >= 0)
         SelectFfxProvider(variant.ffxIndex);
     else if (variant.backend != Upscaler::Reset)
@@ -1814,9 +1779,9 @@ static void UpscalerVariantTip(const UpscalerVariant& variant)
         return;
     }
 
-    if (variant.preset != 0)
+    if (IsD4r(variant.custom))
     {
-        WrappedTooltip("%s", D4rModelTip(variant.preset).c_str());
+        WrappedTooltip("%s", D4rTip().c_str());
         return;
     }
 
@@ -1984,7 +1949,7 @@ static void DrawUpscalerSelector(IFeature* feature, float scale, const char* id)
         for (const auto& variant : variants)
         {
             const char* word = StatusWord(variant.status);
-            auto label = variant.name + D4rModelUse(variant.preset);
+            auto label = variant.name;
 
             if (*word != 0)
                 label += StrFmt("  [%s]", Tr(word));
@@ -24411,10 +24376,8 @@ void MenuCommon::RenderBenchmark(RenderMenuContext& ctx)
 
             if (D4rFeature(currentFeature))
             {
-                const std::string name = D4rModelName(D4rPresetRunning());
-                const auto dot = name.find(" \xC2\xB7 ");
-                technology = name.substr(0, dot);
-                model = name.substr(dot + 4, 1);
+                technology = "DLSS 4";
+                model = "K";
             }
 
             // Its own count of evaluated frames

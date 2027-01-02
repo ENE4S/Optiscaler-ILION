@@ -252,24 +252,6 @@ void DLSSFeature::ProcessInitParams(NVSDK_NGX_Parameter* InParameters)
         State::Instance().dlssPresetsOverridenByOpti = false;
     }
 
-    // ILION: what was asked for the quality mode in use, for the menu
-    {
-        const char* mode = "Quality";
-        switch (PerfQualityValue())
-        {
-        case NVSDK_NGX_PerfQuality_Value_MaxPerf: mode = "Performance"; break;
-        case NVSDK_NGX_PerfQuality_Value_Balanced: mode = "Balanced"; break;
-        case NVSDK_NGX_PerfQuality_Value_UltraPerformance: mode = "UltraPerformance"; break;
-        case NVSDK_NGX_PerfQuality_Value_UltraQuality: mode = "UltraQuality"; break;
-        case NVSDK_NGX_PerfQuality_Value_DLAA: mode = "DLAA"; break;
-        default: break;
-        }
-        uint32_t asked = 0;
-        InParameters->Get((std::string("DLSS.Hint.Render.Preset.") + mode).c_str(), &asked);
-        // D4R only follows presets while the override is on
-        State::Instance().dlssPresetAsked = CustomName().empty() || Config::Instance()->RenderPresetOverride.value_or_default() ? asked : 0;
-    }
-
     UINT perfQ = NVSDK_NGX_PerfQuality_Value_Balanced;
     if (InParameters->Get(NVSDK_NGX_Parameter_PerfQualityValue, &perfQ) == NVSDK_NGX_Result_Success &&
         perfQ == NVSDK_NGX_PerfQuality_Value_UltraQuality)

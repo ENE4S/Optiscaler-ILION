@@ -712,7 +712,7 @@ static void UpscalerVariantItems(const UpscalerCatalog& catalog, int family, boo
     {
         if (v.family != family)
             continue;
-        std::string label = v.name + D4rModelUse(v.preset);
+        std::string label = v.name;
         if (const char* word = StatusWord(v.status); words && *word != 0)
             label += StrFmt("  [%s]", Tr(word));
         label += "###" + (v.entry != nullptr ? wstring_to_string(v.entry->key) : v.isDefault ? std::string("default") : v.name);

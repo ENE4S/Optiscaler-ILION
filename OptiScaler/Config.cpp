@@ -1088,6 +1088,23 @@ DlssNrEnabled.set_from_config(readBool("DlssNr", "Enabled"));
             }
         }
 
+        // D4R reads the model from the file itself: one left at DLSS 4.5 is corrected there too
+        if (KeepD4rOnDlss4())
+        {
+            CSimpleIniA file;
+            const bool loaded = file.LoadFile(iniPath.c_str()) >= 0;
+            for (auto* target : { &ini, &file }) // the copy in memory too: what is saved later starts from it
+            {
+                for (const char* mode : { "DLAA", "UltraQuality", "Quality", "Balanced", "Performance", "UltraPerformance" })
+                    target->SetValue("DLSS", (std::string("RenderPreset") + mode).c_str(), "auto");
+                target->SetValue("DLSS", "RenderPresetOverride", "true");
+                target->SetValue("DLSS", "RenderPresetForAll", std::to_string(RenderPresetForAll.value()).c_str());
+                target->Delete("Plugin.D4R", "Model", true);
+            }
+            if (loaded)
+                file.SaveFile(iniPath.c_str());
+        }
+
         return true;
     }
 
@@ -1550,6 +1567,7 @@ bool Config::ApplyOverlaySettings(std::string_view text)
 bool Config::SaveIni()
 {
     std::lock_guard<std::recursive_mutex> lock(iniMutex);
+    KeepD4rOnDlss4();
 
     // Upscalers
     {
@@ -2635,9 +2653,32 @@ bool Config::SaveRawValues()
     return file.SaveFile(absoluteFileName.wstring().c_str()) >= 0;
 }
 
+bool Config::KeepD4rOnDlss4()
+{
+    const auto isD4r = [](const auto& custom) { return _stricmp(custom.value_or("").c_str(), "D4R") == 0; };
+    if (!isD4r(CustomUpscaler) && !isD4r(CustomUpscalerDx11) && !isD4r(CustomUpscalerVk))
+        return false;
+
+    bool changed = !RenderPresetOverride.value_or_default() ||
+                   RenderPresetForAll.value_or_default() != NVSDK_NGX_DLSS_Hint_Render_Preset_K;
+    RenderPresetOverride = true;
+    RenderPresetForAll = (uint32_t) NVSDK_NGX_DLSS_Hint_Render_Preset_K;
+    for (auto* mode : { &RenderPresetDLAA, &RenderPresetUltraQuality, &RenderPresetQuality, &RenderPresetBalanced,
+                        &RenderPresetPerformance, &RenderPresetUltraPerformance })
+    {
+        changed |= mode->has_value();
+        mode->reset();
+    }
+    // One left in D4R's own tab wins over the preset
+    changed |= GetRawValue("Plugin.D4R", "Model").has_value();
+    DeleteRawValue("Plugin.D4R", "Model");
+    return changed;
+}
+
 bool Config::SaveUpscalerChoice()
 {
     const auto config = Instance();
+    config->KeepD4rOnDlss4();
     // The same as SaveIni: a custom upscaler (custom/<name>) is saved by its folder name
     const auto upscalerCode = [](auto& upscalerSetting, auto& customSetting) -> std::string
     {

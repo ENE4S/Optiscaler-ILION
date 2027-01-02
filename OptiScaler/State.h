@@ -495,8 +495,6 @@ class State
     bool dlssPresetsOverriddenExternally = false;
     bool dlssPresetsOverridenByOpti = false;
     uint32_t dlssRenderPresetExternal = 0;
-    // ILION: the model preset asked when the running DLSS was created (0: none asked, the DLL or D4R decides)
-    std::atomic<uint32_t> dlssPresetAsked { 0 };
 
     uint32_t dlssRenderPresetDLAA = 0;
     uint32_t dlssRenderPresetUltraQuality = 0;

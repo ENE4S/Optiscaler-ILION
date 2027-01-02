@@ -1028,6 +1028,8 @@ class Config
 
     // Writes only the settings of the upscaler chosen in ILION's selector, at once, like SaveMenuPreferences
     bool SaveUpscalerChoice();
+    // D4R runs only DLSS 4 (NVIDIA's model K): asks for it, and true when something else was asked
+    bool KeepD4rOnDlss4();
     bool SaveXeMfgVariant();
 
     // ILION v1.4.0: values of the ini as they are, for the plugin API ([Plugin.<name>] sections, OptiScaler

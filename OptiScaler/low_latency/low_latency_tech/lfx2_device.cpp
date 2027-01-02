@@ -76,7 +76,7 @@ using PFN_ExecuteCommandLists = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UI
 PFN_ExecuteCommandLists o_ExecuteCommandLists = nullptr;
 
 // ILION: the timestamps' fence is signaled from inside a submission. A plugin that hooks both calls and keeps its lock
-// while it submits (D4R with the DLSS 4.5 models) would wait for itself: this one goes straight to D3D12
+// while it submits would wait for itself: this one goes straight to D3D12
 using PFN_QueueSignal = HRESULT(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, ID3D12Fence*, UINT64);
 PFN_QueueSignal o_QueueSignal = nullptr;
 HRESULT STDMETHODCALLTYPE hkQueueSignal(ID3D12CommandQueue* queue, ID3D12Fence* fence, UINT64 value)

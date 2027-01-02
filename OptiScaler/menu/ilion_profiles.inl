@@ -486,11 +486,18 @@ static bool RatioNeedsRestart(const GameRule& rule, std::string* why = nullptr)
     return false;
 }
 
+// Los perfiles de la 1.5.9 podían guardar D4R con otro modelo («custom:D4R#13»): ahora es siempre DLSS 4
+static std::string ScalerKeyFrom(const CSimpleIniA& ini, const char* section)
+{
+    const std::string key = ini.GetValue(section, "escalador", "");
+    return key.starts_with("custom:D4R#") ? std::string("custom:D4R") : key;
+}
+
 // ---- Escaladores del catálogo ----------------------------------------------------------------------------------------
 static std::string KeyOf(const UpscalerVariant& v)
 {
     if (!v.custom.empty())
-        return "custom:" + v.custom + (v.preset > NVSDK_NGX_DLSS_Hint_Render_Preset_K ? "#" + std::to_string(v.preset) : std::string()); // K keeps the key D4R had
+        return "custom:" + v.custom;
     if (v.entry != nullptr)
         return "entry:" + wstring_to_string(v.entry->key);
     if (v.backend != Upscaler::Reset)
@@ -1229,7 +1236,7 @@ static void LoadManaged(const CSimpleIniA& ini, const char* section, bool withFg
                         bool& restart)
 {
     auto config = Config::Instance();
-    scalerKey = ini.GetValue(section, "escalador", "");
+    scalerKey = ScalerKeyFrom(ini, section);
     fsr4Model = ini.GetValue(section, "fsr4_modelo", "auto");
     SetFrom(config->UpscaleRatioOverrideEnabled, ini.GetValue(section, "ratio_activo", nullptr), ParseBool);
     SetFrom(config->UpscaleRatioOverrideValue, ini.GetValue(section, "ratio", nullptr), ParseFloat);
@@ -2982,7 +2989,7 @@ static Saved ReadSaved()
     cached.route = ini.GetValue("perfil", "ruta_proporcion", "");
     cached.whyScaler = ini.GetValue("perfil", "motivo_escalador", "");
     cached.whyPreset = ini.GetValue("perfil", "motivo_preset", "");
-    cached.scalerKey = ini.GetValue("perfil", "escalador", "");
+    cached.scalerKey = ScalerKeyFrom(ini, "perfil");
     cached.scalerName = ini.GetValue("perfil", "escalador_nombre", "");
     cached.model = ini.GetValue("perfil", "fsr4_modelo", "auto");
     return cached;

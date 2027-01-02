@@ -1,15 +1,15 @@
 {
  "formato": 1,
- "nombre": "Base congelada de OptiScaler para ILION 1.5.9",
- "fecha": "2027-01-01",
+ "nombre": "Base congelada de OptiScaler para ILION 1.5.10",
+ "fecha": "2027-01-02",
  "motor": {
   "nombre": "OptiScaler ILION",
-  "version": "1.5.9",
+  "version": "1.5.10",
   "destino": "dxgi.dll",
-  "sha256": "aa1f86019480483cc762b78c520848b4f2268d58df28d095f648ab909e650d4c",
-  "codigo": "rama ilion-1.5.9, commit 45f08ed",
+  "sha256": "d7f054d49342712762572ad5b24187c82ee7bd17e8ee8ded58404a0a4205c906",
+  "codigo": "rama ilion-1.5.10, commit 674edfd",
   "base": "OptiScaler nightly 6112cd5c + cambios de ILION",
-  "nota": "Fuente oficial: publicación ilion-v1.5.9 de ENE4S/Optiscaler-ILION (grupo «motor»). Un paquete o DLL local sigue siendo opción avanzada."
+  "nota": "Fuente oficial: publicación ilion-v1.5.10 de ENE4S/Optiscaler-ILION (grupo «motor»). Un paquete o DLL local sigue siendo opción avanzada."
  },
  "paquetes": [
   {
@@ -130,6 +130,13 @@
    "url": "https://github.com/ENE4S/Optiscaler-ILION/releases/download/ilion-v1.5.9/OptiScaler-ILION-1.5.9.zip",
    "sha256": "dbf7f4a9beda1b58c55aff409a796be498d63b3284b9b743b7575ee4c2f101af",
    "nota": "Publicación oficial de ILION 1.5.9 (ENE4S/Optiscaler-ILION): dxgi.dll y OptiScaler.ini. Código: rama ilion-1.5.9 (45f08ed), GPL-3.0."
+  },
+  {
+   "id": "ilion-v1.5.10",
+   "tipo": "archivo-zip",
+   "url": "https://github.com/ENE4S/Optiscaler-ILION/releases/download/ilion-v1.5.10/OptiScaler-ILION-1.5.10.zip",
+   "sha256": "088ab1b3d1085fc6af52e60ae81cde7762b479d8a1e617150d79300f52a889c4",
+   "nota": "Publicación oficial de ILION 1.5.10 (ENE4S/Optiscaler-ILION): dxgi.dll y OptiScaler.ini. Código: rama ilion-1.5.10 (674edfd), GPL-3.0."
   }
  ],
  "archivos": [
@@ -403,16 +410,16 @@
   },
   {
    "destino": "dxgi.dll",
-   "origen": "ilion-v1.5.9",
+   "origen": "ilion-v1.5.10",
    "entrada": "dxgi.dll",
-   "sha256": "aa1f86019480483cc762b78c520848b4f2268d58df28d095f648ab909e650d4c",
-   "tamano": 34681856,
+   "sha256": "d7f054d49342712762572ad5b24187c82ee7bd17e8ee8ded58404a0a4205c906",
+   "tamano": 34679296,
    "firmante": null,
    "grupo": "motor"
   },
   {
    "destino": "OptiScaler.ini",
-   "origen": "ilion-v1.5.9",
+   "origen": "ilion-v1.5.10",
    "entrada": "OptiScaler.ini",
    "sha256": "0adab7551d537083eb1e2a45fae6cc9a6b0276497eb59c3827ae75157af55587",
    "tamano": 71380,
@@ -521,6 +528,7 @@
   "ILION 1.5.6: misma base que la 1.5.5; generadores de fotogramas externos (NoExcuse-FG), FSR 3/4 FG y DLSSG-XeFG en Vulkan y cifras contadas.",
   "ILION 1.5.7: misma base que la 1.5.6; motor con el OptiScaler nightly 7c16370 y menú nuevo con cinco estilos.",
   "ILION 1.5.8: misma base que la 1.5.7; el menú ya no se abre congelado con el overlay de FPS apagado.",
-  "ILION 1.5.9: misma base que la 1.5.8, con OptiPatcher 0.45. ÓRBITA va aparte, en el catálogo (ilion-componentes-4)."
+  "ILION 1.5.9: misma base que la 1.5.8, con OptiPatcher 0.45. ÓRBITA va aparte, en el catálogo (ilion-componentes-4).",
+  "ILION 1.5.10: misma base que la 1.5.9. DLSS en Radeon (D4R) solo con DLSS 4."
  ]
 }

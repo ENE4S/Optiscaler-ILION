@@ -1,6 +1,6 @@
 {
  "formato": 2,
- "fecha": "2027-01-01",
+ "fecha": "2027-01-02",
  "mods": [
   {
    "id": "orbita",
@@ -324,7 +324,7 @@
   {
    "id": "d4r",
    "nombre": "d4r (DLSS en AMD)",
-   "titulo": "DLSS 4 y 4.5 para AMD (D4R)",
+   "titulo": "DLSS 4 para AMD (D4R)",
    "autor": "countervolts",
    "categoria": "externo",
    "estado": "experimental",
@@ -332,7 +332,7 @@
    "version": "v0.2.1",
    "sha256": "4c3076fc1ec4cc3913708ecb4777c052201f04bf0864f04393115c7539681c56",
    "paquete": "d4r-0.2.1-windows-asi.zip",
-   "descripcion": "Opcional. DLSS en Radeon RX 7000 y RX 9000: DLSS 4 (Calidad y Equilibrado) y DLSS 4.5 (Rendimiento y Ultra rendimiento). Se elige en ILION › Escalado › Versión. Solo DirectX 12. No lo uses en juegos con antitrampas.",
+   "descripcion": "Opcional. DLSS 4 (modelo K) en Radeon RX 7000 y RX 9000. El mejor para Calidad, Equilibrado y DLAA. Se elige en ILION › Escalado › Versión. Solo DirectX 12. No lo uses en juegos con antitrampas.",
    "para": [
     "rdna4",
     "rdna3"
@@ -703,20 +703,20 @@
    "ÓRBITA (Multi Frame Generation от ILION)",
    "ÓRBITA (ILION Multi Frame Generation)"
   ],
-  "Opcional. DLSS en Radeon RX 7000 y RX 9000: DLSS 4 (Calidad y Equilibrado) y DLSS 4.5 (Rendimiento y Ultra rendimiento). Se elige en ILION › Escalado › Versión. Solo DirectX 12. No lo uses en juegos con antitrampas.": [
-   "Opcional. DLSS em Radeon RX 7000 e RX 9000: DLSS 4 (Qualidade e Equilibrado) e DLSS 4.5 (Desempenho e Ultra desempenho). Escolhe-se em ILION › Escalonamento › Versão. Só DirectX 12. Não o use em jogos com antitrapaça.",
-   "По желанию. DLSS на Radeon RX 7000 и RX 9000: DLSS 4 (Качество и Баланс) и DLSS 4.5 (Производительность и Ультрапроизводительность). Выбирается в ILION › Масштабирование › Версия. Только DirectX 12. Не используйте в играх с античитом.",
-   "Optional. DLSS on Radeon RX 7000 and RX 9000: DLSS 4 (Quality and Balanced) and DLSS 4.5 (Performance and Ultra performance). Chosen in ILION › Upscaling › Version. DirectX 12 only. Don't use it in games with anti-cheat."
+  "Opcional. DLSS 4 (modelo K) en Radeon RX 7000 y RX 9000. El mejor para Calidad, Equilibrado y DLAA. Se elige en ILION › Escalado › Versión. Solo DirectX 12. No lo uses en juegos con antitrampas.": [
+   "Opcional. DLSS 4 (modelo K) em Radeon RX 7000 e RX 9000. O melhor para Qualidade, Equilibrado e DLAA. Escolhe-se em ILION › Escalonamento › Versão. Só DirectX 12. Não o use em jogos com antitrapaça.",
+   "По желанию. DLSS 4 (модель K) на Radeon RX 7000 и RX 9000. Лучше всего для «Качества», «Баланса» и DLAA. Выбирается в ILION › Масштабирование › Версия. Только DirectX 12. Не используйте в играх с античитом.",
+   "Optional. DLSS 4 (model K) on Radeon RX 7000 and RX 9000. Best for Quality, Balanced and DLAA. Chosen in ILION › Upscaling › Version. DirectX 12 only. Don't use it in games with anti-cheat."
   ],
   "ILION 1.5.9 o posterior y archivos de DLSS de NVIDIA: se descargan de NVIDIA (casi 1,1 GB, una sola vez) si aceptas sus licencias.": [
    "ILION 1.5.9 ou posterior e arquivos de DLSS da NVIDIA: são baixados da NVIDIA (quase 1,1 GB, uma única vez) se você aceitar as licenças.",
    "ILION 1.5.9 или новее и файлы DLSS от NVIDIA: загружаются с серверов NVIDIA (почти 1,1 ГБ, один раз), если вы примете её лицензии.",
    "ILION 1.5.9 or later and NVIDIA's DLSS files: downloaded from NVIDIA (almost 1.1 GB, once) if you accept its licenses."
   ],
-  "DLSS 4 y 4.5 para AMD (D4R)": [
-   "DLSS 4 e 4.5 para AMD (D4R)",
-   "DLSS 4 и 4.5 для AMD (D4R)",
-   "DLSS 4 and 4.5 for AMD (D4R)"
+  "DLSS 4 para AMD (D4R)": [
+   "DLSS 4 para AMD (D4R)",
+   "DLSS 4 для AMD (D4R)",
+   "DLSS 4 for AMD (D4R)"
   ]
  }
 }

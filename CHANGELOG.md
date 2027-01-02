@@ -7,6 +7,11 @@ Base: OptiScaler at commit `f6f75ddf0118ac45f447e2babbe18dbda3451edd` (9 October
 
 Full notes of each version, in Spanish: [Releases](https://github.com/ENE4S/Optiscaler-ILION/releases).
 
+## 1.5.10 — 1 January 2027
+
+- DLSS on Radeon (optional D4R mod) is DLSS 4 only, model K. DLSS 4.5 (M and L) is removed: with OptiFG it could damage
+  the image or leave a black screen. A game or profile that had M or L saved starts with DLSS 4.
+
 ## 1.5.9 — 1 January 2027
 
 - ÓRBITA, ILION's own multi frame generation, on any GPU with DirectX 12: ×2 and ×3 in the place of the game's DLSS FG

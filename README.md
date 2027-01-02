@@ -1,8 +1,8 @@
 # OptiScaler ILION
 
-> **Versión actual / Current version: ILION 1.5.9** — [descarga / download](https://github.com/ENE4S/Optiscaler-ILION/releases/latest)
+> **Versión actual / Current version: ILION 1.5.10** — [descarga / download](https://github.com/ENE4S/Optiscaler-ILION/releases/latest)
 > **Instalación recomendada / Recommended install: [ILION SETUP](https://github.com/ENE4S/ILION-Setup)** — instala ILION, su base de OptiScaler, las variantes y los mods compatibles con tu GPU, verificados y restaurables / installs ILION, its OptiScaler base, variants and GPU-compatible mods, verified and restorable.
-> Código de la 1.5.9 / 1.5.9 source: rama / branch [`ilion-1.5.9`](https://github.com/ENE4S/Optiscaler-ILION/tree/ilion-1.5.9).
+> Código de la 1.5.10 / 1.5.10 source: rama / branch [`ilion-1.5.10`](https://github.com/ENE4S/Optiscaler-ILION/tree/ilion-1.5.10).
 
 **[Español](#español) · [English](#english)** · [Discord](https://discord.gg/rACPjTntFP) · [canaldeene.com](https://canaldeene.com) · [YouTube](https://www.youtube.com/@canaldeene)
 
@@ -40,7 +40,7 @@ detallada en el `LEEME.txt` del propio ZIP.
 ### Qué ofrece
 
 - **Escalado:** FSR 4 y sus variantes, XeSS y otros escaladores, con cambio de versión desde el menú.
-- **DLSS 4 y 4.5 en Radeon** RX 7000 y RX 9000, con el mod opcional D4R.
+- **DLSS 4 en Radeon** RX 7000 y RX 9000, con el mod opcional D4R.
 - **Generación de fotogramas:** ÓRBITA, el Multi Frame Generation propio de ILION (×2, ×3 y dinámico), otros generadores a
   elegir y comparador entre ellos.
 - **Latencia:** baja latencia, límite de FPS y regulador.
@@ -88,7 +88,7 @@ the `LEEME.txt` inside the ZIP.
 ### What it offers
 
 - **Upscaling:** FSR 4 and its variants, XeSS and other upscalers, switching versions from the menu.
-- **DLSS 4 and 4.5 on Radeon** RX 7000 and RX 9000, with the optional D4R mod.
+- **DLSS 4 on Radeon** RX 7000 and RX 9000, with the optional D4R mod.
 - **Frame generation:** ÓRBITA, ILION's own multi frame generation (×2, ×3 and dynamic), other generators to choose from,
   and a comparison between them.
 - **Latency:** low latency, FPS limit and regulator.
